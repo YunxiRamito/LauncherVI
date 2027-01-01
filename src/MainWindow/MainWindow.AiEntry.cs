@@ -1,6 +1,4 @@
-using System.Diagnostics;
-using System.Globalization;
-using System.IO;
+using LauncherVI.Ai;
 using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -23,7 +21,8 @@ public sealed partial class MainWindow
         });
         AiChatDrawer.OpenConnectionSettingsRequested += (_, _) =>
             OpenSettingsCategory(PreferencesPane.SelectConnectionCategory, AiTitleButton, initialCategory: "connection");
-        AiChatDrawer.RestartLauncherRequested += (_, _) => RestartLauncherForDataMigration();
+        AiChatDrawer.RestartLauncherRequested += (_, _) =>
+            _ = _modules.AI.RunAsync("ai.migration.restart", RestartLauncherForDataMigrationAsync);
         AiChatDrawer.FollowUpAttentionChanged += (_, _) => UpdateAiEntrySweep();
         if (PreferencesPane.FindName("AiIntegrationControl") is AiIntegrationPane aiPane)
             aiPane.OpenConnectionSettingsRequested += (_, _) => PreferencesPane.SelectConnectionCategory();
@@ -37,47 +36,24 @@ public sealed partial class MainWindow
         return string.IsNullOrWhiteSpace(value) || string.Equals(value, key, StringComparison.Ordinal) ? fallback : value;
     }
 
-    private void RestartLauncherForDataMigration()
+    private readonly MigrationRestart _migrationRestart = new();
+
+    private async Task RestartLauncherForDataMigrationAsync()
     {
-        if (_closed) return;
-        if (LauncherProcess.IsRunningNoPump(_gameProcess) || _jobs.Active().Count > 0 ||
-            HasPendingTasks || _taskExitPromptOpen || _closePromptOpen)
-        {
-            ShowLauncherNotice("data.restart",
-                AiEntryText("aiDataRestartTitle", "需要重启启动器"),
-                AiEntryText("aiRestartBlockedBusy", "当前有游戏运行或后台任务进行中，请完成后手动重启启动器。"));
-            return;
-        }
-        string? exePath = Environment.ProcessPath;
-        if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+        var result = await _migrationRestart.RunAsync(
+            () => AnyGameRunning || _jobs.Active().Count > 0 ||
+                HasPendingTasks || _taskExitPromptOpen || _closePromptOpen || _updateHandoffInProgress,
+            () => _closed || _exitRequested, _modules.AI.Token);
+        if (_closed || _exitRequested || result == MigrationRestart.Result.Ignored) return;
+        if (result == MigrationRestart.Result.Ready)
         {
             ExitFromTray();
             return;
         }
-        try
-        {
-            var psi = new ProcessStartInfo("powershell.exe")
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WindowStyle = ProcessWindowStyle.Hidden,
-            };
-            psi.Environment["LAUNCHER_VI_RELAUNCH_PID"] = Environment.ProcessId.ToString(CultureInfo.InvariantCulture);
-            psi.Environment["LAUNCHER_VI_RELAUNCH_EXE"] = exePath;
-            psi.ArgumentList.Add("-NoProfile");
-            psi.ArgumentList.Add("-NonInteractive");
-            psi.ArgumentList.Add("-WindowStyle");
-            psi.ArgumentList.Add("Hidden");
-            psi.ArgumentList.Add("-Command");
-            psi.ArgumentList.Add("$owner = Get-Process -Id ([int]$env:LAUNCHER_VI_RELAUNCH_PID) -ErrorAction SilentlyContinue; " +
-                "if (!$owner -or $owner.WaitForExit(10000)) { Start-Process -FilePath $env:LAUNCHER_VI_RELAUNCH_EXE }");
-            Process.Start(psi);
-        }
-        catch (Exception error)
-        {
-            LauncherLog.Write("ai", $"Failed to schedule launcher relaunch: {error.GetType().Name}");
-        }
-        ExitFromTray();
+        ShowLauncherNotice("data.restart", AiEntryText("aiDataRestartTitle", "需要重启启动器"),
+            result == MigrationRestart.Result.Busy
+                ? AiEntryText("aiRestartBlockedBusy", "当前有游戏运行或后台任务进行中，请完成后手动重启启动器。")
+                : AiEntryText("aiRestartFailed", "无法自动重启，请手动重启启动器。"));
     }
 
     private void UpdateAiEntrySweep()

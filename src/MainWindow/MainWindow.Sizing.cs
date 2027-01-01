@@ -63,7 +63,7 @@ public sealed partial class MainWindow
 
     private bool TryRestoreSavedWindowBounds(OverlappedPresenter presenter, AppearanceAspectRatio ratio)
     {
-        var saved = LauncherWindowBoundsStore.Load();
+        var saved = _loadBounds();
         if (saved is null)
             return false;
 
@@ -290,7 +290,7 @@ public sealed partial class MainWindow
         if (rect.Width <= 0 || rect.Height <= 0)
             return;
 
-        LauncherWindowBoundsStore.Save(new LauncherWindowBounds(
+        _saveBounds(new LauncherWindowBounds(
             rect.Left, rect.Top, rect.Width, rect.Height, isMaximized));
     }
 

@@ -148,11 +148,6 @@ internal static class LauncherRepositoryInstall
         finally { HoldingLease = false; }
     }
 }
-internal static class RepositoryExtras
-{
-    internal const string StateKeyPrefix = "extra.";
-    internal static bool RemoveExtraStates(Dictionary<string, string> profile) => throw new NotSupportedException();
-}
 internal sealed class Coordinator
 {
     private sealed class Lease : IDisposable

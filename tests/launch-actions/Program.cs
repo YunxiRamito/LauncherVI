@@ -25,6 +25,40 @@ try
         throw new InvalidOperationException("Launcher data and profile roots must be redirected.");
     await CheckContinueAsync();
     await CheckCleanupAsync();
+    foreach (bool larp in new[] { false, true })
+    foreach (string stop in new[] { "before", "prepare", "memory", "plugin", "cancel", "hidden", "ready" })
+    {
+        using var lifetime = new CancellationTokenSource();
+        bool active = stop != "before";
+        var order = new List<string>();
+        void Step(string name)
+        {
+            order.Add(name);
+            if (stop == name || stop == "prepare" && order.Count == 1) active = false;
+        }
+        bool start = await CustomLaunch.HandoffAsync(larp, () => active, () => Step("script"),
+            async () => { await Task.Yield(); Step("heap"); },
+            () => { Step("memory"); return Task.CompletedTask; },
+            async () =>
+            {
+                await Task.Yield();
+                Step("plugin");
+                if (stop == "cancel") lifetime.Cancel();
+                return stop != "hidden";
+            }, lifetime.Token);
+        int steps = stop switch { "before" => 0, "prepare" => 1, "memory" => 2, _ => 3 };
+        Check(start == (stop == "ready") &&
+            order.SequenceEqual(new[] { larp ? "heap" : "script", "memory", "plugin" }.Take(steps)),
+            $"custom handoff {larp} {stop}");
+    }
+    var tail = new ScriptOutput();
+    Check(tail.Error("script", null) == null && tail.Error("script", 0) == null, "healthy script");
+    Check(tail.Error("script", unchecked((int)0xC000013A)) == "script\n0xC000013A", "Ctrl+C detail");
+    Parallel.For(0, 1000, i => tail.Observe(i.ToString()));
+    Check(tail.Error("script", 7)!.Split('\n').Length == 15, "bounded concurrent tail");
+    for (int i = 0; i < 13; i++) tail.Observe($"line{i}");
+    Check(tail.Error("script", 7) == "script\n0x00000007\n\n" +
+        string.Join("\n", Enumerable.Range(1, 12).Select(i => $"line{i}")), "last twelve lines");
     await CheckCustomAsync();
     Console.WriteLine($"Launch actions: {passed} checks passed.");
     return 0;
@@ -41,7 +75,7 @@ void Check(bool ok, string message)
 }
 
 static WindowSettings Access(Func<LauncherSettings> current, Func<LauncherSettings, bool, bool>? persist = null) =>
-    new(current, () => throw new NotSupportedException(), () => throw new NotSupportedException(),
+    new(current, () => throw new NotSupportedException(),
         (_, _) => throw new NotSupportedException(), persist ?? ((_, _) => throw new NotSupportedException()), () => null);
 
 static string Put(string path, string content = "fixture")
@@ -84,6 +118,16 @@ async Task CheckContinueAsync()
     Check(File.Exists(rollback) && writes == 0 && clears == 1 && changes == 1, "Scan never repairs or writes");
     Check(action.Select(access, repo, action.Options[0]) == ContinueSave.Selection.Ready && writes == 0,
         "Already-active selection does not write");
+    var reentrant = new ContinueSave();
+    int reads = 0;
+    string? ReadRepo()
+    {
+        if (++reads == 2)
+            _ = reentrant.RefreshAsync(access, () => null, _ => "", () => { }, () => { }, default);
+        return repo;
+    }
+    await reentrant.RefreshAsync(access, ReadRepo, _ => "", () => { }, () => { }, default);
+    Check(reads == 2 && reentrant.Options.Count == 0, "Reentrant deselection wins during scan completion");
     var candidate = action.Options[1];
     Check(action.Select(access, repo, candidate) == ContinueSave.Selection.Failed && writes == 1 &&
         LauncherSaves.ActiveSlotFor(settings, repo) == active && settings.Saves.PendingSlotActivations.Count == 0,
@@ -143,18 +187,26 @@ async Task CheckCleanupAsync()
         Precompile = { CacheMode = "perPort" },
     };
     settings.Installed[repo] = new() { Repo = repo, Version = active, PortDir = Path.Combine(root, "installed") };
+    const string engineHook = "SavageCore/EngineHook";
+    Check(LauncherPrecompile.VersionIsolatedCacheDir(settings, engineHook, old) == "" &&
+        LauncherPrecompile.VersionIsolatedCacheDir(settings, repo, old) == LauncherPrecompile.VersionScopedCacheDir(repo, old),
+        "EngineHook shares converted assets while other ports keep version-specific cleanup targets");
     var clock = new TestClock();
     var service = new OldShaderCleanup(clock);
     var gate = new LauncherPortOperation();
     var text = new LauncherText();
     var state = Access(() => settings);
     bool allowed = true;
-    var request = new OldShaderRequest("session", repo, old, null, true, () => allowed, default);
+    var request = new OldShaderRequest("session", repo, old, null, true, () => allowed, () => true, default);
     var busy = new List<bool>();
     async Task<JsonObject> Run(OldShaderRequest input, Func<bool>? confirm = null, CancellationToken lifetime = default)
     {
         var (ok, json, _) = await service.RunAsync(input, state, gate, text, lifetime, () => true, () => false,
-            busy.Add, (id, version, snapshot, _) =>
+            value =>
+            {
+                if (service.Active != value) throw new InvalidOperationException("Busy view must reflect module state");
+                busy.Add(value);
+            }, (id, version, snapshot, _) =>
             {
                 if (id != repo || version != old || snapshot.Files != 1 || !gate.IsBusy || !busy.Last())
                     throw new InvalidOperationException("Confirmation must match the preview and hold the operation lease");
@@ -182,6 +234,9 @@ async Task CheckCleanupAsync()
     Check(Status(await Run(request with { Version = active })) == "current_or_registered",
         "The installed version cannot be selected for cleanup");
     settings.ShaderRoot = Path.Combine(root, "custom");
+    Check(LauncherPrecompile.VersionIsolatedCacheDir(settings, engineHook, old) == "" &&
+        LauncherPrecompile.PortCacheDir(settings, engineHook) == Path.Combine(settings.ShaderRoot, LauncherPaths.RepoSegment(engineHook)),
+        "A custom root keeps EngineHook in its own shared cache");
     Check(Status(await Run(request)) == "shared_or_custom_cache_protected", "Reject custom caches");
     settings.ShaderRoot = "";
     settings.Precompile.CacheMode = "shared";
@@ -225,6 +280,24 @@ async Task CheckCleanupAsync()
     Preserved("Revocation releases gate and busy state");
     allowed = true;
     busy.Clear();
+    granted = await Preview();
+    int permissions = 0;
+    var revoked = await Run(granted with { WritePermission = () => ++permissions < 2 }, () => true);
+    Check(Status(revoked) == "target_changed" && permissions == 2, "Worker rechecks permission after inspecting files");
+    Preserved("Revocation during inspection leaves files intact");
+    busy.Clear();
+    granted = await Preview();
+    try
+    {
+        await service.RunAsync(granted, state, gate, text, default, () => true, () => false,
+            value => { if (value) throw new FormatException("view failed"); },
+            (_, _, _, _) => throw new InvalidOperationException("Unexpected confirmation"));
+        throw new InvalidOperationException("Expected busy notification failure");
+    }
+    catch (FormatException ex) when (ex.Message == "view failed")
+    {
+        Check(!service.Active && !gate.IsBusy && File.Exists(shader), "View failure releases maintenance and port lease");
+    }
     granted = await Preview();
     Check(Status(await Run(granted, () => { settings.Ui.SelectedVersion = "3.0"; return true; })) == "target_changed",
         "Version changed after preview");
@@ -289,6 +362,10 @@ async Task CheckCleanupAsync()
 
 async Task CheckCustomAsync()
 {
+    static async Task<CustomLaunch> CaptureAsync(LauncherSettings settings) =>
+        await CustomLaunch.CaptureAsync(() => settings, () => true, default)
+            ?? throw new InvalidOperationException("Unchanged custom launch was discarded");
+
     string game = Path.Combine(root, "游戏 目录");
     string gameExe = Put(Path.Combine(game, LauncherScan.GameExeName));
     string bin = Path.Combine(root, "自定义 仓库", "bin");
@@ -298,7 +375,8 @@ async Task CheckCustomAsync()
     ui.CustomRepositoryExecutable = exe;
     ui.CustomRepositoryArguments = ["run", "{gameExe}", "--label", "中文 路径", "{installDir}", "{gameDir}", "bad\r\narg"];
     ui.CustomRepositoryEnvironment["用户变量"] = "有 空格";
-    var manual = new CustomLaunch(settings).Prepare(game, gameExe);
+    await CheckCustomProbeAsync(exe);
+    var manual = (await CaptureAsync(settings)).Prepare(game, gameExe);
     Check(manual.Plan.Workdir == bin && manual.Plan.Exe == exe && !manual.MissingGame && manual.MenuSettings is null &&
           manual.Plan.Args.SequenceEqual(["run", gameExe, "--label", "中文 路径", bin, game]) &&
           manual.Plan.Env["用户变量"] == "有 空格", "Expand placeholders into separate Unicode arguments and environment values");
@@ -307,11 +385,51 @@ async Task CheckCustomAsync()
         "Preparing a local plan does not mutate the original settings");
     ui.CustomRepositoryArguments = ["--fps=60"];
     ui.CustomRepositoryPassLaunchParams = true;
-    Check(new CustomLaunch(settings).Prepare(game, gameExe).MenuSettings is null,
+    Check((await CaptureAsync(settings)).Prepare(game, gameExe).MenuSettings is null,
         "Do not apply pass-through without the game settings override");
     settings.Params.OverrideGameSettings = true;
     settings.Params.ExtraArgs = ["--game", "{gamePath}"];
-    var captured = new CustomLaunch(settings);
+    var captured = await CaptureAsync(settings);
+    foreach (var change in new Action<LauncherSettings>[]
+    {
+        s => s.Ui.SelectedRepo = "another",
+        s => s.Ui.SelectedVersion = "changed",
+        s => s.Ui.CustomRepositoryExecutable += ".new",
+        s => s.Ui.CustomRepositoryArguments[0] = "--changed",
+        s => s.Ui.CustomRepositoryEnvironment.Clear(),
+        s => s.Ui.LogMode = !s.Ui.LogMode,
+        s => s.Ui.CustomRepositoryPassLaunchParams = false,
+        s => s.Params.Fps++,
+        s => s.Params.ExtraArgs.Clear(),
+        s => s.Params.ExtraSets.Add(new() { Name = "flag" }),
+        s => s.GameDir += "other",
+        s => s.GameExe = "other.exe",
+    })
+    {
+        var draft = new LauncherSettings { GameDir = game, Params = settings.Params.Clone() };
+        draft.Ui.CustomRepositoryExecutable = exe;
+        draft.Ui.CustomRepositoryArguments = ["--fps=60"];
+        draft.Ui.CustomRepositoryEnvironment["用户变量"] = "有 空格";
+        draft.Ui.CustomRepositoryPassLaunchParams = true;
+        var customTarget = await CaptureAsync(draft);
+        bool entered = false;
+        bool start = await CustomLaunch.HandoffAsync(false, () => customTarget.Matches(draft), () => { },
+            () => Task.CompletedTask, () => Task.CompletedTask, async () =>
+            {
+                entered = true;
+                await Task.Yield();
+                change(draft);
+                return true;
+            }, default);
+        Check(entered && !start, "discard custom launch changed during plugin handoff");
+    }
+    settings.Precompile.Jobs++;
+    Check(captured.Matches(settings), "unrelated precompile edit preserves custom launch");
+    settings.GameDir = bin;
+    settings.GameExe = LauncherScan.GameExeName;
+    Check(!captured.Matches(settings) && captured.Matches(settings, bin), "only resolved nested path is accepted");
+    settings.GameDir = game;
+    settings.GameExe = "";
     settings.Params.ExtraArgs.Clear();
     ui.CustomRepositoryArguments[0] = "--fps=30";
     ui.CustomRepositoryEnvironment.Clear();
@@ -323,18 +441,18 @@ async Task CheckCustomAsync()
 
     ui.CustomRepositoryPassLaunchParams = false;
     Put(Path.Combine(bin, "shader_tune_table.json"));
-    var explicitArgs = new CustomLaunch(settings);
+    var explicitArgs = await CaptureAsync(settings);
     Check(!explicitArgs.AutoLmb && explicitArgs.Prepare(game, gameExe).Plan.Args.SequenceEqual(["--fps=30"]),
         "Manual arguments bypass standalone auto-detection");
     ui.CustomRepositoryArguments = [];
-    var standalone = new CustomLaunch(settings);
+    var standalone = await CaptureAsync(settings);
     Check(standalone.AutoLmb && !standalone.IsLarp &&
           standalone.Prepare(game, gameExe).Plan.Args.SequenceEqual(["run", gameExe, "--execute"]),
         "A standalone package receives the selected game path as one argument");
     Check(standalone.Prepare(game, "").MissingGame && standalone.Prepare(game, gameExe + ".missing").MissingGame,
         "Standalone launch requires an existing game");
     Directory.CreateDirectory(Path.Combine(bin, "shader-replace"));
-    var full = new CustomLaunch(settings);
+    var full = await CaptureAsync(settings);
     var package = full.Prepare(game, gameExe);
     Check(full.IsLarp && !full.AutoLmb && package.Plan.Args.SequenceEqual(["run", gameExe, "--execute"]) &&
           package.Plan.Env["LARP_GAME_DIR"] == game && !package.MissingGame, "Detect a full Larp package");
@@ -412,6 +530,49 @@ async Task CheckCustomAsync()
     catch (OperationCanceledException) when (cancel.IsCancellationRequested)
     {
         Check(!current.HasExited, "Cancelling the grace period leaves process ownership with the session");
+    }
+}
+
+async Task CheckCustomProbeAsync(string exe)
+{
+    LauncherSettings Local() => new()
+    {
+        Ui = { SelectedRepo = LauncherLocalRepository.Id, CustomRepositoryExecutable = exe,
+            CustomRepositoryArguments = ["--original"] }
+    };
+    foreach (string change in new[] { "repo", "missing-repo", "version", "arguments", "owner", "picker", "cancel", "missing", "ready" })
+    {
+        var settings = Local();
+        bool selected = true;
+        using var cancellation = new CancellationTokenSource();
+        using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = CustomLaunch.CaptureAsync(() => settings, () => selected, cancellation.Token, path =>
+        {
+            entered.SetResult();
+            if (!release.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("Custom probe was not released");
+            return path == exe && change is not ("missing" or "missing-repo");
+        });
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        switch (change)
+        {
+            case "repo" or "missing-repo": settings.Ui.SelectedRepo = repo; break;
+            case "version": settings.Ui.SelectedVersion = "new"; break;
+            case "arguments": settings.Ui.CustomRepositoryArguments[0] = "--changed"; break;
+            case "owner": settings = Local(); break;
+            case "picker": selected = false; break;
+            case "cancel": cancellation.Cancel(); break;
+        }
+        release.Set();
+        CustomLaunch? result;
+        try { result = await pending; }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { result = null; }
+        Check(change switch
+        {
+            "ready" => result is { Exists: true } && result.Executable == exe,
+            "missing" => result is { Exists: false },
+            _ => result is null
+        }, $"Custom executable probe must discard stale launch and configuration requests ({change})");
     }
 }
 

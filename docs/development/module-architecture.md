@@ -52,7 +52,7 @@ Core 不引用 WinUI、窗口、引擎或具体业务实现。应用装配层创
 | Mod | Mod 的启停、配置、目标归属、合并与冲突处理。多个设置入口共用同一配置会话和文件校验。 | [Mod](../../src/Mod/)、[菜单绑定](../../src/Workshop/ModMenu.Bindings.cs)、[文件合并](../../src/Engine/LauncherModMerge.cs) |
 | Repository | 端口目录、版本、契约、安装登记与部署。向启动流程返回已核对的构建。 | [Repository](../../src/Repository/)、[部署](../../src/Engine/RepositoryDeployment.cs) |
 | Theme | 外观、主题包、播放与预览。窗口按本次操作提交变更，MCP 提交前核对读取版本。先替换主文件，成功后才轮换备份。 | [外观会话](../../src/Theme/LauncherAppearanceSession.cs)、[共享写入](../../src/Settings/LauncherAppearance.Commit.cs)、[外观绑定](../../src/MainWindow/MainWindow.Themes.cs) |
-| Plugin | 插件发现、授权、加载、事件和卸载。维护公开扩展契约。 | [Plugins](../../src/Plugins/)、[PluginApi](../../LauncherVI.PluginApi/) |
+| Plugin | 插件发现、授权、加载、事件、独立进程通信和卸载。维护公开扩展契约。 | [Plugins](../../src/Plugins/)、[PluginApi](../../LauncherVI.PluginApi/) |
 | Update | 启动器更新发现、下载、验签、安装交接与回滚。手动与后台下载在交接前复核网络会话。端口和工坊仍各自决定版本及安装规则。 | [包传输](../../src/Updates/UpdatePackageTransfer.cs)、[更新库与助手](../../Updates/) |
 | AI | 对话、工具参数、权限与输出裁剪。工具操作复用目标模块的同一写入入口和确认规则。 | [Ai](../../src/Ai/)、[MCP](../../src/Mcp/) |
 | Connection | 网络状态、来源选择、离线切换和网络会话取消。工具写入核验通过后才切换本进程的代理。窗口重载只读配置，不推进备份。 | [连接设置](../../src/Connection/LauncherConnectionSettings.cs)、[网络会话](../../src/Connection/OnlineOperation.cs) |
@@ -71,4 +71,8 @@ Core 不引用 WinUI、窗口、引擎或具体业务实现。应用装配层创
 
 ## 隔离的限制
 
-进程内的异常处理无法恢复死锁、原生崩溃或任意第三方代码造成的破坏。默认严格模式阻止 DLL 入口。用户明确授权并重启后，兼容插件仍在启动器进程内执行。撤销后停止加载新 DLL，已经加载的代码需要重启才能卸载。不能把受控子进程的回收能力推及进程内插件。
+默认由宿主渲染声明式组件。已启用的代码插件各用独立工作进程，包括内置原生弹幕。工作进程失联时回收该实例，禁止自动切换至进程内执行。进程隔离用于控制故障影响范围，无法提供完整安全沙箱。
+
+设置 `LAUNCHER_VI_DECLARATIVE_ONLY=1` 或插件设置读取失败时，[启动策略](../../src/Plugins/PluginStartupPolicy.cs) 只允许声明式入口。初载、重载和热替换均须执行同一检查。
+
+[插件宿主](../../src/Plugins/LauncherPluginHost.cs) 在用户确认风险、重启并通过身份授权核对后，允许指定插件在自己的工作进程中提前启动 WinUI。此时插件构造、初始化和组件枚举均在子进程 UI 线程执行。内置弹幕沿用默认路径。授权缺失、损坏或撤销时使用默认隔离路径。兼容模式会增加资源开销，无法支持直接修改启动器对象或依赖宿主内存地址的插件。插件仍可访问当前用户有权访问的文件。

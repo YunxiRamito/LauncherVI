@@ -19,6 +19,17 @@ internal static class EngineHookChecks
         };
 
         var version = catalogFile is null ? Fixture("play", "prewarm") : ReadCatalog(catalogFile, context, check);
+        check(LauncherVersionContract.RequiredPrecompileError(version, Repo, version.Name, default) == null &&
+            LauncherVersionContract.RequiredPrecompileError(null, Repo, "3.3", default) != null &&
+            LauncherVersionContract.RequiredPrecompileError(null, "kodachromez/nerr-kodachrome", "7.0", default) != null &&
+            LauncherVersionContract.RequiredPrecompileError(null, "owner/legacy", "1.0", default) == null,
+            "missing native contracts block launch while optional adapters retain their fallback");
+        var invalidRequired = new RepositoryVersion
+        {
+            ShaderCache = new() { Supported = true, Precompile = new() { RequireBeforeLaunch = true } }
+        };
+        check(LauncherVersionContract.RequiredPrecompileError(invalidRequired, "owner/required", "1.0", default) != null,
+            "a required plan without an entry point cannot silently skip preparation");
         string entry = Path.Combine(context.InstallDir, "enginehook.exe");
         string title = Path.Combine(context.GameDir, "game_scarlett_master.exe");
         string home = LauncherEngineHook.ResolveHomeDir(context.DataDir);
@@ -29,6 +40,10 @@ internal static class EngineHookChecks
             && LauncherPortRegistry.UsesEngineHookSaveLayout(Repo)
             && LauncherPortRegistry.KnownProcessNames.Contains("enginehook"),
             "port registry recognizes EngineHook");
+        check(!LauncherPortRegistry.UsesVersionIsolatedCache(Repo, "perPort")
+            && LauncherPortRegistry.UsesVersionIsolatedCache("owner/larp", "perPort")
+            && !LauncherPortRegistry.UsesVersionIsolatedCache("owner/larp", "shared"),
+            "only EngineHook opts out of version isolation when perPort is selected");
 
         var profile = LauncherPortProfiles.ResolveForRepo(Repo, version);
         check(profile is { Id: "enginehook" }
@@ -114,6 +129,25 @@ internal static class EngineHookChecks
         check(LauncherEngineHook.Precompile(version, homeInsideCache, out _, PlentyBytes) is null,
             "reject ENGINEHOOK_HOME inside ENGINEHOOK_CACHE_DIR");
 
+        foreach (var (language, disk, catalog) in new[]
+        {
+            ("zh-CN", "磁盘空间不足", "刷新仓库目录"),
+            ("zh-Hant", "磁碟空間不足", "重新整理儲存庫目錄"),
+            ("en", "cache drive", "Refresh the repository catalog"),
+            ("ja", "空き容量", "リポジトリ一覧")
+        })
+        {
+            var localized = new VersionContractContext
+            {
+                InstallDir = context.InstallDir, GameDir = context.GameDir, GameExe = context.GameExe,
+                DataDir = context.DataDir, CacheDir = context.CacheDir, Text = new(language)
+            };
+            check(LauncherEngineHook.Precompile(version, localized, out string explanation, TooLittleBytes) is null &&
+                explanation.Contains(disk) && explanation.Contains("200 GB") &&
+                LauncherVersionContract.RequiredPrecompileError(null, Repo, "3.3", localized.Text)?.Contains(catalog) == true,
+                "localized space and missing-contract errors " + language);
+        }
+
         // Valid prewarm + launch create home & cache cleanly.
         var prewarm = LauncherEngineHook.Precompile(version, context, out error, PlentyBytes);
         check(prewarm is not null
@@ -154,8 +188,15 @@ internal static class EngineHookChecks
         string sideGenDir = Path.Combine(context.CacheDir, "enginehook", "assets-0123456789abcdef");
         Directory.CreateDirectory(sideGenDir);
         check(!LauncherEngineHook.HasConvertedAssets(context.CacheDir), "empty side generation is not ready");
+        File.WriteAllText(Path.Combine(sideGenDir, "complete.stamp"), "");
+        string malformed = Directory.CreateDirectory(sideGenDir + "f").FullName;
+        File.WriteAllText(Path.Combine(malformed, "store.manifest"), "unrelated");
+        check(!LauncherEngineHook.CheckDiskSpace(context.CacheDir, out _, availableBytesOverride: TooLittleBytes),
+            "empty stamp and unrelated generations cannot bypass first-launch space checks");
         File.WriteAllText(Path.Combine(sideGenDir, "complete.stamp"), "ok");
         check(LauncherEngineHook.HasConvertedAssets(context.CacheDir), "side generation complete.stamp detected");
+        check(LauncherEngineHook.Precompile(version, context, out error, TooLittleBytes) is not null,
+            "valid side generation permits resuming prewarm on a low-space drive: " + error);
         check(!LauncherEngineHook.IsAssetGenerationDirName("assets-nothex12345678")
             && !LauncherEngineHook.IsAssetGenerationDirName("assets-1234")
             && LauncherEngineHook.IsAssetGenerationDirName("assets")
@@ -167,6 +208,9 @@ internal static class EngineHookChecks
         check(LauncherEngineHook.Launch(version, context, true, out error, PlentyBytes) is null
             && error.Contains("dstorage.dll", StringComparison.Ordinal),
             "missing required runtime DLL blocks launch");
+        check(LauncherEngineHook.Precompile(version, context, out error, PlentyBytes) is null
+            && error.Contains("dstorage.dll", StringComparison.Ordinal),
+            "reusable assets do not bypass required prewarm dependencies");
     }
 
     private static RepositoryVersion Fixture(string launchVerb, string prewarmVerb, bool injectDataDir = false)

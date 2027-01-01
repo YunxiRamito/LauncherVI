@@ -1,6 +1,15 @@
 using LauncherVI.Engine;
 using System.Diagnostics;
 
+if (args is ["--enginehook-stop"])
+{
+    Console.WriteLine("textures store walk: 100 / 200");
+    Console.Error.WriteLine("INFO [boot] settings: 99 / 100");
+    Console.WriteLine("preparation stopped; the next launch resumes where it left off");
+    Console.WriteLine("prewarm done in 1.0 s");
+    return 0;
+}
+
 if (args is ["--dual-output"])
 {
     for (int i = 0; i < 128; i++)
@@ -42,6 +51,20 @@ foreach (bool cancelJob in new[] { false, true })
 string exe = Environment.ProcessPath!;
 string[] probeArgs = Path.GetFileNameWithoutExtension(exe).Equals("dotnet", StringComparison.OrdinalIgnoreCase)
     ? [typeof(Program).Assembly.Location, "--dual-output"] : ["--dual-output"];
+string[] stopArgs = [.. probeArgs[..^1], "--enginehook-stop"];
+using (var child = new Process { StartInfo = LauncherProcess.StartInfo(exe, stopArgs) })
+using (var budget = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
+{
+    var stream = new EngineHookProgress();
+    var receipts = new List<double>();
+    await LauncherPrecompile.RunProcessAsync(new LauncherJob("precompile", "EngineHook"), child, line =>
+    {
+        if (line is not null && stream.Read(line) is { } stage) receipts.Add(stage.Percent);
+    }, budget.Token);
+    Check("EngineHook 窗口中止优先于退出码 0 和迟到的完成行",
+        stream.Cancelled && child.ExitCode == 0 && receipts is [40], $"exit={child.ExitCode}, stages={receipts.Count}");
+}
+
 using (var child = new Process { StartInfo = LauncherProcess.StartInfo(exe, probeArgs) })
 using (var budget = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
 {
@@ -306,6 +329,31 @@ Check("VODKA 缺少 LARP_GAME_DIR 翻译为人话提示",
             LauncherPrecompileParsing.DescribeExitFailure(1, ["pieces         Not enough disk space: converting the game's files needs about 180.0 GB free on the cache's drive, which has 78.9 GB free."]).Contains("200 GB"),
             "Not enough disk space");
         Check("EngineHook os error 112 报错翻译", LauncherPrecompileParsing.DescribeExitFailure(1, ["Error: No space left on device (os error 112)"]).Contains("200 GB"), "os error 112");
+foreach (var (language, stage, texture, disk, graphics) in new[]
+{
+    ("zh-CN", "阶段", "流式纹理库", "磁盘空间不足", "显卡"),
+    ("zh-Hant", "階段", "串流紋理庫", "磁碟空間不足", "顯示卡"),
+    ("en", "Stage", "Texture store", "cache drive", "graphics card"),
+    ("ja", "ステージ", "テクスチャストア", "空き容量", "グラフィックカード")
+})
+{
+    var words = new PrecompileText(language);
+    var stream = new EngineHookProgress(words);
+    var archive = stream.Read("pieces checking archive.rpf (1/5)");
+    var textures = stream.Read("textures store walk: 1 / 2");
+    var shaders = stream.Read("shaders pixel forms: 1 / 2");
+    var pipelines = stream.Read("pipelines 1 / 2");
+    Check("EngineHook 四阶段使用本轮语言",
+        archive?.Note.StartsWith(stage + " 1/4") == true && textures?.Note.StartsWith(stage + " 2/4") == true &&
+        textures?.Note.Contains(texture) == true && shaders?.Note.StartsWith(stage + " 3/4") == true &&
+        pipelines?.Note.StartsWith(stage + " 4/4") == true && pipelines?.Percent == 92, language);
+    string Failure(string receipt) => LauncherPrecompileParsing.DescribeExitFailure(101, [receipt], words);
+    Check("EngineHook 错误指引使用本轮语言", Failure("Not enough disk space:").Contains(disk) &&
+        Failure("STRICT STOP refusal=standard-device-not-amd").Contains(graphics) &&
+        Failure("driver-cache-over-index").Contains("driver-cache-over-index") &&
+        Failure("STRICT STOP").Contains("STRICT STOP"), language);
+}
+
 // Suspect 离线 precompile 与 SUSPECT_PRELOAD=1 输出解析
 string suspectStepLine = "precompile: 420/12000 compiled, 420 made, 0 faulty, 12.3/s";
 var suspectPipe = LauncherPrecompileParsing.ParsePipelines(suspectStepLine);

@@ -3,12 +3,14 @@ using LauncherVI.Plugins;
 namespace LauncherVI;
 
 /// <summary>One subscription per loaded plugin instance. A replacement starts with no inherited attempts.</summary>
-internal sealed class PluginLaunchNotifications(object instance, Action<string, Exception> log)
+internal sealed class PluginLaunchNotifications(object instance, Action<string, Exception> log, bool allowHandoff = true,
+    IGameProcessObserver? processObserver = null)
 {
-    internal ILaunchObserver? Legacy { get; } = instance is IGameProcessObserver ? null : instance as ILaunchObserver;
-    internal ILaunchHandoffObserver? Handoff { get; } = instance as ILaunchHandoffObserver;
-    private readonly IGameProcessObserver? _observer = instance as IGameProcessObserver;
+    internal ILaunchObserver? Legacy { get; } = processObserver != null || instance is IGameProcessObserver ? null : instance as ILaunchObserver;
+    internal ILaunchHandoffObserver? Handoff { get; } = allowHandoff ? instance as ILaunchHandoffObserver : null;
+    private readonly IGameProcessObserver? _observer = processObserver ?? instance as IGameProcessObserver;
     private readonly Dictionary<Guid, int> _active = [];
+    private bool _announced;
 
     internal static LaunchSessionInfo Copy(LaunchSessionInfo source) => new()
     {
@@ -28,14 +30,25 @@ internal sealed class PluginLaunchNotifications(object instance, Action<string, 
         DurationSeconds = source.DurationSeconds
     };
 
-    internal void Launching(LaunchSessionInfo info) =>
+    internal void Launching(LaunchSessionInfo info)
+    {
+        _announced = Legacy != null;
         LegacyCall(nameof(ILaunchObserver.OnGameLaunching), observer => observer.OnGameLaunching(Copy(info)));
+    }
 
-    internal void Started(LaunchSessionInfo info) =>
+    internal void Started(LaunchSessionInfo info)
+    {
+        // A replacement or a late first snapshot did not see the visible attempt begin.
+        if (!_announced) return;
         LegacyCall(nameof(ILaunchObserver.OnGameStarted), observer => observer.OnGameStarted(Copy(info)));
+    }
 
-    internal void Exited(GameExitInfo info) =>
+    internal void Exited(GameExitInfo info)
+    {
+        if (!_announced) return;
+        _announced = false;
         LegacyCall(nameof(ILaunchObserver.OnGameExited), observer => observer.OnGameExited(Copy(info)));
+    }
 
     private void LegacyCall(string name, Action<ILaunchObserver> call)
     {

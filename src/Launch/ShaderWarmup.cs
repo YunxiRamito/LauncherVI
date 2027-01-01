@@ -5,26 +5,43 @@ namespace LauncherVI;
 
 internal sealed record ShaderWarmup(PrecompilePlan? Contract)
 {
+    internal static bool RequiresContract(RepositoryVersion? version, InstalledPort installed) =>
+        LauncherVersionContract.RequiresPrecompileContract(version, installed.Repo, installed.Version);
+
     internal static ShaderWarmup? Prepare(LauncherJob job, LauncherAdapter? adapter, LauncherSettings settings,
         InstalledPort installed, RepositoryVersion? version, RepositoryCatalog? catalog,
         GameDirectoryAccess gamePaths, LaunchSettingsWrites writes, out string? caption, out string? blockError)
     {
         string repo = installed.Repo;
         caption = null;
-        blockError = null;
+        var words = PrecompileText.FromSettings(settings.Ui.Language);
+        blockError = LauncherVersionContract.RequiredPrecompileError(version, repo, installed.Version, words);
+        if (blockError != null) return null;
+        bool required = RequiresContract(version, installed);
+        if (required && version != null && (LauncherVersionContract.PrecompileNeedsGamePath(version)
+            || LauncherPortRegistry.IsNerrNative(repo, installed.Version)) && !gamePaths.GameReady())
+        {
+            blockError = words.GameDirectoryRequired;
+            return null;
+        }
         // 没有游戏目录就没法预热：契约里的 {gameDir} 会展开成空串，参数变成
         // `preload --all`，端口立刻报「no paths given and none configured」然后退出 0。
         // 那样既没预热、又会被当成「已完成」，用户看到的就是「一闪就显示可游玩」。
         // 只对**真的引用了游戏路径**的端口这么判：不需要外部游戏的端口照样预热，
         // 不能因为用户没配游戏目录就把一件本来能做的事跳过（issue #39 复现步骤第 4 条）。
         PrecompilePlan? contract = null;
-        string contractError = string.Empty;
         if (version is not null && version.ShaderCache.Supported && version.ShaderCache.Precompile is not null)
         {
             contract = LauncherLaunch.BuildContractPrecompilePlan(version, settings, installed, adapter, catalog,
-                out contractError);
+                out string contractError);
             if (contract is null && contractError.Length > 0)
                 job.Log("预编译契约不可用：" + contractError, "warn");
+            // A failed required plan must not fall through to the missing-directory or adapter fallback.
+            if (contract is null && required)
+            {
+                blockError = contractError.Length > 0 ? contractError : words.MissingContract;
+                return null;
+            }
         }
 
         // 这份预编译契约到底要不要游戏路径：契约里写了 {gameExe}/{gameDir} 才需要。
@@ -35,26 +52,20 @@ internal sealed record ShaderWarmup(PrecompilePlan? Contract)
             : true;
         if (warmupNeedsGame && !gamePaths.GameReady())
         {
+            if (required)
+            {
+                blockError = words.GameDirectoryRequired;
+                return null;
+            }
             job.Log("未设置游戏目录，跳过着色器预热（在「设置 → 游戏目录」里指定后会自动补上）", "warn");
-            caption = "未设置游戏目录，跳过着色器预热";
+            caption = words.Pick("未设置游戏目录，跳过着色器预热", "未設定遊戲目錄，略過著色器預熱",
+                "Shader warm-up skipped. No game folder is selected.", "ゲームフォルダーが未設定のため、シェーダーの準備をスキップしました。");
             // 这里不能算「已就绪」：ShadersReady 保持 false，状态行因此显示「着色器未预热（缺游戏目录）」。
             return null;
         }
 
         if (contract is null)
         {
-            bool contractRequired = version?.ShaderCache.Precompile?.RequireBeforeLaunch == true
-                || LauncherEngineHook.IsContract(version)
-                || LauncherPortRegistry.IsEngineHook(repo)
-                || LauncherPortRegistry.IsNerrNative(repo, installed.Version);
-            if (contractRequired && contractError.Length > 0)
-            {
-                // 例如 EngineHook 首次资产转换缓存盘剩余空间不足 200 GB、缓存目录与游戏目录重叠、
-                // 或缺少必需运行 DLL：必须立刻以明确原因拦住启动，不能静默当作「跳过预编译」。
-                blockError = contractError;
-                return null;
-            }
-
             if (adapter is null || version?.AllowsAdapterPrecompile == false ||
                 LauncherPortRegistry.IsNerrNative(repo, installed.Version) ||
                 LauncherPortRegistry.IsEngineHook(repo))
@@ -72,10 +83,10 @@ internal sealed record ShaderWarmup(PrecompilePlan? Contract)
                 // 启动按钮就永远停在「编译着色器」，点了也只跳过，进不去游戏。
                 if (version is not null && !version.ShaderCache.Supported)
                 {
-                    settings.MarkPrecompileUnsupported(repo, installed.Version);
-                    if (!writes.PersistPrecompile(settings, repo, false))
-                        job.Log("无法保存预编译支持状态", "warn");
-                    job.Log($"该版本声明不支持着色器缓存，已记为「无需预热」，后续启动直接进游戏");
+                    if (writes.SetPrecompileUnsupported(settings, repo, installed.Version, true))
+                        job.Log("该版本声明不支持着色器缓存，已记为「无需预热」，后续启动直接进游戏");
+                    else
+                        job.Log("无法保存预编译支持状态，下次启动将重新检查", "warn");
                 }
                 return null;
             }
@@ -93,7 +104,7 @@ internal sealed record ShaderWarmup(PrecompilePlan? Contract)
 
     internal async Task<LauncherPrecompile.PrecompileRunResult> RunAsync(LauncherJob job, LauncherAdapter? adapter,
         LauncherSettings settings, InstalledPort installed, DateTime stageStartedAt, GameDirectoryAccess gamePaths,
-        LaunchSettingsWrites writes, IProgress<PrecompileProgress> progress, CancellationToken token)
+        PrecompileCommit completion, IProgress<PrecompileProgress> progress, ShaderSession session, CancellationToken token)
     {
         string repo = installed.Repo;
         var contract = Contract;
@@ -102,16 +113,18 @@ internal sealed record ShaderWarmup(PrecompilePlan? Contract)
             ? contract.CacheDir
             : LauncherPrecompile.PortCacheDir(settings, repo);
         // 开跑前先打未完成标记：中途取消或崩溃会把它留在磁盘上，避免半成品被当成「已完成」。
+        session.Check();
         LauncherPipelineWarmup.MarkIncomplete(targetCacheDir,
             shaders: !settings.ShadersUsable(repo, installed.Version),
             pipelines: true);
         // 第三项曾经是 CacheDir，被当成退出码打进日志（"预编译进程退出码 C:\…\home\cache"），
         // 现场只能猜那一趟到底跑没跑。真正的退出码在第四项里。
         var precompileResult = contract is not null
-            ? await LauncherPrecompile.RunPlanAsync(job, contract, token, progress, showConsole).ConfigureAwait(true)
+            ? await LauncherPrecompile.RunPlanAsync(job, contract, token, progress, showConsole,
+                PrecompileText.FromSettings(settings.Ui.Language)).ConfigureAwait(true)
             : await LauncherPrecompile.RunAsync(job, adapter!, settings, installed,
                 gamePaths.GameExePath(), token, progress, showConsole).ConfigureAwait(true);
-        token.ThrowIfCancellationRequested();
+        session.Check();
         string cacheDir = precompileResult.CacheDir;
         string exitText = precompileResult.ExitCode is { } code
             ? code.ToString(CultureInfo.InvariantCulture)
@@ -119,10 +132,15 @@ internal sealed record ShaderWarmup(PrecompilePlan? Contract)
         // 退出码写进日志：以前端口自己报错退出 0，我们当成功，界面上什么都不留。
         job.Log($"预编译进程退出码 {exitText}（缓存 {cacheDir}）", "info");
         if (!precompileResult.Ok) return precompileResult;
-        LauncherPrecompile.RecordCompletion(precompileResult, settings, installed,
-            cacheDir.Length > 0 ? cacheDir : targetCacheDir, stageStartedAt,
-            (line, level) => job.Log(line, level), contract);
-        if (!writes.PersistPrecompile(settings, repo, true))
+        session.Check();
+        if (!completion.CommitWithMarkers(draft =>
+        {
+            var publish = LauncherPrecompile.RecordCompletion(precompileResult, draft, installed,
+                cacheDir.Length > 0 ? cacheDir : targetCacheDir, stageStartedAt,
+                (line, level) => job.Log(line, level), contract);
+            session.Check();
+            return publish;
+        }))
             job.Log("无法保存预编译完成记录", "warn");
         return precompileResult;
     }

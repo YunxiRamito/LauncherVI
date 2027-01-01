@@ -9,6 +9,11 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="../../src/Launch/GameStartupProgress.cs" />
+    <Compile Include="../../src/Engine/LauncherPrecompileParsing.cs" />
+    <Compile Include="../../src/Engine/EngineHookProgress.cs" />
+    <Compile Include="../../src/Engine/PrecompileText.cs" />
+    <Compile Include="../../src/Engine/LauncherPortRegistry.cs" />
     <Compile Include="RenderClockChecks.cs" />
     <Compile Include="../../src/Theme/LauncherThemeRenderClock.cs" Link="LauncherThemeRenderClock.cs" />
     <Compile Include="../../src/Shared/LaunchProgressPresentation.cs" Link="LaunchProgressPresentation.cs" />

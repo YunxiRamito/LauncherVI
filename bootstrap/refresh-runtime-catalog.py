@@ -35,7 +35,8 @@ def main(metadata, archive, publish):
         raise ValueError('Not an app-local x64 runtime')
     root = Path(__file__).resolve().parent
     (root / 'LauncherVI.runtime-files').write_bytes(''.join(f'{files[k]}  {k}\n' for k in sorted(files)).encode('ascii'))
-    (root / 'LauncherVI.runtime-source.json').write_text(json.dumps(dict(version=version, url=url, sha512=digest), indent=2)+'\n', encoding='ascii')
+    source = json.dumps(dict(version=version, url=url, sha512=digest), indent=2) + '\n'
+    (root / 'LauncherVI.runtime-source.json').write_bytes(source.encode('ascii'))
     print(f'{len(files)} files pinned for {version}')
 
 

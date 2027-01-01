@@ -4,20 +4,22 @@ using System.Text.Json;
 
 namespace LauncherVI;
 
-internal sealed record AccountRestore(LauncherAccount Profile, LauncherSessionState.Snapshot? Session)
+internal static class AccountRestore
 {
-    internal static async Task<AccountRestore?> RunAsync(Action restoring, CancellationToken token)
+    internal static async Task<RestoredAccount?> RunAsync(Action restoring, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var expected = LauncherAccountClient.CurrentSession;
-        if (LauncherAccountClient.LoadStoredSession() is not { } stored)
+        var stored = await Task.Run(LauncherAccountClient.LoadStoredSession, token);
+        token.ThrowIfCancellationRequested();
+        if (stored is null || !ReferenceEquals(expected, LauncherAccountClient.CurrentSession))
             return null;
 
         var profile = stored.Profile;
         if (string.IsNullOrWhiteSpace(stored.Token))
         {
             LauncherLog.Write("account", LauncherAccountClient.DescribeMissingTokenLog(stored.TokenClearedReason));
-            return new(profile, null);
+            return expected.Token == null ? new(profile, expected) : null;
         }
 
         if (LauncherAccountClient.ResumeStoredToken(expected, stored) is not { } session) return null;
@@ -35,8 +37,8 @@ internal sealed record AccountRestore(LauncherAccount Profile, LauncherSessionSt
             if (!signedIn)
             {
                 string reason = outcome == LauncherRenewalOutcome.Rejected ? "rejected" : "expired";
-                if (!LauncherAccountClient.TryForgetToken(session, profile, reason)) return null;
-                return new(profile, null);
+                var cleared = LauncherAccountClient.ForgetToken(session, profile, reason);
+                return cleared == null ? null : new(profile, cleared);
             }
             if (outcome == LauncherRenewalOutcome.TransientFailure)
             {

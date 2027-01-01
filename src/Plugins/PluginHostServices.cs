@@ -29,10 +29,10 @@ internal interface IPluginHostBridge
     void CopyText(string text);
 
     /// <summary>Installs a .vitheme archive and returns the installed pack, or null on failure.</summary>
-    Task<ThemePackInfo?> InstallThemePackAsync(string archivePath);
+    Task<ThemePackInfo?> InstallThemePackAsync(string archivePath, CancellationToken token);
 
     /// <summary>Removes an installed theme pack. Returns false when it is unknown or in use.</summary>
-    bool UninstallThemePack(string themePackId);
+    Task<bool> UninstallThemePackAsync(string themePackId, CancellationToken token);
 
     /// <summary>Native file / folder dialog; the window marshals it to the UI thread.</summary>
     Task<string?> PickPathAsync(PluginPathRequest request);
@@ -47,6 +47,8 @@ internal interface IPluginHostBridge
 
     /// <summary>Inspects Workshop Mod status relative to the currently selected repository (v10).</summary>
     ModBridgeSnapshot GetModStatus(string modId);
+    Task<ModBridgeSnapshot> GetModStatusAsync(string modId, CancellationToken cancellation) =>
+        Task.FromResult(GetModStatus(modId));
 
     /// <summary>Opens Settings → Workshop focused on <paramref name="modId"/> (v10).</summary>
     void OpenWorkshopMod(string modId);
@@ -59,11 +61,11 @@ internal interface IPluginHostBridge
 
     /// <summary>Native themed confirmation dialog (v10).</summary>
     Task<bool> ConfirmPluginDialogAsync(string title, string message, string confirmText, string cancelText,
-        bool destructive = false);
+        bool destructive = false, CancellationToken cancellation = default);
 
     /// <summary>Native themed key-capture dialog (v10).</summary>
     Task<string?> PickPluginHotkeyAsync(string title, string currentKey, string? defaultKey = "F3",
-        string? hint = null);
+        string? hint = null, CancellationToken cancellation = default);
 
     /// <summary>Native themed live QR code dialog (v10).</summary>
     Task<IPluginQrDialog?> ShowPluginQrDialogAsync(string title, string subtitle,
@@ -125,6 +127,10 @@ internal sealed class PluginThemeService : IThemeService
     private readonly string _identity;
     private readonly LoadedPlugin _session;
 
+    private CancellationTokenSource _writes = new();
+
+    internal void RevokeWrites() => Interlocked.Exchange(ref _writes, new CancellationTokenSource()).Cancel();
+
     internal PluginThemeService(PluginManifest manifest, LauncherPluginHost owner,
         IPluginHostBridge bridge, IPluginSettings settings, string identity, LoadedPlugin session)
     {
@@ -163,14 +169,18 @@ internal sealed class PluginThemeService : IThemeService
         return switched;
     }
 
-    public async Task<ThemePackInfo?> InstallThemePackAsync(string archivePath)
+    public Task<ThemePackInfo?> InstallThemePackAsync(string archivePath) => InstallThemePackAsync(archivePath, default);
+
+    internal async Task<ThemePackInfo?> InstallThemePackAsync(string archivePath, CancellationToken token)
     {
+        using var write = CancellationTokenSource.CreateLinkedTokenSource(token, Volatile.Read(ref _writes).Token);
+        token = write.Token;
         if (!_owner.CanThemeOverride(_manifest, _identity, _session, out string reason))
         {
             _owner.LogFor(_manifest.Id).Warn($"安装主题包被拒绝：{reason}");
             return null;
         }
-        if (string.IsNullOrWhiteSpace(archivePath) || !File.Exists(archivePath))
+        if (string.IsNullOrWhiteSpace(archivePath))
         {
             _owner.LogFor(_manifest.Id).Warn($"主题包文件不存在：{archivePath}");
             return null;
@@ -178,12 +188,13 @@ internal sealed class PluginThemeService : IThemeService
 
         try
         {
-            ThemePackInfo? installed = await _bridge.InstallThemePackAsync(archivePath);
+            ThemePackInfo? installed = await _bridge.InstallThemePackAsync(archivePath, token);
             _owner.LogFor(_manifest.Id).Info(installed is null
                 ? $"主题包安装失败：{archivePath}"
                 : $"主题包已安装：{installed.Id}");
             return installed;
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return null; }
         catch (Exception error)
         {
             _owner.LogFor(_manifest.Id).Error($"主题包安装失败：{archivePath}", error);
@@ -191,14 +202,27 @@ internal sealed class PluginThemeService : IThemeService
         }
     }
 
-    public bool UninstallThemePack(string themePackId)
+    // The synchronous API is implemented by WorkerHost. Host dispatch uses the async bridge.
+    bool IThemeService.UninstallThemePack(string themePackId) => false;
+
+    internal async Task<bool> UninstallThemePackAsync(string id, CancellationToken token)
+    {
+        using var write = CancellationTokenSource.CreateLinkedTokenSource(token, Volatile.Read(ref _writes).Token);
+        return CanUninstall() && ReportRemoval(id, await _bridge.UninstallThemePackAsync(id, write.Token));
+    }
+
+    private bool CanUninstall()
     {
         if (!_owner.CanThemeOverride(_manifest, _identity, _session, out string reason))
         {
             _owner.LogFor(_manifest.Id).Warn($"卸载主题包被拒绝：{reason}");
             return false;
         }
-        bool removed = _bridge.UninstallThemePack(themePackId);
+        return true;
+    }
+
+    private bool ReportRemoval(string themePackId, bool removed)
+    {
         _owner.LogFor(_manifest.Id).Info(removed
             ? $"主题包已卸载：{themePackId}"
             : $"主题包未卸载（不存在或被占用）：{themePackId}");
@@ -209,7 +233,23 @@ internal sealed class PluginThemeService : IThemeService
 
     public IReadOnlyDictionary<string, Color> BrushOverrides => _owner.OverridesOf(_manifest.Id);
 
-    public bool OverrideBrush(string brushKey, Color color)
+    public bool OverrideBrush(string brushKey, Color color) => ApplyBrush(brushKey, color, null);
+
+    internal async Task<bool> EditBrushAsync(string? key, Color? color, CancellationToken token)
+    {
+        if (_settings is not PluginSettingsStore store || !await store.LoadAsync(token)) return false;
+        token.ThrowIfCancellationRequested();
+        Task write = Task.CompletedTask;
+        void Persist() => write = store.SaveAsync(token);
+        bool applied = true;
+        if (key == null) _owner.ClearBrushOverrides(_manifest.Id, store, Persist);
+        else if (color is { } value) applied = ApplyBrush(key, value, Persist);
+        else applied = _owner.ClearBrushOverride(_manifest.Id, key, store, Persist);
+        await write;
+        return applied;
+    }
+
+    private bool ApplyBrush(string brushKey, Color color, Action? persist)
     {
         if (!_owner.CanThemeOverride(_manifest, _identity, _session, out string reason))
         {
@@ -227,8 +267,7 @@ internal sealed class PluginThemeService : IThemeService
             return false;
         }
 
-        _owner.SetBrushOverride(_manifest.Id, brushKey, color, _settings);
-        return true;
+        return _owner.SetBrushOverride(_manifest.Id, brushKey, color, _settings, persist);
     }
 
     public bool ClearBrushOverride(string brushKey) =>

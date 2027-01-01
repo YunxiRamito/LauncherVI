@@ -27,7 +27,7 @@
     <Compile Include="../../src/Workshop/WorkshopActivationClient.cs;../../src/Workshop/UrsaActivatorCli.cs;WorkshopActivationChecks.cs;UrsaActivatorChecks.cs;WorkshopPackChecks.cs;PackDeploymentChecks.cs" />
     <Compile Include="../../src/Settings/WorkshopPane.PackActivationStatus.cs" Link="WorkshopPane.PackActivationStatus.cs" />
     <Compile Include="LeonidaSubChecks.cs" />
-    <Compile Include="../../src/Workshop/WorkshopCompatibility*.cs" />
+    <Compile Include="../../src/Workshop/WorkshopCompatibility*.cs" Exclude="../../src/Workshop/WorkshopCompatibilityBinding.cs" />
     <Compile Include="CompatibilityChecks.cs" />
     <Compile Include="CompatibilityModChecks.cs" />
     <Compile Include="WorkshopPackageRouteChecks.cs" />
@@ -97,4 +97,5 @@
     <EmbeddedResource Include="../../Resources/mod-config-profiles.json" LogicalName="LauncherVI.ModConfigProfiles" />
     <Compile Include="..\..\src\Engine\LauncherPortRegistry.cs" Link="LauncherPortRegistry.cs" />
   </ItemGroup>
+  <ItemGroup><Compile Include="../../src/Workshop/ModStatusQuery.cs" /></ItemGroup>
 </Project>

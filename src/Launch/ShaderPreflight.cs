@@ -23,8 +23,7 @@ internal sealed class ShaderPreflight(Func<string, string, RepositoryVersion?> v
         if (installedContract is { ShaderCache: { Supported: true, Precompile: not null } }
             && settings.IsPrecompileUnsupported(repo, installed.Version))
         {
-            settings.Precompile.Unsupported.Remove(repo);
-            if (!writes.PersistPrecompile(settings, repo, false))
+            if (!writes.SetPrecompileUnsupported(settings, repo, installed.Version, false))
                 job.Log("无法保存预编译支持状态", "warn");
         }
         bool canPrecompile = SupportsLaunchPrecompile(installedContract, adapter, settings, repo, installed.Version);
@@ -49,8 +48,7 @@ internal sealed class ShaderPreflight(Func<string, string, RepositoryVersion?> v
             needsCompile = false;
             if (!settings.IsPrecompileUnsupported(repo, installed.Version))
             {
-                settings.MarkPrecompileUnsupported(repo, installed.Version);
-                if (!writes.PersistPrecompile(settings, repo, false))
+                if (!writes.SetPrecompileUnsupported(settings, repo, installed.Version, true))
                     job.Log("无法保存预编译支持状态", "warn");
                 job.Log("云端契约声明该版本无需离线预编译，已跳过并直接启动游戏");
             }
@@ -69,14 +67,14 @@ internal sealed class ShaderPreflight(Func<string, string, RepositoryVersion?> v
     // 避免仓库升级后明明本地缓存还在、按钮却误退回「编译着色器」。
     internal bool ShadersReady(LauncherSettings settings, string repo, string version)
     {
-        if (settings.ShadersUsable(repo, version))
+        if (settings.IsShaderCompiled(repo, version)) return true;
+        // An explicit compile plan supersedes a stale marker even if clearing it failed.
+        var contract = versionFor(repo, version);
+        if (contract is { ShaderCache.Supported: false } ||
+            (contract is not { IsLauncherCompatible: true, ShaderCache.Precompile: not null } &&
+             settings.IsPrecompileUnsupported(repo, version)))
             return true;
-        if (versionFor(repo, version) is { ShaderCache.Supported: false })
-            return true;
-        if ((settings.Precompile.CacheMode != "perPort" || LauncherPortRegistry.IsEngineHook(repo))
-            && HasReusableLocalCache(settings, repo))
-            return true;
-        return false;
+        return HasReusableLocalCache(settings, repo);
     }
 
     internal (string Cache, string Pipelines) PrecompileDirectories(LauncherSettings settings, string repo)
@@ -96,6 +94,7 @@ internal sealed class ShaderPreflight(Func<string, string, RepositoryVersion?> v
 
     internal bool HasReusableLocalCache(LauncherSettings settings, string repo)
     {
+        if (LauncherPortRegistry.UsesVersionIsolatedCache(repo, settings.Precompile.CacheMode)) return false;
         var dirs = PrecompileDirectories(settings, repo);
         if (LauncherPortRegistry.IsEngineHook(repo))
             return !LauncherPipelineWarmup.HasShaderIncompleteMarker(dirs.Cache)
@@ -123,8 +122,11 @@ internal sealed class ShaderPreflight(Func<string, string, RepositoryVersion?> v
         //    对 larp 而言，如果管线清单（drawn-pipelines.txt / created-pipelines.bin）在本次发生了变化，
         //    仍应继续走第 3 步补热新增管线，而不是被旧的 blobs 永久挡住。
         var index = settings.CurrentPipelineIndex(repo, dirs.Pipelines);
-        bool indexChanged = index.Exists && settings.RecordedPipelineIndex(repo, version) != index;
-        if (!pipelineInterrupted && (!isLarp || !indexChanged))
+        var recorded = settings.RecordedPipelineIndex(repo, version);
+        bool indexChanged = index.Exists && recorded != index;
+        // An existing Darner cache can be imported once. Later index changes need fresh work.
+        bool import = !isLarp && recorded == LauncherPipelineWarmup.IndexStamp.Unknown;
+        if (!pipelineInterrupted && (!indexChanged || import))
         {
             var done = LauncherPipelineWarmup.Output([dirs.Pipelines], null, isLarp);
             if (done.Produced)
@@ -210,6 +212,8 @@ internal sealed class ShaderPreflight(Func<string, string, RepositoryVersion?> v
             return null;
         }
 
+        job.Log($"启动前预检未通过：着色器缓存{(probe.Step == LauncherPrecompile.CacheProbeStep.Create ? "创建" : "写入")}"
+                + $"失败 —— {probe.Dir}：{probe.Error}", "error");
         return probe;
     }
 }

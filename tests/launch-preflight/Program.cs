@@ -104,4 +104,52 @@ var legacy = new LaunchPlan { Env = new() { ["larp_generator"] = "Dlss", ["LARP_
 Check(LaunchPreflight.WithoutDlss(legacy)?.Env["LARP_FRAME_GENERATION"] == "off", "legacy generator");
 legacy.Env["LARP_FRAME_GENERATOR"] = "xess";
 Check(LaunchPreflight.WithoutDlss(legacy) == null, "canonical generator wins");
+{
+    var original = new LaunchPlan { Env = new() { ["LARP_UPSCALER"] = "dlss" } };
+    PreflightDestination? target = null;
+    PreflightPrompt? shown = null;
+    bool current = true;
+    var logs = new List<string>();
+    Task<LaunchPlan?> Run(PreflightAnswer answer, Func<CancellationToken, string?>? mods = null,
+        LaunchPlan? input = null, bool safe = false, Action? beforeAnswer = null, CancellationToken token = default) =>
+        SmartPreflight.RunAsync(input ?? original, "", safe, () => true, mods ?? (_ => null), () => current,
+            key => key, "low", (message, _) => logs.Add(message), prompt =>
+            {
+                shown = prompt;
+                beforeAnswer?.Invoke();
+                return Task.FromResult(answer);
+            }, value => target = value, token);
+
+    var missing = new LaunchPlan { Workdir = typeof(LaunchPlan).Assembly.Location };
+    Check(await Run(PreflightAnswer.Continue, input: missing) is null && shown is { Blocked: true },
+        "missing workdir cannot continue");
+    Check(await Run(PreflightAnswer.Primary, input: missing) is null && target == PreflightDestination.Repository,
+        "missing workdir opens repository");
+    target = null;
+    Check(await Run(PreflightAnswer.Primary, _ => "mods") is null && target == PreflightDestination.Mods &&
+        shown is { CanFallback: true, Messages.Count: 2 }, "mod destination wins combined prompt");
+    target = null;
+    Check(await Run(PreflightAnswer.Continue, _ => "mods") == original, "continue preserves original");
+    var once = await Run(PreflightAnswer.ContinueOnce, _ => "mods");
+    Check(once?.Env["LARP_UPSCALER"] == "off" && original.Env["LARP_UPSCALER"] == "dlss", "temporary fallback");
+    Check((await Run(PreflightAnswer.Primary))?.Env["LARP_UPSCALER"] == "off" && logs.Contains("smartPreflightApplied"), "single warning fallback");
+    Check(await Run(PreflightAnswer.Cancel) is null, "dismiss launch");
+    shown = null;
+    Check(await Run(PreflightAnswer.Cancel, _ => throw new Exception(), safe: true) == original && shown is null,
+        "safe launch skips mods and DLSS");
+    logs.Clear();
+    Check(await Run(PreflightAnswer.Continue, ct => { ct.WaitHandle.WaitOne(3000); ct.ThrowIfCancellationRequested(); return null; })
+        == original && logs.Any(message => message.Contains("超时")), "mod timeout is advisory");
+    Check(await Run(PreflightAnswer.Continue, _ => throw new IOException()) == original, "mod failure is advisory");
+    Check(await Run(PreflightAnswer.Primary, _ => "mods", beforeAnswer: () => current = false) is null &&
+        target is null, "expired confirmation discarded");
+    current = true;
+    using var stop = new CancellationTokenSource();
+    try
+    {
+        await Run(PreflightAnswer.Primary, _ => "mods", beforeAnswer: stop.Cancel, token: stop.Token);
+        Check(false, "cancellation must stop launch");
+    }
+    catch (OperationCanceledException) { Check(target is null, "cancel never navigates"); }
+}
 Console.WriteLine($"PASS {passed} launch preflight checks");

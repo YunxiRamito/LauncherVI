@@ -17,10 +17,12 @@ namespace LauncherVI.Engine
 
 namespace LauncherVI
 {
+    internal sealed record LauncherDanmakuStyle(string Id);
     internal sealed record LauncherAccount(string Username, string Nickname, string Avatar, string[] RankTags)
     {
         [JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)]
         public long Uid { get; init; }
+        public LauncherDanmakuStyle? DanmakuStyle { get; init; }
     }
 
     internal enum LauncherRenewalOutcome

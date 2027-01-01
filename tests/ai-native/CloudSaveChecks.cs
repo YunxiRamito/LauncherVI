@@ -48,12 +48,15 @@ public sealed partial class LauncherRepositoryPane
         List<(long Sent, long Total)> uploads = [];
         var pane = new LauncherRepositoryPane
         {
-            _access = new(() => settings, runtime.Save, LauncherSettingsStore.Reload, LauncherSettingsStore.TryCommit,
+            _access = new(() => settings, LauncherSettingsStore.ReloadLive, LauncherSettingsStore.TryCommit,
                 LauncherSettingsChanges.PersistSaveSelection, () => settings.DiskRevision),
             _saveAccess = new(runtime.PortOperation, () => settings),
             _deployment = runtime.PortOperation,
             _transfers = runtime.UpdateCoordinator,
-            CaptureCloudSaves = () => LauncherCloudSaveClient.Capture((_, _) => Task.FromResult(false)),
+            CaptureCloudSaves = () => LauncherCloudSaveClient.Capture(new PreferenceAccess(() => LauncherAccountClient.CurrentSession, () => LauncherOnlineStatus.AccountRouting,
+                () => LauncherOnlineStatus.Current, () => LauncherOnlineStatus.NetworkToken,
+                () => { var site = LauncherConnectionRuntime.SiteRouteDecision; return (site.EffectiveSource, site.Automatic); },
+                LauncherAccountClient.GetPreferencesAsync, LauncherAccountClient.SavePreferencesAsync), (_, _) => Task.FromResult(false)),
             ReadCloudSavesEnabled = () => enabled,
             SetCloudSavesEnabled = value =>
             {
@@ -160,16 +163,22 @@ public sealed partial class LauncherRepositoryPane
         File.WriteAllText(Path.Combine(copy.Dir, copy.Version, "0"), "ASAV before");
         var baseline = CloudSaveRun.Capture(settings, "fixture", plan, timeout.Token)
             ?? throw new InvalidOperationException("Missing exit backup baseline.");
-        var automatic = new CloudBackupSession(baseline, pane.CaptureCloudSaves()!, 1);
+        using var modules = new ModuleManager(fault => Program.Fail(new InvalidOperationException(fault.ToString())));
+        var session = new CloudSaveSession(pane._access, pane._saveAccess, modules.Save, pane.CaptureCloudSaves,
+            _ => throw new InvalidOperationException(), _ => throw new InvalidOperationException(),
+            (_, _, _) => throw new InvalidOperationException(), (_, _) => throw new InvalidOperationException(), () => { });
+        if (!session.Enabled()) throw new InvalidOperationException("Save session lost its owner.");
+        var automatic = new CloudBackupSession(baseline, pane.CaptureCloudSaves()!, 0);
         File.WriteAllText(progress, "ASAV fixture");
         var transfer = ReceiveCloudSaveAsync(server, slot, timeout.Token);
-        await automatic.UploadLatestAsync(pane._saveAccess, () => true, pane.ShowCloudBackup, timeout.Token);
+        await session.BackupAsync(automatic, pane.ShowCloudBackup);
         var (_, automaticArchive) = await transfer;
         if (uploads.Count < 2 || uploads[0] != (0, automaticArchive.Length) || uploads[^1] != (automaticArchive.Length, automaticArchive.Length))
             throw new InvalidOperationException("Automatic upload progress mismatch.");
-        await automatic.UploadLatestAsync(pane._saveAccess, () => true, pane.ShowCloudBackup, timeout.Token);
+        await session.BackupAsync(automatic, pane.ShowCloudBackup);
         if (notices != 2 || results is not [true, true] || server.Pending())
             throw new InvalidOperationException("Exit backup must upload one changed slot exactly once.");
+        await session.BackupAsync(automatic with { Revision = -1 }, () => throw new InvalidOperationException());
         Program.Record("PASS persisted opt-in, stale decision and automatic exit upload");
         await pane.CheckCloudLaunchAsync(server, plan, item, archive, progress, Path.Combine(copy.Dir, copy.Version, "0"), account);
     }
@@ -190,12 +199,12 @@ public sealed partial class LauncherRepositoryPane
         var older = item with { Id = new string('b', 32), CreatedAt = item.CreatedAt.AddHours(-1) };
         var list = JsonSerializer.SerializeToUtf8Bytes(new { ok = true, items = new[] { older, item } }, LauncherData.Json);
         int prompts = 0;
-        async Task<CloudLaunchResult> Prepare(Func<CloudSaveConflict, Task<bool>>? choose = null, byte[]? payload = null)
+        async Task<CloudLaunchResult> Prepare(Func<CloudSaveConflict, Task<bool>>? choose = null, byte[]? payload = null, Func<bool>? current = null)
         {
             using var operation = _saveAccess.Operations.TryEnter() ?? throw new InvalidOperationException("Launch lease unavailable.");
             var client = CaptureCloudSaves!() ?? throw new InvalidOperationException("Expected synthetic login.");
             var pending = CloudSaveLaunch.PrepareAsync(_saveAccess, operation, "fixture", plan, client, () => true,
-                conflict => { prompts++; return choose?.Invoke(conflict) ?? Task.FromResult(false); }, ct);
+                conflict => { prompts++; return choose?.Invoke(conflict) ?? Task.FromResult(false); }, ct, current ?? (() => true));
             await SendCloudFixtureAsync(server, "", list, ct);
             await SendCloudFixtureAsync(server, "/" + item.Id, payload ?? archive, ct);
             return await pending;
@@ -208,7 +217,7 @@ public sealed partial class LauncherRepositoryPane
             try
             {
                 var offline = await CloudSaveLaunch.PrepareAsync(_saveAccess, operation, "fixture", plan, client, () => true,
-                    _ => { prompts++; return Task.FromResult(false); }, ct);
+                    _ => { prompts++; return Task.FromResult(false); }, ct, () => true);
                 if (offline.Stop || prompts != 0 || server.Pending()) throw new InvalidOperationException("Unexpected offline comparison.");
             }
             finally { LauncherOnlineStatus.SetManualOffline(false); }
@@ -282,12 +291,21 @@ public sealed partial class LauncherRepositoryPane
         });
         if (prompts != 5 || !changed.Stop || changed.Notice is null || File.ReadAllText(latest) != "ASAV revised")
             throw new InvalidOperationException("A changed local payload must invalidate the confirmation even with identical size and time.");
+        bool selected = true;
+        var stale = await Prepare(_ =>
+        {
+            selected = false;
+            return Task.FromResult(true);
+        }, current: () => DispatcherQueue.HasThreadAccess && selected);
+        if (prompts != 6 || !stale.Stop || stale.Run != null || File.ReadAllText(latest) != "ASAV revised")
+            throw new InvalidOperationException("Stale launch selection must invalidate cloud replacement.");
+        Program.Record("PASS changed launch selection rejects cloud replacement");
         var switched = await Prepare(_ =>
         {
             LauncherAccountClient.ResumeStoredToken(LauncherAccountClient.CurrentSession, new("other", account with { Uid = 2 }));
             return Task.FromResult(true);
         });
-        if (prompts != 6 || !switched.Stop || File.ReadAllText(latest) != "ASAV revised" || server.Pending())
+        if (prompts != 7 || !switched.Stop || File.ReadAllText(latest) != "ASAV revised" || server.Pending())
             throw new InvalidOperationException("An account change must invalidate the open confirmation.");
         Program.Record("PASS changed progress and changed account invalidate a cloud confirmation");
     }

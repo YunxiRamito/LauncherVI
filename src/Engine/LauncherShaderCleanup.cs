@@ -141,19 +141,12 @@ internal static class LauncherShaderCleanup
         int failed = 0;
         var touchedDirs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-        int sinceCheck = 0;
         foreach (var item in candidates)
         {
             if (remaining <= targetBytes)
                 break;
 
-            // 每删十几个文件复查一次：清理期间玩家可能已经点启动，游戏正在写缓存。
-            if (shouldStop is not null && ++sinceCheck >= 16)
-            {
-                sinceCheck = 0;
-                if (shouldStop())
-                    break;
-            }
+            if (shouldStop?.Invoke() == true) break;
 
             try
             {

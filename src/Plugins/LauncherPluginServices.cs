@@ -4,6 +4,7 @@ using System.Text.Json.Serialization;
 using LauncherVI.Engine;
 using LauncherVI.Plugins;
 using Microsoft.UI.Xaml.Media;
+using Rect = Windows.Foundation.Rect;
 
 namespace LauncherVI;
 
@@ -248,7 +249,8 @@ internal sealed class PluginOverlayContext : IOverlayContext, IWidgetOverlayLayo
     private readonly Func<string, string> _text;
     private double _width;
     private double _height;
-    private Windows.Foundation.Rect _anchorRect;
+    private double _rasterScale = 1;
+    private Rect _anchorRect;
 
     internal PluginOverlayContext(Func<string, Brush> brush, Func<string, string> text, string language,
         ILauncherInfo launcher, IPluginSettings settings, IPluginLog log, string dataDirectory,
@@ -265,11 +267,11 @@ internal sealed class PluginOverlayContext : IOverlayContext, IWidgetOverlayLayo
     }
 
     /// <summary>Set by the window so pointer / visibility requests reach the container.</summary>
-    internal Action<bool>? HitTestRequested { get; init; }
+    internal Action<bool>? HitTestRequested { get; set; }
 
-    internal Action<bool>? VisibleRequested { get; init; }
+    internal Action<bool>? VisibleRequested { get; set; }
 
-    internal Action<string>? SoundRequested { get; init; }
+    internal Action<string>? SoundRequested { get; set; }
 
     public Brush Brush(string key) => _brush(key);
 
@@ -289,7 +291,7 @@ internal sealed class PluginOverlayContext : IOverlayContext, IWidgetOverlayLayo
 
     public double Height => _height;
 
-    public Windows.Foundation.Rect AnchorRect => _anchorRect;
+    public Rect AnchorRect => _anchorRect;
 
     public IHostWindowState Window { get; }
 
@@ -299,32 +301,33 @@ internal sealed class PluginOverlayContext : IOverlayContext, IWidgetOverlayLayo
     private Action? _resetWidgetPosition;
     public bool LayoutLocked { get; private set; } = true;
     public Windows.Foundation.Point? WidgetPosition { get; private set; }
-    public Windows.Foundation.Rect WidgetBounds { get; private set; }
+    public Rect WidgetBounds { get; private set; }
     public event EventHandler? WidgetLayoutChanged;
 
-    private Func<double, Windows.Foundation.Rect>? _boundsAt;
-    public Windows.Foundation.Rect WidgetBoundsAt(double xRatio) =>
-        _boundsAt is not null && double.IsFinite(xRatio) ? _boundsAt(Math.Clamp(xRatio, 0, 1)) : WidgetBounds;
+    private Func<Rect, double, Rect>? _boundsAt;
+    private Rect _rightColumn;
+    public Rect WidgetBoundsAt(double xRatio) =>
+        _boundsAt is null || !double.IsFinite(xRatio) ? WidgetBounds :
+        xRatio >= 1 ? _rightColumn : _boundsAt(_anchorRect, Math.Max(0, xRatio));
+
+    internal void Detach()
+    {
+        HitTestRequested = null;
+        VisibleRequested = null;
+        SoundRequested = null;
+        _saveWidgetPosition = null;
+        _resetWidgetPosition = null;
+        _boundsAt = null;
+        GeometryChanged = null;
+        WidgetLayoutChanged = null;
+    }
 
     internal void ConfigureWidgetLayout(Action<double, double> save, Action reset,
-        Func<double, Windows.Foundation.Rect>? boundsAt = null)
+        Func<Rect, double, Rect>? boundsAt = null)
     {
         _boundsAt = boundsAt;
         _saveWidgetPosition = save;
         _resetWidgetPosition = reset;
-    }
-
-    internal void UpdateWidgetLayout(bool locked, Windows.Foundation.Point? position, Windows.Foundation.Rect bounds)
-    {
-        // Only the host can grant placement control to a particular overlay.
-        if (_saveWidgetPosition is null || _resetWidgetPosition is null)
-            return;
-        if (LayoutLocked == locked && Nullable.Equals(WidgetPosition, position) && WidgetBounds.Equals(bounds))
-            return;
-        LayoutLocked = locked;
-        WidgetPosition = position;
-        WidgetBounds = bounds;
-        WidgetLayoutChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public void SaveWidgetPosition(double xRatio, double yRatio)
@@ -343,25 +346,38 @@ internal sealed class PluginOverlayContext : IOverlayContext, IWidgetOverlayLayo
     /// 记录新的可用区域并通知插件。半像素以内的变化不通知：窗口拖动会连着来几十次
     /// SizeChanged，每次都让插件清屏重排的话，画面会一直抖。
     /// </summary>
-    internal void UpdateGeometry(double width, double height, double rasterScale, Windows.Foundation.Rect anchorRect = default)
+    internal void UpdateGeometry(double width, double height, double rasterScale, Rect anchorRect = default,
+        Rect widgetBounds = default)
     {
-        bool sizeChanged = Math.Abs(_width - width) >= 0.5 || Math.Abs(_height - height) >= 0.5;
-        bool anchorChanged = Math.Abs(_anchorRect.X - anchorRect.X) >= 0.5
-            || Math.Abs(_anchorRect.Y - anchorRect.Y) >= 0.5
-            || Math.Abs(_anchorRect.Width - anchorRect.Width) >= 0.5
-            || Math.Abs(_anchorRect.Height - anchorRect.Height) >= 0.5;
-        if (!sizeChanged && !anchorChanged)
+        static bool Changed(Rect a, Rect b) =>
+            Math.Abs(a.X - b.X) >= .5 || Math.Abs(a.Y - b.Y) >= .5 ||
+            Math.Abs(a.Width - b.Width) >= .5 || Math.Abs(a.Height - b.Height) >= .5;
+
+        // The account and widget column can move independently of the viewport.
+        // Publish them with the anchor so the worker only sees complete layouts.
+        var column = _boundsAt?.Invoke(anchorRect, 1) ?? default;
+        bool widgetChanged = Changed(WidgetBounds, widgetBounds) || Changed(_rightColumn, column);
+        bool geometryChanged = Math.Abs(_width - width) >= .5 || Math.Abs(_height - height) >= .5 ||
+            Changed(_anchorRect, anchorRect) || _rasterScale != rasterScale;
+        if (!widgetChanged && !geometryChanged)
             return;
 
-        _width = width;
-        _height = height;
-        _anchorRect = anchorRect;
+        if (geometryChanged)
+        {
+            _width = width;
+            _height = height;
+            _rasterScale = rasterScale;
+            _anchorRect = anchorRect;
+        }
+        WidgetBounds = widgetBounds;
+        _rightColumn = column;
+        if (widgetChanged) WidgetLayoutChanged?.Invoke(this, EventArgs.Empty);
         GeometryChanged?.Invoke(this, new OverlayGeometryChangedEventArgs
         {
-            Width = width,
-            Height = height,
-            RasterScale = rasterScale,
-            AnchorRect = anchorRect,
+            Width = _width,
+            Height = _height,
+            RasterScale = _rasterScale,
+            AnchorRect = _anchorRect,
         });
     }
 
@@ -381,8 +397,8 @@ internal sealed class PluginHostFacade : IPluginHost, IPluginHostV8
     private readonly string _identity;
     private readonly LoadedPlugin _session;
 
-    private PluginNotifications? _notifications;
-    internal PluginNotifications Notifications => _notifications ??= new(Manifest);
+    internal IDanmakuNotifications? DanmakuNotifications => _session.NativeWidget ? _owner.DanmakuNotifications : null;
+    internal PluginNotifications Notifications => _session.Notifications;
     private PluginThemeService? _theme;
     private PluginWindowService? _window;
     private PluginStorageService? _storage;
@@ -436,7 +452,7 @@ internal sealed class PluginHostFacade : IPluginHost, IPluginHostV8
 
     private IFilePickerService? _files;
     private IPluginBus? _bus;
-    private IModBridgeService? _modBridge;
+    private PluginModBridgeService? _modBridge;
     private IPluginDialogService? _dialogs;
 
     public IFilePickerService Files => _files ??= new PluginFilePickerService(Bridge);
@@ -444,12 +460,12 @@ internal sealed class PluginHostFacade : IPluginHost, IPluginHostV8
     public IPluginBus Bus => _bus ??= new PluginBusHandle(_owner.Bus, Manifest.Id);
 
     /// <summary>Contract v10 Workshop Mod bridge, resolved through <see cref="Services"/>.</summary>
-    internal IModBridgeService ModBridge =>
+    internal PluginModBridgeService ModBridge =>
         _modBridge ??= new PluginModBridgeService(() => _services.Bridge, _services.ModBridgeBus);
 
     /// <summary>Contract v10 native dialog service, resolved through <see cref="Services"/>.</summary>
     internal IPluginDialogService Dialogs =>
-        _dialogs ??= new PluginDialogService(() => _services.Bridge);
+        _dialogs ??= new PluginDialogService(() => _services.Bridge, _session.Worker?.Lifetime ?? default);
 
     private IPluginServices? _serviceContainer;
 
@@ -516,6 +532,8 @@ internal sealed class PluginSettingsStore : IPluginSettings
     private readonly string _pluginId;
     private readonly Dictionary<string, string> _values = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _gate = new();
+    private readonly object _publish = new();
+    private long _sequence, _committed;
     private bool _loaded;
 
     internal PluginSettingsStore(string pluginId)
@@ -586,50 +604,76 @@ internal sealed class PluginSettingsStore : IPluginSettings
         }
     }
 
+    private readonly SemaphoreSlim _loading = new(1, 1);
+
+    internal async Task<bool> LoadAsync(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        lock (_gate) if (_loaded) return true;
+        await _loading.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            lock (_gate) if (_loaded) return true;
+            return await Task.Run(() => Load(token), token).ConfigureAwait(false);
+        }
+        finally { _loading.Release(); }
+    }
+
     private void EnsureLoaded()
     {
+        if (!_loaded) Load(default);
+    }
+
+    private bool Load(CancellationToken token)
+    {
+        Dictionary<string, string>? stored = null;
+        try
+        {
+            string primary = PrimaryFilePath();
+            string? path = File.Exists(primary) ? primary : LegacyFilePath();
+            if (path != null && File.Exists(path))
+            {
+                using var stream = File.OpenRead(path);
+                stored = JsonSerializer.Deserialize<Dictionary<string, string>>(stream, PluginJson.Options);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            LauncherLog.Write("plugins", $"{_pluginId}：设置读取失败 —— {error.Message}");
+            lock (_gate)
+            {
+                token.ThrowIfCancellationRequested();
+                if (_loaded) return true;
+                return _loaded = error is JsonException && ParkCorruptFile();
+            }
+        }
         lock (_gate)
         {
-            if (_loaded)
-                return;
-            _loaded = true;
-            try
-            {
-                string primary = PrimaryFilePath();
-                string? path = File.Exists(primary) ? primary : LegacyFilePath();
-                if (path is null || !File.Exists(path))
-                    return;
-                using var stream = File.OpenRead(path);
-                var stored = JsonSerializer.Deserialize<Dictionary<string, string>>(stream, PluginJson.Options);
-                if (stored is null)
-                    return;
+            token.ThrowIfCancellationRequested();
+            if (_loaded) return true;
+            if (stored != null)
                 foreach (var pair in stored)
                     _values[pair.Key] = pair.Value;
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
-            {
-                LauncherLog.Write("plugins", $"{_pluginId}：设置读取失败 —— {error.Message}");
-                // 损坏的文件不能被当成"空设置"：下一次 Save 会用空字典把它覆盖掉。
-                // 先挪成 .corrupt-<时间> 留证据，再从干净状态继续。
-                ParkCorruptFile();
-            }
+            return _loaded = true;
         }
     }
 
     /// <summary>Renames an unreadable settings file aside so a later save cannot silently destroy it.</summary>
-    private void ParkCorruptFile()
+    private bool ParkCorruptFile()
     {
         try
         {
             string path = PrimaryFilePath();
             if (!File.Exists(path))
-                return;
+                return false;
             File.Move(path, $"{path}.corrupt-{DateTime.Now:yyyyMMddHHmmss}", overwrite: false);
             LauncherLog.Write("plugins", $"{_pluginId}：设置文件已损坏，已备份为 .corrupt-*");
+            return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             LauncherLog.Write("plugins", $"{_pluginId}：损坏设置备份失败 —— {error.Message}");
+            return false;
         }
     }
 
@@ -667,7 +711,7 @@ internal sealed class PluginSettingsStore : IPluginSettings
         lock (_gate)
         {
             EnsureLoaded();
-            _values[key] = value;
+            if (_loaded) _values[key] = value;
         }
     }
 
@@ -676,16 +720,22 @@ internal sealed class PluginSettingsStore : IPluginSettings
 
     public void SetFlag(string key, bool value) => Set(key, value ? "true" : "false");
 
-    public void Save()
-    {
-        // 序列化与落盘必须在同一把锁里：两个线程同时 Save 各写一个临时文件再互相覆盖，
-        // 后写的那份可能丢键。
-        lock (_gate)
-            SaveLocked();
-    }
+    public void Save() => SaveCore(default);
 
-    private void SaveLocked()
+    internal Task SaveAsync(CancellationToken token) => Task.Run(() => SaveCore(token), token);
+
+    private void SaveCore(CancellationToken token)
     {
+        Dictionary<string, string> snapshot;
+        long version;
+        lock (_gate)
+        {
+            // Set always loads first. A save before first use has nothing to persist.
+            if (!_loaded) return;
+            token.ThrowIfCancellationRequested();
+            snapshot = new(_values, _values.Comparer);
+            version = ++_sequence;
+        }
         string? temporary = null;
         try
         {
@@ -693,9 +743,15 @@ internal sealed class PluginSettingsStore : IPluginSettings
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             temporary = $"{path}.{Guid.NewGuid():N}.tmp";
             using (var stream = new FileStream(temporary, FileMode.CreateNew))
-                JsonSerializer.Serialize(stream, _values, PluginJson.Options);
-            File.Move(temporary, path, overwrite: true);
-            temporary = null;
+                JsonSerializer.Serialize(stream, snapshot, PluginJson.Options);
+            lock (_publish)
+            {
+                token.ThrowIfCancellationRequested();
+                if (version <= _committed) return;
+                File.Move(temporary, path, overwrite: true);
+                temporary = null;
+                _committed = version;
+            }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
         {

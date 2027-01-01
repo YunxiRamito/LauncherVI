@@ -176,56 +176,61 @@ internal static class LauncherEngineHook
         string command, bool applySidecars, long? availableCacheBytes, out string error)
     {
         error = string.Empty;
+        var words = context.Text;
         try
         {
-            string root = FullDirectory(context.InstallDir);
+            string root = FullDirectory(context.InstallDir, words);
             if (!string.Equals(version.Executable?.EntryPoint, "enginehook.exe", StringComparison.OrdinalIgnoreCase)
                 || !SamePath(root, workdir) || !SamePath(Path.Combine(root, "enginehook.exe"), exe))
             {
-                throw new IOException($"EngineHook 的入口应为 enginehook.exe {command}，请刷新仓库目录。");
+                throw new IOException(words.MissingContract + $" (enginehook.exe {command})");
             }
 
             if (declaredEnv.Keys.Any(k => string.Equals(k, DataDirEnvVar, StringComparison.OrdinalIgnoreCase))
                 || env.Keys.Any(k => string.Equals(k, DataDirEnvVar, StringComparison.OrdinalIgnoreCase)))
             {
-                throw new IOException("EngineHook 禁止传入 ENGINEHOOK_DATA_DIR，请改用 ENGINEHOOK_HOME。");
+                throw new IOException(words.EngineHookHome);
             }
 
             foreach (string file in CoreDependencies.Prepend("enginehook.exe"))
             {
                 if (!LauncherPaths.TryResolveFileInside(root, file, out var path) || new FileInfo(path).Length == 0)
-                    throw new IOException($"EngineHook 缺少有效运行文件 {file}，请在仓库中修复安装。");
+                    throw new IOException(words.MissingFile("EngineHook", file));
             }
 
-            string game = FullDirectory(context.GameDir);
+            string game = FullDirectory(context.GameDir, words);
             string title = Path.Combine(game, "game_scarlett_master.exe");
             if (!File.Exists(title))
-                throw new IOException("请在游戏目录中指定含 game_scarlett_master.exe 的文件夹。");
+                throw new IOException(words.MissingGame);
 
             if (args.Count != 2 || !string.Equals(args[0], command, StringComparison.Ordinal) || !SamePath(title, args[1]))
-                throw new IOException($"EngineHook 的启动参数应为 {command} <游戏主程序>，请刷新仓库目录。");
+                throw new IOException(words.MissingContract + $" (enginehook.exe {command} game_scarlett_master.exe)");
             if (args is List<string> mutableArgs)
                 mutableArgs[1] = title;
 
-            string data = FullDirectory(context.DataDir);
-            string home = FullDirectory(ResolveHomeDir(data));
-            string cache = FullDirectory(context.CacheDir);
+            string data = FullDirectory(context.DataDir, words);
+            string home = FullDirectory(ResolveHomeDir(data), words);
+            string cache = FullDirectory(context.CacheDir, words);
 
             if (Overlap(game, home) || Overlap(game, cache))
-                throw new IOException("EngineHook 不允许数据目录或缓存目录位于游戏目录内，请分开存放。");
+                throw new IOException(words.EngineHookOverlap);
             if (Overlap(home, cache))
-                throw new IOException("EngineHook 的数据目录（ENGINEHOOK_HOME）与缓存目录（ENGINEHOOK_CACHE_DIR）必须分开。");
+                throw new IOException(words.Pick("数据目录与缓存目录必须分开。", "資料目錄與快取目錄必須分開。",
+                    "Choose separate data and cache folders.", "データとキャッシュには別々のフォルダーを指定してください。")
+                    + " (ENGINEHOOK_HOME / ENGINEHOOK_CACHE_DIR)");
             if (Overlap(root, game) || Overlap(root, home) || Overlap(root, cache))
-                throw new IOException("EngineHook 的程序、游戏、数据与缓存目录必须分开。");
+                throw new IOException(words.Pick("EngineHook 的程序、游戏、数据与缓存目录必须分开。",
+                    "EngineHook 的程式、遊戲、資料與快取目錄必須分開。",
+                    "Use separate folders for EngineHook, the game, data and cache.",
+                    "EngineHook、ゲーム、データ、キャッシュには別々のフォルダーを指定してください。"));
 
             if (applySidecars || availableCacheBytes.HasValue)
             {
                 if (!CheckDiskSpace(cache, out long available, RequiredExtraSpaceBytes, availableCacheBytes))
                 {
                     double availGb = available / (1024.0 * 1024 * 1024);
-                    throw new IOException(
-                        $"EngineHook 首次资产转换与着色器缓存需要约 200 GB 额外磁盘空间，当前缓存盘可用空间仅约 {availGb:F1} GB。"
-                        + "请在「设置 → 目录与存储」中将着色器缓存位置改为剩余空间 ≥ 200 GB 的磁盘。");
+                    throw new IOException(words.EngineHookSpace + " " +
+                        words.Pick("可用空间", "可用空間", "Available space", "空き容量") + $" {availGb:F1} GB");
                 }
             }
 
@@ -244,18 +249,19 @@ internal static class LauncherEngineHook
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
-            error = $"EngineHook 目录或环境准备失败：{ex.Message}";
+            error = words.Pick("EngineHook 目录或环境准备失败", "EngineHook 目錄或環境準備失敗",
+                "EngineHook setup failed", "EngineHook の準備に失敗しました") + " · " + ex.Message;
             return false;
         }
     }
 
-    private static string FullDirectory(string value)
+    private static string FullDirectory(string value, PrecompileText words)
     {
         if (!Path.IsPathFullyQualified(value) || value.Contains('\r') || value.Contains('\n'))
-            throw new IOException("目录必须为绝对路径。");
+            throw new IOException(words.AbsoluteDirectory);
         string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(value));
         if (LauncherPaths.HasReparsePoint(Path.GetPathRoot(full)!, full))
-            throw new IOException("目录包含链接，请选用实际目录。");
+            throw new IOException(words.LinkedDirectory);
         return full;
     }
 

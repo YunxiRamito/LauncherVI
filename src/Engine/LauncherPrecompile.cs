@@ -6,7 +6,7 @@ namespace LauncherVI.Engine;
 
 /// <summary>预编译进度的一段：Percent 来自控制台回执，Current / Total 是那条回执里的计数。</summary>
 internal readonly record struct PrecompileProgress(double Percent, int Current, int Total, string Note, int Shaders = 0,
-    int Pipelines = 0, int PipelineTotal = 0, int? MinutesLeft = null);
+    int Pipelines = 0, int PipelineTotal = 0, int? MinutesLeft = null, bool Weighted = false);
 
 /// <summary>
 /// Precompile engine (shader / pipeline warm-up) with a cache folder the launch
@@ -542,6 +542,7 @@ internal static partial class LauncherPrecompile
         Exception? Cause = null)
     {
         internal bool SkipWarmCredit { get; init; }
+        internal bool Cancelled { get; init; }
         internal bool LarpCompleted { get; init; }
         internal (int Done, int Total, int Cached, int Translated, int Pipelines, int Skipped, bool HasBreakdown)?
             VodkaPrepared { get; init; }
@@ -563,7 +564,8 @@ internal static partial class LauncherPrecompile
             return new PrecompileRunResult(false, error.Message, string.Empty, null, Cause: error);
         }
 
-        return await RunPlanAsync(job, plan, cancellation, progress, showConsole).ConfigureAwait(false);
+        return await RunPlanAsync(job, plan, cancellation, progress, showConsole, PrecompileText.FromSettings(settings.Ui.Language))
+            .ConfigureAwait(false);
     }
 
     /// <summary>
@@ -572,12 +574,13 @@ internal static partial class LauncherPrecompile
     /// </summary>
     internal static async Task<PrecompileRunResult> RunPlanAsync(LauncherJob job,
         PrecompilePlan plan, CancellationToken cancellation, IProgress<PrecompileProgress>? progress = null,
-        bool showConsole = false)
+        bool showConsole = false, PrecompileText words = default)
     {
         if (cancellation.IsCancellationRequested || job.Token.IsCancellationRequested)
             return new PrecompileRunResult(false, "已取消", plan.CacheDir, null);
         if (!File.Exists(plan.Exe))
-            return new PrecompileRunResult(false, $"预编译程序不存在：{plan.Exe}", plan.CacheDir, null,
+            return new PrecompileRunResult(false, words.Pick("预编译程序不存在", "找不到預編譯程式",
+                "Precompiler not found", "事前コンパイル用プログラムが見つかりません") + " · " + plan.Exe, plan.CacheDir, null,
                 Cause: new FileNotFoundException());
 
         LauncherPaths.EnsureDir(plan.CacheDir);
@@ -595,7 +598,9 @@ internal static partial class LauncherPrecompile
         job.Log($"缓存目录：{plan.CacheDir}（{cacheStateNote}）");
         if (plan.Notes.Length > 0)
             job.Log(plan.Notes);
-        job.SetProgress(2, isEngineHook ? "准备 EngineHook 资产与着色器" : "预编译着色器与管线", Path.GetFileName(plan.Exe));
+        // During auto-preparation ShaderCompilation owns the launch job's 30–95% band.
+        if (!isEngineHook || progress is null)
+            job.SetProgress(2, isEngineHook ? words.Preparing : "预编译着色器与管线", Path.GetFileName(plan.Exe));
 
         // 日志模式：输出仍然重定向（进度解析靠它），同时每行转发一份到镜像控制台窗口。
         using var mirror = showConsole
@@ -619,8 +624,7 @@ internal static partial class LauncherPrecompile
         int larpPipelinePeak = 0;
         bool sawZeroKnown = false;
         bool sawLarpPreloadDone = false;
-        bool sawEngineHookCancelled = false;
-        string lastEngineHookNote = "阶段 1/4 · 正在初始化 EngineHook 预编译…";
+        var engineHook = isEngineHook ? new EngineHookProgress(words) : null;
         (int Done, int Total, int Cached, int Translated, int Pipelines, int Skipped, bool HasBreakdown)? vodkaPreparedResult = null;
         var errorLines = new List<string>();
         var startedAt = DateTime.UtcNow;
@@ -641,8 +645,6 @@ internal static partial class LauncherPrecompile
                 sawZeroKnown = true;
             if (isLarp && LauncherPrecompileParsing.IsLarpPreloadComplete(text))
                 sawLarpPreloadDone = true;
-            if (isEngineHook && LauncherPrecompileParsing.IsEngineHookCancelled(text))
-                sawEngineHookCancelled = true;
             if (LauncherPrecompileParsing.ParseVodkaPrepared(text) is { } vodkaPrepared)
             {
                 vodkaPreparedResult = vodkaPrepared;
@@ -676,6 +678,18 @@ internal static partial class LauncherPrecompile
                 errorLines.Add(text.Trim());
                 if (errorLines.Count > 6)
                     errorLines.RemoveAt(0);
+            }
+
+            if (engineHook is not null)
+            {
+                if (engineHook.Read(text) is { } stage)
+                {
+                    if (progress is null)
+                        job.SetProgress(Math.Clamp(stage.Percent, 2, 99), words.Preparing, stage.Note);
+                    else
+                        progress.Report(new PrecompileProgress(stage.Percent, 0, 0, stage.Note, Weighted: true));
+                }
+                return;
             }
 
             if (isLarp && LauncherPrecompileParsing.ParseLarpQueued(text) is { Queued: > 0 } larpQueued)
@@ -723,10 +737,7 @@ internal static partial class LauncherPrecompile
             {
                 // Ports reprint older counters; the bar must never move backwards.
                 lastPercent = Math.Max(lastPercent, progressInfo.Percent);
-                if (isEngineHook)
-                    lastEngineHookNote = progressInfo.Note;
-                job.SetProgress(Math.Min(92, 4 + lastPercent / 100 * 88),
-                    isEngineHook ? "准备 EngineHook 资产与着色器" : "预编译着色器与管线", progressInfo.Note);
+                job.SetProgress(Math.Min(92, 4 + lastPercent / 100 * 88), "预编译着色器与管线", progressInfo.Note);
                 var counts = ParseCounts(text);
                 // Darner 每几千个着色器才打一行 "N shaders in the cache"，这行比 file X of Y 更能说明在动。
                 progress?.Report(new PrecompileProgress(lastPercent, counts?.Current ?? 0, counts?.Total ?? 0,
@@ -736,18 +747,15 @@ internal static partial class LauncherPrecompile
 
             double elapsed = (DateTime.UtcNow - startedAt).TotalSeconds;
             lastPercent = Math.Max(lastPercent, Ramp2(elapsed) * 100);
-            // EngineHook 的 stderr 会输出数千字符的 Rust tracing 配置明细，不覆盖界面上的阶段进度文案。
-            string fallbackNote = isEngineHook ? lastEngineHookNote : (text.Length > 120 ? text[..120] : text);
             job.SetProgress(Math.Min(92, Math.Max(4 + lines * 0.4, 4 + lastPercent / 100 * 88)),
-                isEngineHook ? "准备 EngineHook 资产与着色器" : "预编译着色器与管线", fallbackNote);
-            progress?.Report(new PrecompileProgress(lastPercent, 0, 0, fallbackNote));
+                "预编译着色器与管线", text.Length > 120 ? text[..120] : text);
+            progress?.Report(new PrecompileProgress(lastPercent, 0, 0, text));
         }
 
         int exitCode = 0;
         for (int attemptIndex = 0; attemptIndex < 2; attemptIndex += 1)
         {
             errorLines.Clear();
-            sawEngineHookCancelled = false;
             var startInfo = LauncherProcess.StartInfo(plan.Exe, plan.Args, plan.Workdir, plan.Env);
             using var process = new System.Diagnostics.Process { StartInfo = startInfo, EnableRaisingEvents = true };
             try
@@ -760,15 +768,19 @@ internal static partial class LauncherPrecompile
             }
             catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
             {
-                return new PrecompileRunResult(false, $"无法启动预编译程序：{error.Message}", plan.CacheDir, null,
+                return new PrecompileRunResult(false, words.Pick("无法启动预编译程序", "無法啟動預編譯程式",
+                    "Could not start the precompiler", "事前コンパイル用プログラムを起動できません") + " · " + error.Message, plan.CacheDir, null,
                     Cause: error);
             }
 
             exitCode = process.ExitCode;
-            if (isEngineHook && sawEngineHookCancelled)
+            if (engineHook?.Cancelled == true)
             {
                 job.Log("EngineHook 预编译在中途被停止，保留未完成标记以便下次启动继续。", "warn");
-                return new PrecompileRunResult(false, "已取消（EngineHook 准备已中途停止，下次启动将自动续传）", plan.CacheDir, exitCode);
+                return new PrecompileRunResult(false, words.Cancelled, plan.CacheDir, exitCode)
+                {
+                    Cancelled = true
+                };
             }
             if (exitCode == 0)
                 break;
@@ -785,7 +797,14 @@ internal static partial class LauncherPrecompile
         {
             string detail = errorLines.Count > 0 ? $"：{errorLines[^1]}" : string.Empty;
             // 0xC0000135 / 0xC000007B 缺运行库，或退出码 1 + no recorded pipeline catalog，翻译成人话。
-            string hint = DescribeExitFailure(exitCode, errorLines);
+            string hint = LauncherPrecompileParsing.DescribeExitFailure(exitCode, errorLines, words);
+            if (isEngineHook)
+            {
+                string reason = hint.Length > 0 ? hint : words.Pick("EngineHook 预编译失败", "EngineHook 預編譯失敗",
+                    "EngineHook precompilation failed", "EngineHook の事前コンパイルに失敗しました");
+                string code = words.Pick("退出码", "結束代碼", "Exit code", "終了コード");
+                return new(false, $"{reason} · {code} {exitCode}", plan.CacheDir, exitCode);
+            }
             if (hint.Length > 0)
             {
                 job.Log(hint, "warn");
@@ -823,7 +842,7 @@ internal static partial class LauncherPrecompile
                         + "这次算环境问题，不计入管线预热尝试次数", "warn");
         }
 
-        job.SetProgress(100, "预编译完成", plan.CacheDir);
+        if (!isEngineHook || progress is null) job.SetProgress(100, "预编译完成", plan.CacheDir);
         job.Log("预编译完成，缓存已就绪");
         return new PrecompileRunResult(true, string.Empty, plan.CacheDir, exitCode)
         {
@@ -854,18 +873,8 @@ internal static partial class LauncherPrecompile
         return settings.PipelineWarmupDir(repo, cacheDir);
     }
 
-    internal readonly record struct PrecompileCompletionResult(
-        bool PipelineWarmed,
-        int Attempt,
-        string Evidence,
-        string CacheDir);
-
-    /// <summary>
-    /// 统一收口一次成功完成的预编译（启动前自动预编译与设置页手动预编译共用）：
-    /// 清除未完成标记、登记着色器已编译、按真实磁盘产物核验管线预热状态（不把 VODKA
-    /// <c>prepare-shaders</c> 的占位驱动校验误标为管线已预热），并为非 larp 端口写入预热标记。
-    /// </summary>
-    internal static PrecompileCompletionResult RecordCompletion(
+    // Stage only the settings here. The caller runs the file changes after persistence succeeds.
+    internal static Action RecordCompletion(
         PrecompileRunResult run, LauncherSettings settings,
         InstalledPort installed,
         string cacheDir,
@@ -878,7 +887,7 @@ internal static partial class LauncherPrecompile
             ? cacheDir
             : PortCacheDir(settings, repo);
 
-        LauncherPipelineWarmup.ClearIncomplete(effectiveCacheDir);
+        void ClearIncomplete() => LauncherPipelineWarmup.ClearIncomplete(effectiveCacheDir);
         settings.MarkShaderCompiled(repo, installed.Version);
         settings.Stats.LastPrecompileAt = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture);
 
@@ -887,13 +896,13 @@ internal static partial class LauncherPrecompile
         if (LauncherPortRegistry.IsNerrNative(repo, installed.Version) && LauncherNerrNative.IsPreparation(plan))
         {
             settings.MarkPipelineWarmed(repo, installed.Version, pipelineDir);
-            return new PrecompileCompletionResult(true, attempt, "Nerr.exe --prepare", effectiveCacheDir);
+            return ClearIncomplete;
         }
         if (LauncherPortRegistry.IsEngineHook(repo) && LauncherEngineHook.IsPreparation(plan))
         {
             settings.MarkPipelineWarmed(repo, installed.Version, pipelineDir);
             log?.Invoke("EngineHook 预编译已完成（资产转换、着色器翻译与管线预热均已就绪）", "info");
-            return new PrecompileCompletionResult(true, attempt, "enginehook.exe prewarm", effectiveCacheDir);
+            return ClearIncomplete;
         }
         bool isLarpRepo = LauncherPipelineWarmup.IsLarpRepo(repo);
         var produced = LauncherPipelineWarmup.Output([pipelineDir], stageStartedAt, isLarpRepo);
@@ -935,10 +944,11 @@ internal static partial class LauncherPrecompile
                 "warn");
         }
 
-        if (!isLarpRepo)
-            WriteWarmupMarker(installed);
-
-        return new PrecompileCompletionResult(produced.Produced, attempt, produced.Evidence, effectiveCacheDir);
+        return () =>
+        {
+            ClearIncomplete();
+            if (!isLarpRepo) WriteWarmupMarker(installed);
+        };
     }
 
     /// <summary>

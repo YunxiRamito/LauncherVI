@@ -141,51 +141,40 @@ public sealed partial class MainWindow
     private bool WelcomeShowScout => _welcome.Scout;
     private bool WelcomeShowDirectory => _welcome.Directory;
 
-    private void PersistWelcome()
+    private void PersistWelcome(LauncherSettings settings, IEnumerable<string> seen, bool complete = false)
     {
-        if (!_settingsSession.SaveWelcome()) Engine.LauncherLog.Write("welcome", "无法保存欢迎页进度");
+        if (_settingsSession.SaveWelcome(settings, seen, complete)) return;
+        ShowLauncherNotice("welcome.save", _text.Get("settings"), _text.Get("updatePreferenceSaveFailed"));
+        LauncherLog.Write("welcome", "无法保存欢迎页进度");
     }
 
-    private void MarkWelcomePageSeen(string page)
-    {
-        if (_settingsSession.Current.WelcomeSeen.Add(page))
-            PersistWelcome();
-    }
+    private void MarkWelcomePageSeen(string page) => PersistWelcome(_settingsSession.Current, [page]);
 
     private void CompleteWelcomePages()
     {
-        var settings = _settingsSession.Current;
-        _welcome.Complete(settings.WelcomeSeen);
-        settings.WelcomePending = false;
-        PersistWelcome();
+        var seen = new HashSet<string>();
+        _welcome.Complete(seen);
+        PersistWelcome(_settingsSession.Current, seen, complete: true);
     }
 
     private void PlanWelcome()
     {
         var settings = _settingsSession.Current;
-        var seen = settings.WelcomeSeen;
-        int before = seen.Count;
-        bool themeUsed = !seen.Contains("theme") && (
-            _installedThemePacks.Count != 0 || !string.IsNullOrEmpty(_appearance.ActiveThemePackId) ||
-            _appearance.UseLauncherIntro || _appearance.UseGameLoadingScreen ||
-            _appearance.LoadingStatusBarScalePercent != 100 ||
-            new LauncherThemeInstallRecords(Path.Combine(LauncherPaths.CacheDir, "theme-packs", "installed.json")).ReadAll().Count != 0);
+        var seen = new HashSet<string>(settings.WelcomeSeen);
+        bool themeUsed = !seen.Contains("theme") && WelcomeTheme.WasUsed(_appearance, _installedThemePacks.Count);
         _welcome = WelcomePlan.Create(seen, settings.WelcomePending, !_themeStoreUnavailable && _themePackStore != null,
             themeUsed, settings.Telemetry.ConsentState, LauncherThemeSupport.IsSupported);
-        if (!_welcome.Any && settings.WelcomePending)
-            CompleteWelcomePages();
-        else if (before != seen.Count)
-            PersistWelcome();
+        PersistWelcome(settings, seen, complete: !_welcome.Any && settings.WelcomePending);
     }
 
     private void BeginHomeStartup()
     {
-        if (!_hasProtocolActivation && !LauncherSingleInstance.NotificationProbe &&
+        if (!_hasProtocolActivation && !_listener.NotificationProbe &&
             string.IsNullOrEmpty(Environment.GetEnvironmentVariable("LAUNCHER_VI_PROBE")))
             PlanWelcome();
         bool welcome = _welcome.Any;
-        bool intro = !_hasProtocolActivation && !LauncherSingleInstance.NotificationProbe && UseSkinIntroMedia;
-        _preparingHome = !welcome && !intro && !_hasProtocolActivation && !LauncherSingleInstance.NotificationProbe;
+        bool intro = !_hasProtocolActivation && !_listener.NotificationProbe && UseSkinIntroMedia;
+        _preparingHome = !welcome && !intro && !_hasProtocolActivation && !_listener.NotificationProbe;
         _startupHomePending = welcome || intro || _preparingHome;
         if (_preparingHome)
         {
@@ -226,7 +215,7 @@ public sealed partial class MainWindow
             bool detailsPending = !accountRestore.IsCompleted || !_selectedIconLoad.IsCompleted ||
                 RepositoryPicker.IsSelectionIconLoading || (_wordmarkSkip is not null && !_skinIconLoad.IsCompleted);
             if (!wallpaperPending && (!detailsPending || elapsed.ElapsedMilliseconds >= 1800)) break;
-            await Task.Delay(40, _modules.Token);
+            await Task.Delay(40, _modules.Core.Token);
         }
 
         if (!_closed && !IsWindowMinimized() && _wordmarkSkip?.IsCancellationRequested != true)

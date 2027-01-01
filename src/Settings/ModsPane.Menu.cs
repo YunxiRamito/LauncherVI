@@ -164,6 +164,8 @@ public sealed partial class ModsPane
     {
         if (XamlRoot is not { } root)
             return;
+        int page = _configLifetime, scope = ScopeGeneration;
+        bool Current() => page == _configLifetime && scope == ScopeGeneration && IsLoaded && XamlRoot == root;
         string title = ModTitle(mod);
         string skipped = string.IsNullOrWhiteSpace(snapshot.UpdatedToVersion) ? mod.Version : snapshot.UpdatedToVersion;
         string body = string.Format(
@@ -178,27 +180,38 @@ public sealed partial class ModsPane
         if (await LauncherDialog.ShowSerializedAsync(dialog, "mods") != ContentDialogResult.Primary)
             return;
 
+        if (!Current()) return;
         using var operation = _deployment.TryEnter();
         if (operation is null)
         {
             StatusText.Text = T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。");
             return;
         }
-        var result = await LauncherModRollback.RollbackAsync(mod);
-        if (result.Ok)
+        using var stop = _rollback = new CancellationTokenSource();
+        ModRollbackResult result;
+        try
         {
-            StatusText.Text = result.SkippedVersion is null
-                ? string.Format(T("modsRollbackSkipFailed", "已回滚到 {0}，但未能保存跳过更新的设置。"),
-                    result.RestoredVersion ?? snapshot.PreviousVersion)
-                : string.Format(T("modsRollbackSuccess", "已回滚到 {0}，并跳过版本 {1}。"),
-                    result.RestoredVersion ?? snapshot.PreviousVersion, result.SkippedVersion);
-            Refresh();
-            ModsChanged?.Invoke(this, EventArgs.Empty);
+            result = await LauncherModRollback.RollbackAsync(mod, _updateTracker.AcquireRepoWriteLockAsync,
+                _access.SkipModVersion, stop.Token);
         }
-        else
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { return; }
+        finally { _rollback = null; }
+        if (!Current()) return;
+        ShowRollbackResult(result, snapshot.PreviousVersion);
+        if (!result.Ok) return;
+        Refresh();
+        ModsChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void ShowRollbackResult(ModRollbackResult result, string previousVersion)
+    {
+        string version = result.RestoredVersion ?? previousVersion;
+        StatusText.Text = result switch
         {
-            StatusText.Text = string.Format(T("modsRollbackFailed", "回滚失败：{0}"), result.Message);
-        }
+            { Ok: false } => string.Format(T("modsRollbackFailed", "回滚失败：{0}"), result.Message),
+            { SkippedVersion: null } => string.Format(T("modsRollbackSkipFailed", "已回滚到 {0}，但未能保存跳过更新的设置。"), version),
+            _ => string.Format(T("modsRollbackSuccess", "已回滚到 {0}，并跳过版本 {1}。"), version, result.SkippedVersion)
+        };
     }
 
     private async Task RedeployModAsync(WorkshopInstalledRecord mod)

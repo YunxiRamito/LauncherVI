@@ -81,6 +81,12 @@ internal static class LauncherLaunch
         InstalledPort installed, LauncherAdapter? adapter, RepositoryCatalog? catalog,
         bool applySidecars, out string error)
     {
+        if (LauncherVersionContract.RequiredPrecompileError(version, installed.Repo, installed.Version,
+                PrecompileText.FromSettings(settings.Ui.Language)) is { } blocked)
+        {
+            error = blocked;
+            return null;
+        }
         error = string.Empty;
         if (version != null)
         {
@@ -89,7 +95,7 @@ internal static class LauncherLaunch
             if (plan != null || !version.Requirement.AllowsLegacyFallback) return plan;
         }
 
-        if (adapter == null || LauncherPortRegistry.IsNerrNative(installed.Repo, installed.Version)
+        if (adapter?.Launch == null || LauncherPortRegistry.IsNerrNative(installed.Repo, installed.Version)
             || LauncherPortRegistry.IsEngineHook(installed.Repo))
             return null;
         return BuildLaunch(adapter, settings, installed, GameExePath(settings),
@@ -132,6 +138,7 @@ internal static class LauncherLaunch
         string cacheDir = LauncherPrecompile.PortCacheDir(settings, installed.Repo);
         return new VersionContractContext
         {
+            Text = PrecompileText.FromSettings(settings.Ui.Language),
             InstallDir = installed.PortDir,
             GameDir = settings.GameDir,
             GameExe = GameExePath(settings),

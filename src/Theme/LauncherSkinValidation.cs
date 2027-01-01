@@ -209,6 +209,16 @@ internal static class LauncherSkinValidation
     }
 
     // Also check the bytes which will be decoded, in case a file changed after import.
+    internal static Task<byte[]> ReadIconAsync(string root, string path, CancellationToken token) =>
+        Task.Run(async () =>
+        {
+            using var source = OpenResource(root, path);
+            ValidateIconHeader(source, path);
+            var data = new byte[checked((int)source.Length)];
+            await source.ReadExactlyAsync(data, token).ConfigureAwait(false);
+            return data;
+        }, token);
+
     internal static void ValidateIconHeader(Stream source, string path)
     {
         Span<byte> header = stackalloc byte[24];

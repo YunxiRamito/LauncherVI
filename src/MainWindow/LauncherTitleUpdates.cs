@@ -7,8 +7,6 @@ using Microsoft.UI.Xaml.Media;
 
 namespace LauncherVI;
 
-internal enum TitleUpdateKind { Launcher, Repositories, Mods, Plugins, Settings }
-
 /// <summary>
 /// Home and Settings share this task flyout. Only immutable snapshots cross into the
 /// presentation layer. No operation is owned by the flyout or stopped on light dismiss.

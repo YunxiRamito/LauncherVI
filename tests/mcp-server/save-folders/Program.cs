@@ -290,17 +290,17 @@ Check((string?)inventory["activeSavesDir"] == librarySaves && inventory["slots"]
 string runtimeBlob = Blob(runtimeFromPlan, importedId);
 bool PersistActivation() => McpToolHelpers.SaveSettingsWithBackup(activationSettings);
 Check(LauncherSaves.ActiveSlotFor(activationSettings, activationRepo).Length == 0 &&
-    LauncherSaves.ApplyPendingSlot(activationSettings, activationRepo, runtimeFromPlan, PersistActivation) is null &&
+    LauncherSaves.ApplyPendingSlotAsync(activationSettings, activationRepo, runtimeFromPlan, PersistActivation).GetAwaiter().GetResult() is null &&
     !File.Exists(runtimeBlob), "launch preparation has no runtime copy before an explicit save selection");
 Check(LauncherSaves.TryMarkActiveSlot(activationSettings, activationRepo, librarySaves, importedId, PersistActivation),
     "select the imported slot from the library");
 activationSettings = McpSaveTools.ReadSettings();
-Check(LauncherSaves.ApplyPendingSlot(activationSettings, activationRepo, runtimeFromPlan, PersistActivation) is { Ok: true } &&
+Check(LauncherSaves.ApplyPendingSlotAsync(activationSettings, activationRepo, runtimeFromPlan, PersistActivation).GetAwaiter().GetResult() is { Ok: true } &&
     File.ReadAllText(runtimeBlob) == File.ReadAllText(Blob(librarySaves, importedId)),
     "launch preparation copies the selected slot into the runtime directory");
 Canonical(runtimeFromPlan, 4, "New game progress (55%)");
 activationSettings = McpSaveTools.ReadSettings();
-Check(LauncherSaves.ApplyPendingSlot(activationSettings, activationRepo, runtimeFromPlan, PersistActivation) is null &&
+Check(LauncherSaves.ApplyPendingSlotAsync(activationSettings, activationRepo, runtimeFromPlan, PersistActivation).GetAwaiter().GetResult() is null &&
     File.ReadAllText(runtimeBlob) == "New game progress (55%)" && File.ReadAllText(Blob(librarySaves, importedId)) == progress,
     "later launch preparation preserves runtime progress and leaves the library copy alone");
 
