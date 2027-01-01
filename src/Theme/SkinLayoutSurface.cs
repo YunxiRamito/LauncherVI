@@ -101,6 +101,15 @@ internal sealed class SkinLayoutScope : IDisposable
 
     internal void OnReset(Action action) => _undo.Push(action);
 
+    // Called only after the launch dock has moved. A rejected slot keeps its native alignment.
+    internal void AlignLaunchMessages(SkinLayoutNode node, TextBlock hint, Button taskWarning, Button installWarning)
+    {
+        if (node.Anchor != "center") return;
+        Set(hint, TextBlock.TextAlignmentProperty, TextAlignment.Center);
+        Set(taskWarning, FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+        Set(installWarning, FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+    }
+
     internal void Set(DependencyObject target, DependencyProperty property, object value)
     {
         object original = SkinLiquidLens.Underlying(target.ReadLocalValue(property));

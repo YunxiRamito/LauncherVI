@@ -84,5 +84,41 @@ public sealed partial class SettingsPane
             "another layout cannot steal an adopted child even without a supplied source");
         mounted.Dispose();
         Check(live.Children.Contains(button) && host.Children.Count == 0, "connected slot restored");
+
+        var hint = new TextBlock { Text = "请先选择游戏目录" };
+        var taskWarning = new Button { Content = "Task", HorizontalAlignment = HorizontalAlignment.Left };
+        var installWarning = new Button { Content = "Install", HorizontalAlignment = HorizontalAlignment.Left };
+        var dock = new StackPanel { Children = { hint, taskWarning, installWarning } };
+        window.Content = dock;
+        await AiChatDrawerPane.Until(() => dock.IsLoaded, "launch dock connected");
+        var centered = new SkinLayoutNode("Slot", "home.launch") { Anchor = "center" };
+        var originalHint = hint.ReadLocalValue(TextBlock.TextAlignmentProperty);
+        foreach (int width in new[] { 240, 540 })
+        {
+            dock.Width = width;
+            using (var layout = new SkinLayoutScope())
+            {
+                layout.AlignLaunchMessages(centered, hint, taskWarning, installWarning);
+                dock.UpdateLayout();
+                bool Centered(Button warning) => warning.ActualWidth > 0 &&
+                    Math.Abs(warning.TransformToVisual(dock).TransformPoint(default).X +
+                        warning.ActualWidth / 2 - dock.ActualWidth / 2) < 1.1;
+                Check(hint.TextAlignment == TextAlignment.Center && Centered(taskWarning) && Centered(installWarning),
+                    $"launch hint and both warnings centered at {width}");
+            }
+            Check(Equals(originalHint, hint.ReadLocalValue(TextBlock.TextAlignmentProperty)) &&
+                taskWarning.HorizontalAlignment == HorizontalAlignment.Left &&
+                installWarning.HorizontalAlignment == HorizontalAlignment.Left, "launch alignment restored on skin reset");
+        }
+        using var alternate = new SkinLayoutScope();
+        alternate.AlignLaunchMessages(new SkinLayoutNode("Slot", "home.launch") { Anchor = "bottomCenter" },
+            hint, taskWarning, installWarning);
+        Check(Equals(originalHint, hint.ReadLocalValue(TextBlock.TextAlignmentProperty)) &&
+            taskWarning.HorizontalAlignment == HorizontalAlignment.Left && installWarning.HorizontalAlignment == HorizontalAlignment.Left,
+            "non-center launch anchor unchanged");
+        alternate.AlignLaunchMessages(centered, hint, taskWarning, installWarning);
+        taskWarning.HorizontalAlignment = HorizontalAlignment.Right;
+        alternate.Dispose();
+        Check(taskWarning.HorizontalAlignment == HorizontalAlignment.Right, "a later native warning alignment wins");
     }
 }

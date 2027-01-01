@@ -405,13 +405,6 @@ public sealed partial class MainWindow
             {
                 if (!slots.TryGetValue(node.Id, out var slot)) return null;
                 if (slot.Face is Button button) templates.Add((button, node.Template));
-                if (node.Id == "home.launch" && node.Anchor == "center")
-                {
-                    // Center status and warnings within the same native dock as the controls.
-                    scope.Set(LaunchHint, TextBlock.TextAlignmentProperty, TextAlignment.Center);
-                    scope.Set(TaskWarningButton, FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
-                    scope.Set(InstallWarningButton, FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
-                }
                 if (node.Id == "home.menu")
                 {
                     if (!ReferenceEquals(_homeArtPack, ActiveSkinPack)) SetHomeShortcutLabels(ActiveSkinPack);
@@ -429,6 +422,8 @@ public sealed partial class MainWindow
                 else
                 {
                     if (scope.Move(slot, parent, node) is not { } host) return null;
+                    if (node.Id == "home.launch")
+                        scope.AlignLaunchMessages(node, LaunchHint, TaskWarningButton, InstallWarningButton);
                     slots[node.Id] = slot with { Element = host };
                     item = !topLevel && node.Id == "home.launch" ? surface.ReserveLaunch(host) : host;
                 }
