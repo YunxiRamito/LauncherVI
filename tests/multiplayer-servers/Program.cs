@@ -40,7 +40,8 @@ Check(!MultiplayerServer.SupportsRepository("fork/vodka") && !MultiplayerServer.
     "Unrecognized repositories");
 
 var listing = new MultiplayerListing("ursa", new() { ["zh-CN"] = "Ursa", ["en"] = "Ursa official" },
-    new(), new(), ["skuza-oss/vodka"], 11, [214], ["community.ursa"], "", "online", 0, 40, "public", false);
+    new(), new(), ["skuza-oss/vodka"], 11, [214], ["community.ursa"], "", "online", 0, 40, "login", false);
+MultiplayerNoticeChecks.Run(listing, Check);
 static string PresenceLabel(string state) => "#" + state;
 var emptyRoom = MultiplayerPresence.From(listing with { Capacity = 24 });
 Check(emptyRoom.Text(PresenceLabel, false) == "0/24" && emptyRoom.Accessible(PresenceLabel) == "#online · 0/24",
@@ -99,6 +100,10 @@ byte[] Wire(object value) => JsonSerializer.SerializeToUtf8Bytes(value, Multipla
 byte[] DirectoryData(params MultiplayerListing[] servers) => Wire(new { schemaVersion = 1, servers });
 Check(MultiplayerListing.Read(DirectoryData()).Length == 0 && MultiplayerListing.Read(DirectoryData(listing))[0].IsUrsa,
     "Decode schema v1");
+var mixed = MultiplayerListing.Read(DirectoryData(listing, alt with { Access = "third_party" },
+    alt with { Id = "unknown", Access = "future" }, alt with { Id = "legacy", Access = "public" }));
+Check(mixed.Length == 4 && mixed[0].SupportsAccess && !mixed[1].SupportsAccess && !mixed[2].SupportsAccess &&
+    mixed[3] is { Access: "login", SupportsAccess: true }, "Unsupported modes disable one row, legacy public requires login");
 var row = JsonSerializer.SerializeToNode(listing, MultiplayerListing.Json)!.AsObject();
 MultiplayerListing ReadRow() => MultiplayerListing.Read(Wire(new { schemaVersion = 1, servers = new[] { row } }))[0];
 row.Remove("ursaFairPlay");
@@ -116,21 +121,37 @@ Check(!(optIn with { Id = "community", RequiredPacks = [] }).RequiresFairPlay,
     "A listing without Ursa cannot request a mod check");
 Expect<InvalidDataException>(() => MultiplayerListing.Read(DirectoryData(listing, listing)), "Duplicate ids");
 Expect<InvalidDataException>(() => MultiplayerListing.Read(DirectoryData(listing with { Id = "../x" })), "Invalid id");
-byte[] Connection(string id, string address, string? ticket = null, long? expiresAt = null) =>
-    Wire(new { id, address, protocol = 11, builds = new[] { 214 }, ticket, expiresAt });
+const string sampleTicket = "abcdefghijABCDEFGHIJ0123456789abcdefghij_-A";
+long ValidExpiry() => DateTimeOffset.UtcNow.AddSeconds(45).ToUnixTimeMilliseconds();
+byte[] Connection(string id, string address, string? ticket = sampleTicket, long? expiresAt = null,
+    string? serverId = "ursa", string? fingerprint = "") =>
+    Wire(new { id, serverId, address, fingerprint, protocol = 11, builds = new[] { 214 }, ticket, expiresAt = expiresAt ?? ValidExpiry() });
 var connected = listing.Resolve(official, Connection("ursa", first), 214);
-Check(connected.Address == first && connected.Key == official.Key && official.Address == "", "Ephemeral connection");
+Check(connected.Address == first && connected.Key == official.Key && official.Address == "" && connected.Ticket is not null &&
+    !JsonSerializer.Serialize(connected).Contains(sampleTicket) && !connected.Ticket.ToString()!.Contains(sampleTicket),
+    "Ephemeral connection with a non-serializable, redacted grant");
+Check(MultiplayerLaunch.Fresh(direct), "Local addresses remain independent of website grants");
+Expect<InvalidDataException>(() => listing.Resolve(official, Wire(new { id = "ursa", address = first, protocol = 11, builds = new[] { 214 } }), 214),
+    "Reject legacy address-only responses");
+foreach (string? badTicket in new[] { null, "", sampleTicket[1..], sampleTicket + "0", sampleTicket[..42] + "+" })
+    Expect<InvalidDataException>(() => listing.Resolve(official, Connection("ursa", first, badTicket), 214),
+        "Login mode requires a valid receipt");
+foreach (string? mismatch in new[] { null, "other" })
+    Expect<InvalidDataException>(() => listing.Resolve(official, Connection("ursa", first, serverId: mismatch), 214),
+        "The serverId must identify this listing");
+Expect<InvalidDataException>(() => listing.Resolve(official, Connection("ursa", first, fingerprint: "bad"), 214), "Invalid fingerprint");
+Expect<InvalidDataException>(() => listing.Resolve(official, Connection("ursa", first,
+    expiresAt: DateTimeOffset.UtcNow.AddMinutes(2).ToUnixTimeMilliseconds()), 214), "Excessive grant lifetime");
 Expect<InvalidDataException>(() => listing.Resolve(official, Connection("wrong", first), 214), "Wrong server");
 Expect<InvalidDataException>(() => listing.Resolve(official, Connection("ursa", first), 215), "Build changed");
 Expect<InvalidDataException>(() => listing.Resolve(official, Connection("ursa", "invalid"), 214), "Invalid connection");
 var restricted = listing with { Access = "whitelist", Questions = ["Why?"], AcceptApplications = true };
-Expect<InvalidDataException>(() => restricted.Resolve(restricted.Server("en"), Connection("ursa", first), 214), "No ticket");
-Expect<InvalidDataException>(() => restricted.Resolve(restricted.Server("en"), Connection("ursa", first, "ticket", 1), 214), "Expired ticket");
-Check(restricted.Resolve(restricted.Server("en"), Connection("ursa", first, "ticket",
-    DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds()), 214).Address == first, "Current ticket");
+Expect<InvalidDataException>(() => restricted.Resolve(restricted.Server("en"), Connection("ursa", first, null), 214), "No ticket");
+Expect<InvalidDataException>(() => restricted.Resolve(restricted.Server("en"), Connection("ursa", first, sampleTicket, 1), 214), "Expired ticket");
+Check(restricted.Resolve(restricted.Server("en"), Connection("ursa", first), 214).Address == first, "Current ticket");
 var grant = restricted.Server("en") with { Address = first };
-Check(!MultiplayerLaunch.Fresh(grant) && !MultiplayerLaunch.Fresh(grant with { ExpiresAt = 1 }) &&
-    MultiplayerLaunch.Fresh(grant with { ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds() }),
+Check(!MultiplayerLaunch.Fresh(grant) && !MultiplayerLaunch.Fresh(grant with { Ticket = new(sampleTicket, 1) }) &&
+    MultiplayerLaunch.Fresh(grant with { Ticket = new(sampleTicket, ValidExpiry()) }),
     "A restricted handoff must still have a live expiry at process start");
 var application = new MultiplayerApplication("ursa", "rejected", "reason", null, 10, null);
 Check(!application.CanApply(9) && application.CanApply(10) && !(application with { Status = "banned" }).CanApply(10),
@@ -234,15 +255,24 @@ LauncherData.Respond = req =>
     requests++;
     throw new HttpRequestException("Delisted", null, System.Net.HttpStatusCode.NotFound);
 };
-Expect<HttpRequestException>(() => MultiplayerClient.ConnectAsync(official, 214, default).GetAwaiter().GetResult(),
+Expect<HttpRequestException>(() => MultiplayerClient.ConnectAsync(official, 214, default, login).GetAwaiter().GetResult(),
     "No fallback on 404");
 Check(requests == 1, "Respect delisting");
+foreach (var mode in new[] { "login", "whitelist", "public" })
+    Expect<HttpRequestException>(() => MultiplayerClient.ConnectAsync((listing with { Access = mode }).Server("en"), 214, default)
+        .GetAwaiter().GetResult(), "No directory mode can request an anonymous grant");
+foreach (var blocked in mixed[1..3])
+    Expect<InvalidDataException>(() => MultiplayerClient.ConnectAsync(blocked.Server("en"), 214, default, login)
+        .GetAwaiter().GetResult(), "No credential request for unsupported modes");
+Expect<InvalidDataException>(() => MultiplayerClient.ApplicationAsync(listing, null, login, default)
+    .GetAwaiter().GetResult(), "Only whitelist servers have applications");
+Check(await MultiplayerClient.ConnectAsync(direct, 214, default) == direct && requests == 1, "Direct addresses stay local");
 LauncherData.Respond = req =>
 {
     Check(req.RequestUri?.Host == "vi.ramirinko.top" && req.Headers.Authorization?.ToString() == "Bearer fixture",
         "Primary-only authorization");
     string action = req.RequestUri!.Segments.Last();
-    if (action == "connect") return Connection("ursa", first, "ticket", DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds());
+    if (action == "connect") return Connection("ursa", first);
     if (action == "apply")
     {
         using var json = JsonDocument.Parse(req.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult());
@@ -255,6 +285,7 @@ LauncherData.Respond = req =>
 Check((await MultiplayerClient.ApplicationAsync(restricted, null, login, default)).Status == "none", "No application");
 Check((await MultiplayerClient.ApplicationAsync(restricted, ["answer"], login, default)).Status == "pending", "Application submitted");
 Check((await MultiplayerClient.ConnectAsync(restricted.Server("en"), 214, default, login)).Key == "@ursa", "Authenticated connect");
+Check((await MultiplayerClient.ConnectAsync(official, 214, default, login)).Ticket is not null, "Login-mode connect uses the same primary host");
 Check(!(listing with { Players = 40 }).Joinable, "Block full room even before the state catches up");
 Check(!(listing with { Builds = [215] }).Supported &&
     (listing with { Builds = [214, 215] }).AllowedBuilds.SequenceEqual([214]), "Official Ursa is pinned to build 214");
@@ -284,7 +315,7 @@ LauncherData.Respond = _ =>
 {
     requests++;
     bearer = null;
-    return Connection("ursa", first, "ticket", DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds());
+    return Connection("ursa", first);
 };
 Expect<OperationCanceledException>(() => MultiplayerClient.ConnectAsync(restricted.Server("en"), 214, default, login)
     .GetAwaiter().GetResult(), "Ignore connection after revocation");

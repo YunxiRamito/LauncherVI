@@ -349,6 +349,11 @@ public sealed partial class MainWindow
     private async Task LaunchMultiplayerAsync(MultiplayerLaunch request)
     {
         if (_closed || _launchInFlight || _admission.Waiting || RequiredUpdateBlocking) return;
+        if (request.RequiresTicketTransport)
+        {
+            MpError("ticketUnavailable");
+            return;
+        }
         await NavigateToAsync(ShellPage.Home);
         if (_closed || _visiblePage != ShellPage.Home) return;
         if (!MultiplayerSelectionMatches(request))

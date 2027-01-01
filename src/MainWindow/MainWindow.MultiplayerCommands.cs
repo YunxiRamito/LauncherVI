@@ -169,7 +169,14 @@ public sealed partial class MainWindow
         if (entry is null) parts.Add(MpText("unverified"));
         else
         {
-            parts.Add(MultiplayerPresence.From(entry).Accessible(MpText) + " · " + MpText(entry.Access));
+            var access = entry.Access switch
+            {
+                "login" or "public" => "login",
+                "whitelist" => "whitelist",
+                "third_party" => "thirdParty",
+                _ => "notOpen"
+            };
+            parts.Add(MultiplayerPresence.From(entry).Accessible(MpText) + " · " + MpText(access));
             parts.Add(MpLocal(entry.Summary));
             parts.Add(MpLocal(entry.Description));
             parts.Add("FasterMP · P" + entry.Protocol + " · Build " + string.Join(" / ", entry.Builds));
@@ -190,13 +197,7 @@ public sealed partial class MainWindow
 
     private void E5News_Click(object sender, RoutedEventArgs args)
     {
-        if (!LobbyInteractive) return;
-        MultiplayerActionAsync("news", async token =>
-        {
-            string text = MpLocal(_multiplayer.Target.Listing?.Announcement);
-            await ShowLobbyDialogAsync(LobbyMessage(MpText("notice"),
-                string.IsNullOrWhiteSpace(text) ? MpText("noNotice") : text), token);
-        });
+        if (LobbyInteractive) MultiplayerActionAsync("news", ShowLobbyNoticesAsync);
     }
 
     private ContentDialog LobbyMessage(string title, string message, string? primary = null, string? secondary = null) =>

@@ -358,6 +358,13 @@ Assert(launchCs.Contains("onDeployment => EnsureInstalledAsync(job, repo, reques
     launchCs.Contains("flow.PublishStep(step, () => prerequisites.NeedsCompile(") &&
     launchFlow.Contains("bool deployed = step == LaunchStep.Deployed;") && launchFlow.Contains("key = needsCompile() ?"),
     "Repairing a damaged import must pin the chosen version and stop after deployment by default");
+string join = MethodBody(launchCs, "Task LaunchMultiplayerAsync(");
+int gate = join.IndexOf("request.RequiresTicketTransport", StringComparison.Ordinal);
+int processGate = runCs.IndexOf("RequiresTicketTransport: true", StringComparison.Ordinal);
+Assert(gate >= 0 && gate < join.IndexOf("await NavigateToAsync(", StringComparison.Ordinal) &&
+    join.Contains("MpError(\"ticketUnavailable\")") &&
+    processGate >= 0 && processGate < runCs.IndexOf("await multiplayer.ResolveAsync(", StringComparison.Ordinal),
+    "Do not leave the lobby or issue a directory ticket until the game can forward it");
 Assert(runCs.Contains("captureRecovery: multiplayer is null") &&
     runCs.IndexOf("await multiplayer.ResolveAsync(", StringComparison.Ordinal) >
         runCs.IndexOf("await selected.HandoffAsync(", StringComparison.Ordinal) &&

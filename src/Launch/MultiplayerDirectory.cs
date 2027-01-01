@@ -16,8 +16,14 @@ internal sealed record MultiplayerListing(string Id, Dictionary<string, string> 
     long? ObservedAt = null, JsonElement? Cover = null, JsonElement? Trailer = null,
     JsonElement? Poster = null, JsonElement? Video = null, JsonElement? Background = null,
     JsonElement? Icon = null, [property: JsonPropertyName("presentation")] JsonElement? PresentationData = null,
-    JsonElement? CoverSha256 = null, JsonElement? VideoSha256 = null, JsonElement? UrsaFairPlay = null)
+    JsonElement? CoverSha256 = null, JsonElement? VideoSha256 = null, JsonElement? UrsaFairPlay = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] JsonElement Notices = default)
 {
+    // Access is independent of uptime. Keep future modes visible, but never infer permission from them.
+    public string Access { get; init; } = Access == "public" ? "login" : Access ?? "unknown";
+    internal bool SupportsAccess => Access is "login" or "whitelist" or "public";
+    public Dictionary<string, string> Announcement { get; init; } = Announcement ?? [];
+
     internal MultiplayerPresentation Presentation => MultiplayerPresentation.Read(PresentationData);
     internal Uri? IconUri => MultiplayerMedia.ArtworkSource(Icon);
     internal Uri? CoverUri => CoverHash is null ? null : MultiplayerMedia.ArtworkSource(Cover);
@@ -66,30 +72,32 @@ internal sealed record MultiplayerListing(string Id, Dictionary<string, string> 
     internal MultiplayerServer Server(string language) =>
         new(Local(Name, language), "", IsUrsa) { Listing = this };
 
-    internal bool Valid => ValidId(Id) && Name is not null && Summary is not null && Announcement is not null &&
+    internal bool Valid => ValidId(Id) && Name is not null && Summary is not null &&
         !string.IsNullOrWhiteSpace(Local(Name, "zh-CN")) && Protocol > 0 &&
         Repos is { Length: > 0 and <= 64 } && Repos.All(s => !string.IsNullOrWhiteSpace(s)) &&
         Builds is { Length: > 0 and <= 64 } && Builds.All(n => n > 0) &&
         RequiredPacks is { Length: <= 64 } && RequiredPacks.All(s => !string.IsNullOrWhiteSpace(s)) &&
         State is "online" or "unknown" or "maintenance" or "scheduled" or "paused" or "offline" or "full" &&
-        Access is "public" or "login" or "whitelist" && Players is not < 0 && Capacity is not <= 0 &&
+        Players is not < 0 && Capacity is not <= 0 &&
         Questions is not { Length: > 10 } && (Questions?.All(q => q is { Length: > 0 and <= 200 }) ?? true);
 
     internal MultiplayerServer Resolve(MultiplayerServer selection, byte[] bytes, int build)
     {
         var response = JsonSerializer.Deserialize<Connection>(bytes, Json);
-        if (selection.Listing != this || !Joinable || !Supported || response?.Id != Id ||
-            response.Protocol != Protocol || !Accepts(build) || response.Builds?.Contains(build) != true ||
-            !MultiplayerServer.IsValidAddress(response.Address) ||
-            Access != "public" && (string.IsNullOrWhiteSpace(response.Ticket) ||
-                !(response.ExpiresAt > DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())) ||
-            response.Fingerprint is not (null or "") && !Regex.IsMatch(response.Fingerprint, @"\A[a-f0-9]{64}\z"))
+        if (!ReferenceEquals(selection.Listing, this) || !Joinable || !Supported || !SupportsAccess ||
+            response is null || response.Id != Id || response.ServerId != Id || response.Protocol != Protocol ||
+            !Accepts(build) || response.Builds?.Contains(build) != true || !MultiplayerServer.IsValidAddress(response.Address) ||
+            response.Fingerprint is null || (response.Fingerprint != "" && !Regex.IsMatch(response.Fingerprint, @"\A[a-f0-9]{64}\z")) ||
+            response.Ticket is null || response.ExpiresAt is not long expiry || !MultiplayerTicket.Valid(response.Ticket, expiry))
             throw new InvalidDataException();
-        return selection with { Address = response.Address, ExpiresAt = response.ExpiresAt };
+        return selection with { Address = response.Address, Ticket = new MultiplayerTicket(response.Ticket, expiry) };
     }
 
-    private sealed record Connection(string Id, string Address, string? Fingerprint, int Protocol, int[] Builds,
-        string? Ticket, long? ExpiresAt);
+    private sealed record Connection(string Id, string ServerId, string Address, string? Fingerprint, int Protocol,
+        int[] Builds, string? Ticket, long? ExpiresAt)
+    {
+        public override string ToString() => nameof(Connection);
+    }
     private sealed record DirectoryResponse(int SchemaVersion, MultiplayerListing[] Servers);
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { MaxDepth = 12 };
     internal static MultiplayerListing[] Read(byte[] bytes)

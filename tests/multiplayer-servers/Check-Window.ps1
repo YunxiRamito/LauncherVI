@@ -34,6 +34,23 @@ function Get-MpAutomationControl([string]$controlId, [switch]$IncludeDisabled){
   } while([datetime]::Now -lt $deadline)
   throw "control not ready $controlId"
 }
+function Test-MpNotices([string]$label) {
+  Invoke-MpButton E5News
+  $null = Get-MpAutomationControl E5Notice0
+  $viewer = Get-MpAutomationControl E5NoticeScroll
+  Save-LobbyCapture $label
+  $scroll = $viewer.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+  if ($scroll.Current.VerticallyScrollable) {
+    $scroll.SetScrollPercent([System.Windows.Automation.ScrollPattern]::NoScroll, 100)
+    Start-Sleep -Milliseconds 500
+  }
+  $last = Get-MpAutomationControl E5Notice1
+  if ($last.Current.IsOffscreen -or $last.Current.BoundingRectangle.Bottom -gt (Get-MpAutomationControl CloseButton).Current.BoundingRectangle.Top) {
+    throw 'Second announcement must be readable above the footer'
+  }
+  Save-LobbyCapture "$label-end"
+  Invoke-MpButton CloseButton
+}
 function Invoke-MpButton([string]$controlId){
   $ui=Get-MpAutomationControl $controlId
   Write-Output "$controlId $($ui.Current.Name) $($ui.Current.BoundingRectangle)"
@@ -101,8 +118,7 @@ public static class LobbyWindow {
     if ((Get-MpAutomationControl LobbyWordmark).Current.Name -notmatch 'URSA') {throw 'expected artistic title'}
     Save-LobbyCapture @('wide','small')[$attempt-1]
     if($attempt -eq 1){
-      Invoke-MpButton E5News
-      Invoke-MpButton CloseButton
+      Test-MpNotices 'notices'
       Invoke-MpButton E5Details
       Invoke-MpButton CloseButton
       Invoke-MpButton E5Server
@@ -113,9 +129,9 @@ public static class LobbyWindow {
         throw 'Refresh and search must appear side by side above the servers'
       }
       Save-LobbyCapture 'picker'
-      $serverNames = 'Ursa','Harbor','Sunset'
-      $status = '8/24','维护中|維護中|Maintenance|メンテナンス中','离线|離線|Offline|オフライン'
-      foreach ($i in 0,1,2) {
+      $serverNames = 'Ursa','Harbor','Sunset','Coast'
+      $status = '8/24','维护中|維護中|Maintenance|メンテナンス中','离线|離線|Offline|オフライン','2/24'
+      foreach ($i in 0,1,2,3) {
         $row = Get-MpAutomationControl "E5MenuServer$i"
         if ($row.Current.Name -notmatch $serverNames[$i] -or $row.Current.Name -notmatch $status[$i]) {
           throw "Missing picker name or status $($row.Current.Name)"
@@ -133,22 +149,23 @@ public static class LobbyWindow {
       Invoke-MpButton E5MenuSearch
       $null = Get-MpAutomationControl E5MenuServer0
       Invoke-MpButton E5MenuRefresh
-      if ((Get-MpAutomationControl E5Join).Current.Name -notmatch '下载客户端|下載用戶端|Download client|クライアントをダウンロード') {throw 'wrong client action'}
-      Invoke-MpButton E5Join
-      $null=Get-MpAutomationControl PrimaryButton
-      Invoke-MpButton CloseButton
+      if ((Get-MpAutomationControl E5Join).Current.Name -notmatch '登录|登入|Sign in|ログイン') {throw 'expected sign-in for an online server'}
     } else {
       if(Test-Path -LiteralPath "$d/multiplayer-servers.json"){throw 'browsing changed the server history'}
-      foreach ($i in 1,2,0) {
+      foreach ($i in 1,2,3,0) {
         Invoke-MpButton E5Server
         Invoke-MpButton "E5MenuServer$i"
         if ((Get-MpAutomationControl E5Server).Current.Name -notmatch $serverNames[$i] -or
             (Get-MpAutomationControl E5Profile).Current.Name -notmatch $status[$i]) {
             throw "Wrong lobby name or status after selecting $($serverNames[$i])"
         }
-        if ($i -in 1,2) {
+        if ($i -in 1,2,3) {
           $action = (Get-MpAutomationControl E5Join -IncludeDisabled).Current
-          $expected = if ($i -eq 1) { $status[1] } else { '服务器离线|伺服器離線|Server offline|サーバーはオフラインです' }
+          $expected = switch ($i) {
+            1 { $status[1] }
+            2 { '服务器离线|伺服器離線|Server offline|サーバーはオフラインです' }
+            3 { '暂未开放|暫未開放|Not yet available|現在利用できません' }
+          }
           if ($action.IsEnabled -or $action.Name -notmatch $expected) {throw "Unexpected action for $($serverNames[$i]): $($action.Name)"}
           if ($i -eq 2) { Save-LobbyCapture 'offline' }
         }
@@ -163,6 +180,7 @@ public static class LobbyWindow {
           throw 'wordmark did not return after switching from icon mode'
         }
       }
+      Test-MpNotices 'notices-small'
     }
     Invoke-MpButton NavHome
     if($window.FindFirst([System.Windows.Automation.TreeScope]::Descendants,

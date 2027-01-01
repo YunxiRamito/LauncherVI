@@ -94,6 +94,7 @@ public sealed partial class MainWindow
         {
             "switch" => "\uE72C", "signIn" => "\uE77B", "game" => "\uE896",
             "serverOffline" => "\uF384", // Segoe Fluent Icons: NetworkOffline
+            "notOpen" => "\uE72E",
             "maintenance" => "\uE90F", _ => "\uE768"
         };
         E5Join.IsEnabled = available && _multiplayer.PrimaryEnabled;
@@ -102,8 +103,8 @@ public sealed partial class MainWindow
         E5News.IsEnabled = available && !empty;
         E5Profile.IsEnabled = !_multiplayer.Working && !_multiplayer.PageToken.IsCancellationRequested;
         LobbyNoticeHeading.Text = MpText("notice");
-        string news = MpLocal(listing?.Announcement).Trim();
-        LobbyNoticeTitle.Text = news.Length == 0 ? MpText("noNotice") : news.Split(['\n', '\r'], 2)[0];
+        string news = MultiplayerNotices.Summary(listing, _text.Language);
+        LobbyNoticeTitle.Text = news.Length == 0 ? MpText("noNotice") : news;
         NameCommand(E5Server, MpText("changeServer") + " · " + name);
         NameCommand(E5Join, LobbyCall.Text);
         NameCommand(E5Details, MpText("details"));

@@ -25,6 +25,13 @@ internal static class MultiplayerMediaChecks
             throw new InvalidOperationException("Expected the isolated window to be off screen.");
         host.Show(false);
 
+        var valid = new Uri("https://picui.ogmua.cn/notices/cover.webp");
+        Require(MultiplayerMedia.TrustedArtwork(valid), "Notice images use the static cover allowlist");
+        foreach (var invalid in new Uri?[] { null, new("file:///c:/notice.png"), new("https://example.org/notice.webp"),
+            new("https://vi.ramirinko.top/notice.mp4"), new(valid, "?token=1"), new(valid, "#x") })
+            Require(await MultiplayerArtwork.LoadNoticeAsync(invalid, token) is null, "Keep the notice without its image");
+        await ExpectCancellationAsync(MultiplayerArtwork.LoadNoticeAsync(valid, new CancellationToken(true)), token);
+
         // Synthetic 2×2 RGB image. The media decoder must work without any bundled artwork.
         var png = Convert.FromBase64String(
             "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGP4z8DAAMIM/4EAAB/uBfsL2WiLAAAAAElFTkSuQmCC");

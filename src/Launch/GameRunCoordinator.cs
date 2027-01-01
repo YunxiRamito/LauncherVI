@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net.Http;
 using LauncherVI.Engine;
 using LauncherVI.Shared;
 
@@ -65,6 +66,10 @@ internal sealed class GameRunCoordinator(ModuleLifetime lifetime, LaunchSettings
     {
         string repo = request.Repo;
         stages.EnsureCurrent(token);
+        // FasterMP P11 exposes an address-only join. Never issue a grant for a client
+        // that cannot deliver it to the server, even if a caller bypassed the lobby.
+        if (multiplayer is { RequiresTicketTransport: true })
+            throw new InvalidOperationException(viewPlan.Text("mpticketUnavailable"));
         var selected = await GameLaunchPlanner.SelectAsync(flow, job, repo, access.Current, installed, adapter,
             contract, catalog?.Find(repo), request.Trial, catalog, access, current, viewPlan.Text, viewPlan.Report,
             viewPlan.Fail, viewPlan.Choose, viewPlan.Preflight, viewPlan.PrepareHeap, viewPlan.Conflict,
@@ -111,7 +116,11 @@ internal sealed class GameRunCoordinator(ModuleLifetime lifetime, LaunchSettings
         MultiplayerServer? connection = null;
         if (multiplayer != null)
         {
-            connection = await multiplayer.ResolveAsync(run.Plan.Exe, selected.Current, token);
+            try { connection = await multiplayer.ResolveAsync(run.Plan.Exe, selected.Current, token); }
+            catch (HttpRequestException error)
+            {
+                throw new InvalidOperationException(viewPlan.Text("mp" + MultiplayerSession.HttpError(error.StatusCode)));
+            }
             flow.CheckPlan(selected.Current, token);
             if (connection == null) throw new InvalidOperationException(viewPlan.Text("mprecheck"));
         }

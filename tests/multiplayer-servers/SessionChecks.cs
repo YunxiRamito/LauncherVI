@@ -21,6 +21,12 @@ internal static class SessionChecks
             var ports = new LauncherPortOperation();
             var setup = new MultiplayerSetup(new(() => settings), new(), ports, new(), network, () => selection, () => false);
             string status = "approved";
+            long? approvalExpiry = null;
+            string ticket = new('A', 43);
+            string? lastError = null;
+            bool cancelDuringApproval = false, denyConnect = false, trustDirect = false;
+            int trustPrompts = 0;
+            Action? accountChanged = null;
             int connects = 0, submitted = 0, notices = 0, handoffs = 0, prompts = 0;
             MultiplayerListing[] directory = [listing];
             int generation = 0, accessRequests = 0, signIns = 0;
@@ -41,25 +47,29 @@ internal static class SessionChecks
                     case "servers": return Json(new { schemaVersion = 1, servers = directory });
                     case "access":
                         accessRequests++;
-                        return Json(new { serverId = request.RequestUri!.Segments[^2].TrimEnd('/'), status });
+                        if (cancelDuringApproval) accountChanged!();
+                        return Json(new { serverId = request.RequestUri!.Segments[^2].TrimEnd('/'), status, expiresAt = approvalExpiry });
                     case "apply": submitted++; throw new InvalidOperationException("stale account submitted answers");
                     case "connect":
                         connects++;
+                        if (denyConnect) throw new HttpRequestException("sensitive connection error",
+                            new InvalidOperationException("private detail"), System.Net.HttpStatusCode.Forbidden);
                         if (changeDuringConnect) generation++;
                         if (changedComponents is not null) MultiplayerEnvironment.Observed = changedComponents;
-                        return Json(new { id = listing.Id, address = "fixture.invalid:4455", protocol = 11,
-                            builds = new[] { 214 }, ticket = "ephemeral", expiresAt = DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds() });
+                        check(request.Headers.Authorization?.ToString() == "Bearer fixture", "Connections require launcher login");
+                        return Json(new { id = listing.Id, serverId = listing.Id, address = "fixture.invalid:4455", protocol = 11,
+                            fingerprint = "", builds = new[] { 214 }, ticket, expiresAt = DateTimeOffset.UtcNow.AddSeconds(45).ToUnixTimeMilliseconds() });
                     default: throw new InvalidOperationException("Unknown request");
                 }
             };
 
             MultiplayerLaunch? launch = null;
             var page = new MultiplayerSession(lifetime, network, Login, setup, new(
-                () => busy, () => "en", () => { }, _ => { }, _ => notices++, () => { if (changeDuringSave) generation++; },
-                _ => { signIns++; authenticated = true; return Task.CompletedTask; },
+                () => busy, () => "en", () => { }, _ => { }, key => { notices++; lastError = key; }, () => { if (changeDuringSave) generation++; },
+                _ => { signIns++; authenticated = true; accountChanged!(); return Task.CompletedTask; },
                 (_, _, apply, _, _) => Task.FromResult(apply),
                 (_, _, _) => { generation++; return Task.FromResult<string[]?>(["answer"]); },
-                (_, _) => throw new InvalidOperationException("Unexpected trust prompt"),
+                (_, _) => { trustPrompts++; return Task.FromResult(trustDirect); },
                 (_, local, _) =>
                 {
                     check(local, "Ursa installation must use local build 214");
@@ -68,6 +78,7 @@ internal static class SessionChecks
                     return Task.FromResult<MultiplayerSource?>(new("unused.zip"));
                 },
                 request => { handoffs++; launch = request; return Task.CompletedTask; }));
+            accountChanged = page.AccountChanged;
             Task Join() => page.RunAsync("join", page.JoinAsync, () => { });
             page.Enter();
             await lifetime.Latest;
@@ -88,8 +99,17 @@ internal static class SessionChecks
                     "Non-joinable state takes precedence over sign-in: " + state);
             }
             await ShowAsync(listing with { Access = "public" });
-            await page.SignInAsync(page.PageToken);
-            check(page.PrimaryLabel == "join" && page.PrimaryEnabled && signIns == 0, "Public servers never require sign-in");
+            check(page.PrimaryLabel == "signIn" && page.PrimaryEnabled, "Legacy public servers require login");
+            foreach (var mode in new[] { "third_party", "future" })
+            {
+                await ShowAsync(listing with { Access = mode });
+                await page.SignInAsync(page.PageToken);
+                await Join();
+                await page.ShowAccessAsync(page.Target, page.PageToken);
+                check(page.PrimaryLabel == "notOpen" && !page.PrimaryEnabled && page.CaptureClientAction() is null &&
+                    signIns == 0 && handoffs == 0 && accessRequests == 0 && connects == 0,
+                    "Unsupported mode cannot request credentials or start a game: " + mode);
+            }
             await ShowAsync(listing with { Access = "login" });
             check(page.PrimaryLabel == "signIn" && page.PrimaryEnabled, "Account-only server requires sign-in");
             await ShowAsync(listing);
@@ -137,15 +157,16 @@ internal static class SessionChecks
             settings.Port = installed;
             generation++;
             check(!download.Current(), "A replacement login cancels a restricted download");
-            await ShowAsync(listing with { Access = "public", Repos = [tequila] });
+            await ShowAsync(listing with { Access = "login", Repos = [tequila] });
+            var previousLogin = page.CaptureClientAction()!;
+            page.AccountChanged();
+            check(!previousLogin.Current(), "Login mode cancels a download as soon as account changes");
             var open = page.CaptureClientAction()!;
-            generation++;
-            check(open.Current(), "Public downloads do not depend on account state");
             using var replacement = new CancellationTokenSource();
             network.NetworkToken = replacement.Token;
             check(!open.Current(), "A route change cancels a download");
             var earlier = page.CaptureClientAction()!;
-            await ShowAsync(listing with { Access = "public", Repos = [tequila] });
+            await ShowAsync(listing with { Access = "login", Repos = [tequila] });
             check(!earlier.Current(), "A fresh listing with the same server ID invalidates the old intent");
             var leaving = page.CaptureClientAction()!;
             page.Leave();
@@ -170,10 +191,23 @@ internal static class SessionChecks
             status = "none";
             await Join();
             check(submitted == 0 && handoffs == 0 && notices == 2, "changed login cannot submit or join");
+            foreach (var denied in new[] { "pending", "banned", "approved" })
+            {
+                approvalExpiry = denied == "approved" ? 1 : null;
+                status = denied;
+                await Join();
+                check(handoffs == 0 && connects == 0 && submitted == 0, "Access denied or expired: " + denied);
+            }
+            approvalExpiry = null;
             status = "approved";
+            cancelDuringApproval = true;
+            await Join();
+            check(handoffs == 0 && connects == 0 && lastError == "recheck", "Ignore an approval after an account change");
+            cancelDuringApproval = false;
             await Join();
             selection = new("recompdev/tequila", "different");
-            check(handoffs == 1 && connects == 0 && launch!.Matches(repo, "", installed), "join defers endpoint resolution");
+            check(handoffs == 1 && connects == 0 && launch!.RequiresTicketTransport && launch.Matches(repo, "", installed),
+                "A directory join defers authenticated endpoint resolution");
             page.Leave();
             check(!launch!.Matches(repo, "v2", installed) && !launch.Matches(repo, "", installed with { BuildCommit = "new" }),
                 "same directory with a different deployment is stale");
@@ -187,7 +221,7 @@ internal static class SessionChecks
                 "accepted handoff survives page navigation");
             await launch.RecordAsync();
             var history = File.ReadAllText(Path.Combine(scratch, "multiplayer-servers.json"));
-            check(history.Contains("@ursa") && !history.Contains("fixture.invalid") && !history.Contains("ephemeral"),
+            check(history.Contains("@ursa") && !history.Contains("fixture.invalid") && !history.Contains(ticket),
                 "history stores only the directory key");
             foreach (var changed in new[] { new MultiplayerEnvironmentResult(MultiplayerEnvironmentIssue.SixMMissing),
                 new MultiplayerEnvironmentResult(MultiplayerEnvironmentIssue.None, 215) })
@@ -357,6 +391,47 @@ internal static class SessionChecks
                 MultiplayerEnvironment.OnInspect = null;
                 MultiplayerEnvironment.Observed = ready;
             }
+            await ShowAsync(listing with { Access = "login" });
+            int previousAccess = accessRequests, previousLaunches = handoffs;
+            await Join();
+            check(handoffs == previousLaunches + 1 && accessRequests == previousAccess && launch!.Matches(repo, "", installed),
+                "A logged-in online server does not require a whitelist lookup");
+            denyConnect = true;
+            try
+            {
+                await launch!.ResolveAsync(exe, () => true, default);
+                throw new InvalidOperationException("The launcher must surface a safe HTTP status");
+            }
+            catch (HttpRequestException error)
+            {
+                check(error.StatusCode == System.Net.HttpStatusCode.Forbidden &&
+                    !error.Message.Contains("sensitive") && error.InnerException is null, "Strip private service diagnostics");
+            }
+            finally { denyConnect = false; }
+            page.AccountChanged();
+            check(!launch!.Matches(repo, "", installed), "An accepted launch is tied to one login generation");
+            foreach (var (statusCode, key) in new[] { (401, "relogin"), (403, "denied"), (404, "changed"),
+                (409, "changed"), (429, "rateLimited"), (501, "notOpen"), (503, "serviceError") })
+            {
+                lastError = null;
+                await page.RunAsync("access", _ => throw new HttpRequestException("sensitive", null,
+                    (System.Net.HttpStatusCode)statusCode), () => { });
+                check(lastError == key && !page.Working, "Safe status mapping " + statusCode);
+            }
+            page.SelectView(official: false);
+            await lifetime.Latest;
+            authenticated = false;
+            page.AccountChanged();
+            check(await page.SaveAsync(catalog => catalog.Add("Local", "sample.invalid:30120"), page.PageToken),
+                "Select a saved direct address");
+            int beforeDirect = connects, beforeTrust = handoffs;
+            await Join();
+            check(trustPrompts == 1 && handoffs == beforeTrust, "Direct connections need explicit trust");
+            trustDirect = true;
+            await Join();
+            check(trustPrompts == 2 && handoffs == beforeTrust + 1 && !launch!.RequiresTicketTransport &&
+                await launch.ResolveAsync(exe, () => true, default) is { Listing: null, Ticket: null } && connects == beforeDirect,
+                "An explicitly trusted direct address works without website credentials or tickets");
             page.Leave();
         }
         finally { Directory.Delete(scratch, recursive: true); }

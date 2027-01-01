@@ -38,8 +38,6 @@ if ($LASTEXITCODE) { throw 'Cannot read source manifest' }
 # Index entries also include tracked files removed from the current working tree.
 $deleted = @(git -C $root -c core.quotePath=false ls-files --deleted -- src)
 if ($LASTEXITCODE) { throw 'Cannot read deleted source files' }
-$files += @(git -C $root -c core.quotePath=false ls-files --others --exclude-standard -- src/MainWindow/MainWindow.Lobby.cs src/MainWindow/MainWindow.MultiplayerCommands.cs src/Theme/MultiplayerArtwork.cs)
-if ($LASTEXITCODE) { throw 'Cannot read local lobby sources' }
 foreach ($name in $files) {
     if ($name -match '^(Updates/(test|UpdateHelper)/|src/App/(Program|App.xaml).cs$)') { continue }
     if ($name -cin $deleted) { continue }

@@ -32,13 +32,33 @@ internal static class MultiplayerArtwork
             return example;
         }
 #endif
+        return await LoadImageAsync(source, token, icon ? maxIconWidth : 2560, icon ? null : listing.CoverHash, cacheOnly);
+    }
+
+    // Notice URLs carry no digest. Never put them in the persistent cover cache.
+    internal static async Task<BitmapImage?> LoadNoticeAsync(Uri? source, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (source is null || !MultiplayerMedia.TrustedArtwork(source)) return null;
+#if DEBUG
+        if (LauncherSingleInstance.NotificationProbe)
+            return source.AbsolutePath == "/preview/garage.webp"
+                ? new BitmapImage(new Uri("ms-appx:///Resources/Multiplayer/garage.webp"))
+                : null;
+#endif
+        return await LoadImageAsync(source, token, 1280, null, false);
+    }
+
+    private static async Task<BitmapImage?> LoadImageAsync(Uri source, CancellationToken token, int maxWidth,
+        string? digest, bool cacheOnly)
+    {
         try
         {
-            byte[] bytes = await MultiplayerMediaClient.FetchAsync(source, false, token, icon ? null : listing.CoverHash, cacheOnly);
+            byte[] bytes = await MultiplayerMediaClient.FetchAsync(source, false, token, digest, cacheOnly);
             using var memory = new MemoryStream(bytes, writable: false);
             using var stream = memory.AsRandomAccessStream();
             int width = await MultiplayerPreview.InspectPosterAsync(stream, token);
-            var image = new BitmapImage { DecodePixelWidth = icon ? Math.Min(width, maxIconWidth) : width };
+            var image = new BitmapImage { DecodePixelWidth = Math.Min(width, maxWidth) };
             await image.SetSourceAsync(stream).AsTask(token);
             token.ThrowIfCancellationRequested();
             return image.PixelWidth > 0 && image.PixelHeight > 0 ? image : null;

@@ -7,12 +7,27 @@ using System.Text.RegularExpressions;
 
 namespace LauncherVI;
 
+// A connection grant is short-lived and never belongs to the saved server catalog.
+internal sealed class MultiplayerTicket(string value, long expiresAt)
+{
+    internal long ExpiresAt => expiresAt;
+    internal bool Fresh => Valid(value, expiresAt);
+    public override string ToString() => nameof(MultiplayerTicket);
+
+    internal static bool Valid(string? value, long? expiresAt)
+    {
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        return expiresAt > now && expiresAt <= now + 60_000 && value is { Length: 43 } &&
+            value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
+    }
+}
+
 internal sealed record MultiplayerServer(string Name, string Address, bool IsOfficial)
 {
     internal static readonly MultiplayerServer Empty = new("", "", false);
     internal MultiplayerListing? Listing { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
-    internal long? ExpiresAt { get; init; }
+    internal MultiplayerTicket? Ticket { get; init; }
     public override string ToString() => nameof(MultiplayerServer);
     internal string Key => Listing is null ? Address : "@" + Listing.Id;
     internal bool RequiresUrsa => Listing?.RequiresUrsa == true;
