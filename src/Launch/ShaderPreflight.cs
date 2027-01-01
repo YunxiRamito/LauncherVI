@@ -74,9 +74,7 @@ internal sealed class ShaderPreflight(Func<string, string, RepositoryVersion?> v
             (contract is not { IsLauncherCompatible: true, ShaderCache.Precompile: not null } &&
              settings.IsPrecompileUnsupported(repo, version)))
             return true;
-        if (settings.Precompile.CacheMode != "perPort" && HasReusableLocalCache(settings, repo))
-            return true;
-        return false;
+        return HasReusableLocalCache(settings, repo);
     }
 
     internal (string Cache, string Pipelines) PrecompileDirectories(LauncherSettings settings, string repo)
@@ -96,6 +94,7 @@ internal sealed class ShaderPreflight(Func<string, string, RepositoryVersion?> v
 
     internal bool HasReusableLocalCache(LauncherSettings settings, string repo)
     {
+        if (LauncherPortRegistry.UsesVersionIsolatedCache(repo, settings.Precompile.CacheMode)) return false;
         var dirs = PrecompileDirectories(settings, repo);
         if (LauncherPortRegistry.IsEngineHook(repo))
             return !LauncherPipelineWarmup.HasShaderIncompleteMarker(dirs.Cache)

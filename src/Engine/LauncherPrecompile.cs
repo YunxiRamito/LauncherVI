@@ -6,7 +6,7 @@ namespace LauncherVI.Engine;
 
 /// <summary>预编译进度的一段：Percent 来自控制台回执，Current / Total 是那条回执里的计数。</summary>
 internal readonly record struct PrecompileProgress(double Percent, int Current, int Total, string Note, int Shaders = 0,
-    int Pipelines = 0, int PipelineTotal = 0, int? MinutesLeft = null);
+    int Pipelines = 0, int PipelineTotal = 0, int? MinutesLeft = null, bool Weighted = false);
 
 /// <summary>
 /// Precompile engine (shader / pipeline warm-up) with a cache folder the launch
@@ -542,6 +542,7 @@ internal static partial class LauncherPrecompile
         Exception? Cause = null)
     {
         internal bool SkipWarmCredit { get; init; }
+        internal bool Cancelled { get; init; }
         internal bool LarpCompleted { get; init; }
         internal (int Done, int Total, int Cached, int Translated, int Pipelines, int Skipped, bool HasBreakdown)?
             VodkaPrepared { get; init; }
@@ -563,7 +564,8 @@ internal static partial class LauncherPrecompile
             return new PrecompileRunResult(false, error.Message, string.Empty, null, Cause: error);
         }
 
-        return await RunPlanAsync(job, plan, cancellation, progress, showConsole).ConfigureAwait(false);
+        return await RunPlanAsync(job, plan, cancellation, progress, showConsole, PrecompileText.FromSettings(settings.Ui.Language))
+            .ConfigureAwait(false);
     }
 
     /// <summary>
@@ -572,12 +574,13 @@ internal static partial class LauncherPrecompile
     /// </summary>
     internal static async Task<PrecompileRunResult> RunPlanAsync(LauncherJob job,
         PrecompilePlan plan, CancellationToken cancellation, IProgress<PrecompileProgress>? progress = null,
-        bool showConsole = false)
+        bool showConsole = false, PrecompileText words = default)
     {
         if (cancellation.IsCancellationRequested || job.Token.IsCancellationRequested)
             return new PrecompileRunResult(false, "已取消", plan.CacheDir, null);
         if (!File.Exists(plan.Exe))
-            return new PrecompileRunResult(false, $"预编译程序不存在：{plan.Exe}", plan.CacheDir, null,
+            return new PrecompileRunResult(false, words.Pick("预编译程序不存在", "找不到預編譯程式",
+                "Precompiler not found", "事前コンパイル用プログラムが見つかりません") + " · " + plan.Exe, plan.CacheDir, null,
                 Cause: new FileNotFoundException());
 
         LauncherPaths.EnsureDir(plan.CacheDir);
@@ -595,7 +598,9 @@ internal static partial class LauncherPrecompile
         job.Log($"缓存目录：{plan.CacheDir}（{cacheStateNote}）");
         if (plan.Notes.Length > 0)
             job.Log(plan.Notes);
-        job.SetProgress(2, isEngineHook ? "准备 EngineHook 资产与着色器" : "预编译着色器与管线", Path.GetFileName(plan.Exe));
+        // During auto-preparation ShaderCompilation owns the launch job's 30–95% band.
+        if (!isEngineHook || progress is null)
+            job.SetProgress(2, isEngineHook ? words.Preparing : "预编译着色器与管线", Path.GetFileName(plan.Exe));
 
         // 日志模式：输出仍然重定向（进度解析靠它），同时每行转发一份到镜像控制台窗口。
         using var mirror = showConsole
@@ -619,6 +624,7 @@ internal static partial class LauncherPrecompile
         int larpPipelinePeak = 0;
         bool sawZeroKnown = false;
         bool sawLarpPreloadDone = false;
+        var engineHook = isEngineHook ? new EngineHookProgress(words) : null;
         (int Done, int Total, int Cached, int Translated, int Pipelines, int Skipped, bool HasBreakdown)? vodkaPreparedResult = null;
         var errorLines = new List<string>();
         var startedAt = DateTime.UtcNow;
@@ -662,13 +668,28 @@ internal static partial class LauncherPrecompile
                 || text.Contains("device-not-amd", StringComparison.OrdinalIgnoreCase)
                 || text.Contains("gpu-upload-required", StringComparison.OrdinalIgnoreCase)
                 || text.Contains("prewarm-driver-cache-new", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("driver-cache-over-index", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("STRICT STOP", StringComparison.OrdinalIgnoreCase)
                 || text.Contains("no space left", StringComparison.OrdinalIgnoreCase)
                 || text.Contains("not enough space", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("not enough disk space", StringComparison.OrdinalIgnoreCase)
                 || text.Contains("os error 112", StringComparison.OrdinalIgnoreCase))
             {
                 errorLines.Add(text.Trim());
                 if (errorLines.Count > 6)
                     errorLines.RemoveAt(0);
+            }
+
+            if (engineHook is not null)
+            {
+                if (engineHook.Read(text) is { } stage)
+                {
+                    if (progress is null)
+                        job.SetProgress(Math.Clamp(stage.Percent, 2, 99), words.Preparing, stage.Note);
+                    else
+                        progress.Report(new PrecompileProgress(stage.Percent, 0, 0, stage.Note, Weighted: true));
+                }
+                return;
             }
 
             if (isLarp && LauncherPrecompileParsing.ParseLarpQueued(text) is { Queued: > 0 } larpQueued)
@@ -747,11 +768,20 @@ internal static partial class LauncherPrecompile
             }
             catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
             {
-                return new PrecompileRunResult(false, $"无法启动预编译程序：{error.Message}", plan.CacheDir, null,
+                return new PrecompileRunResult(false, words.Pick("无法启动预编译程序", "無法啟動預編譯程式",
+                    "Could not start the precompiler", "事前コンパイル用プログラムを起動できません") + " · " + error.Message, plan.CacheDir, null,
                     Cause: error);
             }
 
             exitCode = process.ExitCode;
+            if (engineHook?.Cancelled == true)
+            {
+                job.Log("EngineHook 预编译在中途被停止，保留未完成标记以便下次启动继续。", "warn");
+                return new PrecompileRunResult(false, words.Cancelled, plan.CacheDir, exitCode)
+                {
+                    Cancelled = true
+                };
+            }
             if (exitCode == 0)
                 break;
 
@@ -767,7 +797,14 @@ internal static partial class LauncherPrecompile
         {
             string detail = errorLines.Count > 0 ? $"：{errorLines[^1]}" : string.Empty;
             // 0xC0000135 / 0xC000007B 缺运行库，或退出码 1 + no recorded pipeline catalog，翻译成人话。
-            string hint = DescribeExitFailure(exitCode, errorLines);
+            string hint = LauncherPrecompileParsing.DescribeExitFailure(exitCode, errorLines, words);
+            if (isEngineHook)
+            {
+                string reason = hint.Length > 0 ? hint : words.Pick("EngineHook 预编译失败", "EngineHook 預編譯失敗",
+                    "EngineHook precompilation failed", "EngineHook の事前コンパイルに失敗しました");
+                string code = words.Pick("退出码", "結束代碼", "Exit code", "終了コード");
+                return new(false, $"{reason} · {code} {exitCode}", plan.CacheDir, exitCode);
+            }
             if (hint.Length > 0)
             {
                 job.Log(hint, "warn");
@@ -805,7 +842,7 @@ internal static partial class LauncherPrecompile
                         + "这次算环境问题，不计入管线预热尝试次数", "warn");
         }
 
-        job.SetProgress(100, "预编译完成", plan.CacheDir);
+        if (!isEngineHook || progress is null) job.SetProgress(100, "预编译完成", plan.CacheDir);
         job.Log("预编译完成，缓存已就绪");
         return new PrecompileRunResult(true, string.Empty, plan.CacheDir, exitCode)
         {

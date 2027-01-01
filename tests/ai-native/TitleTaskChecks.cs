@@ -35,9 +35,20 @@ public sealed partial class AiChatDrawerPane
         tasks.Refresh(text, null, 0, 0);
         await Until(() => button.IsLoaded && Visible(more) && !Visible(download) && !Visible(dot) && !Visible(ring),
             "idle title command shows vertical ellipsis");
-        tasks.Refresh(text, null, 1, 0);
-        await Until(() => !Visible(more) && Visible(download) && Visible(dot) && dot.Fill == accent && !Visible(ring),
-            "pending update shows download and accent dot");
+        var pageInk = new SolidColorBrush(Microsoft.UI.Colors.Navy);
+        var posterInk = new SolidColorBrush(Microsoft.UI.Colors.Ivory);
+        button.Foreground = pageInk;
+        using (var poster = new SkinLayoutScope())
+        {
+            poster.Set(button, Control.ForegroundProperty, posterInk);
+            await Until(() => more.Foreground == posterInk, "idle task command inherits poster foreground");
+            tasks.Refresh(text, null, 1, 0);
+            await Until(() => !Visible(more) && Visible(download) && Visible(dot) && dot.Fill == accent && !Visible(ring),
+                "pending update shows download and accent dot");
+            await Until(() => download.Foreground == posterInk, "pending task command inherits poster foreground");
+        }
+        await Until(() => download.Foreground == pageInk && dot.Fill == accent,
+            "leaving poster restores the page foreground without changing the activity dot");
         var item = new UpdateTaskSnapshot("test", "repo", "Fixture", "", 42, 42, 100, 0, "", true, false, false,
             true, DateTime.UtcNow, true, false, false, "fixture", null);
         Activity(item, item with { Id = "queued", Percent = 0, IsQueued = true });

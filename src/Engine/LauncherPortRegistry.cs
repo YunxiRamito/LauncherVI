@@ -34,6 +34,9 @@ internal static class LauncherPortRegistry
     internal static bool IsEngineHook(string? repo) =>
         RepositoryName(repo).Equals("enginehook", StringComparison.OrdinalIgnoreCase);
 
+    internal static bool UsesVersionIsolatedCache(string? repo, string mode) =>
+        mode == "perPort" && !IsEngineHook(repo);
+
     // Suspect shares the pipeline layout, not LARP launch arguments or crash recovery.
     internal static bool UsesLarpPipeline(string? repo) =>
         IsLarpFamily(repo) || RepositoryName(repo).Equals("Suspect", StringComparison.OrdinalIgnoreCase);

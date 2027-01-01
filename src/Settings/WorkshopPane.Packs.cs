@@ -53,7 +53,7 @@ public sealed partial class WorkshopPane
             bool Supported(ModTargetBuild build) =>
                 item.TargetRepos.Contains(build.Repo, StringComparer.OrdinalIgnoreCase) &&
                 LauncherWorkshopStore.SupportsWorkshopBuild(item.Id, build) &&
-                (item.Pack.Layout != "ursa-v1" || LauncherWorkshopStore.SupportsUrsaPackTarget(item.Pack, build));
+                (!item.Pack.IsUrsa || LauncherWorkshopStore.SupportsUrsaPackTarget(item.Pack, build));
             string? block = InstallationBlock(item);
             int UpdateCount(ModTargetBuild build) => block is null
                 ? updates.FirstOrDefault(u => u.Build == build)?.ComponentUpdates.Count ?? 0 : 0;
@@ -92,17 +92,18 @@ public sealed partial class WorkshopPane
             var previous = Installed(target);
             // A newer catalogue can require a newer launcher. Its package, target
             // profile and dependency graph must never be applied to the old install.
-            bool localOnly = conflict is null && action is (PackManageAction.Manage or PackManageAction.Configure) &&
-                previous is { Enabled: true } && !LauncherVersionRequirement.Allows(item.MinLauncherVersion) &&
-                LauncherWorkshopStore.ValidPackInventory(previous);
             bool keepInstalled = previous is not null && action is (PackManageAction.Manage or PackManageAction.Configure);
+            bool versionBlocked = !LauncherVersionRequirement.Allows(item.MinLauncherVersion);
+            bool localOnly = conflict is null && keepInstalled && previous is { Enabled: true } &&
+                (versionBlocked || block is null && CanManage(target) && WorkshopPackPlanner.ChangesUrsaLayout(item.Pack, previous)) &&
+                LauncherWorkshopStore.ValidPackInventory(previous);
             if (conflict is not null || !CanManage(target))
                 block = PackText("此构建仅支持卸载。", "此版本僅支援解除安裝。",
                     "Only uninstallation is available for this build.", "このビルドでは削除のみ可能です。");
             if (previous is { Enabled: false })
                 block = PackText("请先在模组管理中启用此模组包。", "請先在模組管理中啟用此模組包。",
                     "Enable this pack in Mods before editing it.", "変更するには先に Mod 管理でパックを有効にしてください。");
-            if (localOnly)
+            if (localOnly && versionBlocked)
                 block = PackText("可配置已安装的组件。", "可設定已安裝的元件。",
                     "You can configure installed components. ", "導入済みの構成は設定できます。") +
                     InstalledModVersionNotice(item.MinLauncherVersion);
@@ -171,7 +172,7 @@ public sealed partial class WorkshopPane
                 }
                 var result = await ApplyPackAsync(item, target, previous, choice, state, keepInstalled);
                 if (result is { Ok: true, Record: { } installed } && previous is null &&
-                    CanShowPackActivation(item) && Current())
+                    item.Pack?.Layout == "ursa-v1" && CanShowPackActivation(item) && Current())
                     await OfferPackActivationAsync(item, installed, Current);
             }
         }

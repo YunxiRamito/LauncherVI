@@ -3,6 +3,20 @@ using LauncherVI.Engine;
 
 internal static class RepositoryUpgradeCleanupChecks
 {
+    // The final plan reads protected paths after hashing both executables. Interleave a
+    // competing write here without depending on file size, timers or a production hook.
+    private sealed class LateProtection(string path, Action probe) : IReadOnlyList<string>
+    {
+        public int Count => 1;
+        public string this[int index] => index == 0 ? path : throw new ArgumentOutOfRangeException(nameof(index));
+        public IEnumerator<string> GetEnumerator()
+        {
+            probe();
+            yield return path;
+        }
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     internal static async Task RunAsync(Action<bool, string> check)
     {
         var settings = new LauncherSettings();
@@ -67,10 +81,11 @@ internal static class RepositoryUpgradeCleanupChecks
         check(!candidate.MatchesPlan(Plan(old.Directory)), "protected path blocks previous version deletion");
         var confirmed = Plan();
         check(candidate.MatchesPlan(confirmed), "exact old version only");
-        async Task Reject(string message)
+        async Task Reject(string message, VersionRemovalPlan? plan = null)
         {
-            try { await candidate.ExecuteAsync(settings, confirmed); check(false, message); }
-            catch (IOException) { check(Directory.Exists(old.Directory) && Directory.Exists(next.Directory), message); }
+            try { await candidate.ExecuteAsync(settings, plan ?? confirmed); check(false, message); }
+            catch (IOException) { check(File.Exists(Path.Combine(old.Directory, old.FileName)) &&
+                                       File.Exists(Path.Combine(next.Directory, next.FileName)), message); }
         }
         string player = Path.Combine(old.Directory, "player.ini");
         File.WriteAllText(player, "keep");
@@ -81,6 +96,50 @@ internal static class RepositoryUpgradeCleanupChecks
         File.WriteAllBytes(exe, [9, 9, 9]);
         await Reject("same-size content change after confirmation");
         File.WriteAllBytes(exe, bytes);
+        string currentExe = Path.Combine(next.Directory, next.FileName);
+        File.WriteAllBytes(currentExe, [9, 9, 9]);
+        await Reject("same-size change to current version preserves fallback");
+        File.WriteAllBytes(currentExe, bytes);
+        VersionRemovalPlan WithGuard(string path, Action probe) => confirmed with
+        {
+            DiskPlan = confirmed.DiskPlan with
+            {
+                Protection = new RemovalProtection(settings.EffectivePortsDir, new LateProtection(path, probe)),
+            },
+        };
+        bool probed = false;
+        var guarded = WithGuard(old.Directory, () =>
+        {
+            probed = true;
+            foreach (string file in new[] { currentExe, exe })
+            {
+                try { File.WriteAllBytes(file, [8, 8, 8]); }
+                catch (IOException) { }
+            }
+        });
+        await Reject("late protected path preserves both versions", guarded);
+        check(probed && File.ReadAllBytes(currentExe).SequenceEqual(bytes), "current executable stays locked after hashing");
+        check(probed && File.ReadAllBytes(exe).SequenceEqual(bytes), "old executable stays locked after hashing");
+        await Reject("late player data cancels removal after hashing", WithGuard(next.Directory, () =>
+        {
+            foreach (var build in new[] { old, next })
+            {
+                string moved = build.Directory + "-moved";
+                try { Directory.Move(build.Directory, moved); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+                bool replaced = Directory.Exists(moved);
+                if (replaced) Directory.Move(moved, build.Directory);
+                check(!replaced, $"directory pinned through final review {build.Version}");
+            }
+            File.WriteAllText(player, "late");
+        }));
+        check(File.ReadAllText(player) == "late", "late player data retained");
+        File.Delete(player);
+        foreach (string file in new[] { currentExe, exe })
+        {
+            using var occupied = File.Open(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            await Reject("non-exclusive executable preserves both versions");
+        }
         Directory.Move(old.Directory, old.Directory + "-kept");
         Directory.CreateDirectory(old.Directory);
         File.WriteAllBytes(exe, bytes);

@@ -9,7 +9,20 @@ namespace LauncherVI;
 internal sealed record WorkshopPackTarget(string Prefix, bool RuntimeProxy, string RuntimeProxyMinVersion);
 
 internal sealed record WorkshopPack(string Layout, IReadOnlyList<PackComponent> Components, string ActivationProvider,
-    IReadOnlyDictionary<string, WorkshopPackTarget>? Targets = null);
+    IReadOnlyDictionary<string, WorkshopPackTarget>? Targets = null)
+{
+    internal bool IsUrsa => IsUrsaLayout(Layout);
+    internal static bool IsUrsaLayout(string? layout) => layout is "ursa-v1" or "ursa-v2";
+
+    internal static WorkshopPackTarget? DefaultTarget(string layout, string repo)
+    {
+        if (repo.Equals("skuza-oss/vodka", StringComparison.OrdinalIgnoreCase)) return new("", true, "0.9.6");
+        if (repo.Equals("recompdev/tequila", StringComparison.OrdinalIgnoreCase) ||
+            layout == "ursa-v2" && repo.Equals("TrustNo1/Darner", StringComparison.OrdinalIgnoreCase))
+            return new("", false, "");
+        return null;
+    }
+}
 
 internal sealed record PackComponent(string Id, string Version, IReadOnlyDictionary<string, string> Titles,
     bool Required, string Group, string PackageUrl, long SizeBytes, string Sha256,
@@ -74,9 +87,10 @@ internal static partial class LauncherWorkshopCatalogParser
 
         string layout = ReadString(pack, "layout");
         var targetRepos = ReadStringArray(item, "targetRepos");
-        if (layout is not ("mods-dir" or "ursa-v1") || layout == "ursa-v1" && id != "community.ursa") return null;
+        bool ursa = WorkshopPack.IsUrsaLayout(layout);
+        if (ursa ? id != "community.ursa" : layout != "mods-dir") return null;
         var targets = new Dictionary<string, WorkshopPackTarget>(StringComparer.OrdinalIgnoreCase);
-        if (layout == "ursa-v1")
+        if (ursa)
         {
             if (pack.TryGetProperty("targetProfiles", out var profileElement))
             {
@@ -102,26 +116,23 @@ internal static partial class LauncherWorkshopCatalogParser
                     if (!targets.TryAdd(repo, new(prefix, runtimeProxy, runtimeMin))) return null;
                 }
             }
-            // Preserve the original schema for the two verified standard roots.
+            // Preserve the original schema for verified standard roots.
             // New repositories must carry an explicit targetProfiles declaration.
             foreach (string repo in targetRepos)
             {
                 if (targets.ContainsKey(repo)) continue;
-                if (repo.Equals("skuza-oss/vodka", StringComparison.OrdinalIgnoreCase))
-                    targets[repo] = new("", true, "0.9.6");
-                else if (repo.Equals("recompdev/tequila", StringComparison.OrdinalIgnoreCase))
-                    targets[repo] = new("", false, "");
-                else return null;
+                if (WorkshopPack.DefaultTarget(layout, repo) is not { } standard) return null;
+                targets[repo] = standard;
             }
         }
         string provider = "";
         if (pack.TryGetProperty("activation", out var activation))
         {
-            if (activation.ValueKind != JsonValueKind.Object || layout != "ursa-v1" ||
+            if (activation.ValueKind != JsonValueKind.Object || !ursa ||
                 ReadString(activation, "provider") != "ursa") return null;
             provider = "ursa";
         }
-        else if (layout == "ursa-v1") return null;
+        else if (ursa) return null;
 
         var components = new List<PackComponent>();
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -179,6 +190,19 @@ internal static class WorkshopPackPlanner
 {
     private static readonly StringComparer Ids = StringComparer.OrdinalIgnoreCase;
 
+    // Both generations use ursa-v1. The installed core, not the catalog's display
+    // version, tells us whether the selected vehicles still use the shared mods tree.
+    internal static bool ChangesUrsaLayout(WorkshopPack pack, WorkshopInstalledRecord? previous) =>
+        pack.Layout == "ursa-v1" && pack.Components.Count > 0 &&
+        previous is { Id: "community.ursa", PackLayout: "ursa-v1", PackComponents: [var core, ..] } &&
+        core != null && LauncherWorkshopStore.IsolatedUrsaCore(core.Version) !=
+            LauncherWorkshopStore.IsolatedUrsaCore(pack.Components[0].Version);
+
+    internal static bool RetiresUrsaX2(WorkshopPack pack, WorkshopInstalledRecord? previous) =>
+        ChangesUrsaLayout(pack, previous) && LauncherWorkshopStore.IsolatedUrsaCore(pack.Components[0].Version) &&
+        !pack.Components.Any(c => Ids.Equals(c.Id, "ursa_x2")) &&
+        previous?.PackComponents?.Any(c => c is { Required: false } && Ids.Equals(c.Id, "ursa_x2")) == true;
+
     // Start with the same choices as the component dialog. New optional items
     // are opt-in, but a mandatory item or a new transitive dependency may be
     // needed even when no installed archive changed its digest.
@@ -188,7 +212,8 @@ internal static class WorkshopPackPlanner
             installed.Any(c => c is null) || pack.Components.Count == 0) return [];
         try
         {
-            return Plan(pack, record, installed.Select(c => c.Id),
+            bool retireX2 = RetiresUrsaX2(pack, record);
+            return Plan(pack, record, installed.Where(c => !retireX2 || !Ids.Equals(c.Id, "ursa_x2")).Select(c => c.Id),
                 installed.Where(c => c.Pinned).Select(c => c.Id), "en").Downloads;
         }
         catch (InvalidOperationException)
@@ -291,7 +316,9 @@ internal static class WorkshopPackPlanner
         var old = new Dictionary<string, InstalledPackComponent>(Ids);
         if (previous != null)
         {
-            if (previous.PackComponents is not { Count: > 0 } entries) throw Invalid();
+            if (previous.PackComponents is not { Count: > 0 } entries ||
+                (pack.IsUrsa || WorkshopPack.IsUrsaLayout(previous.PackLayout)) && previous.PackLayout != pack.Layout)
+                throw Invalid();
             foreach (var entry in entries)
                 if (entry == null || string.IsNullOrEmpty(entry.Id) || !old.TryAdd(entry.Id, entry) ||
                     entry.Requires == null || entry.Requires.Any(string.IsNullOrWhiteSpace) ||
@@ -306,8 +333,23 @@ internal static class WorkshopPackPlanner
         if (!locks.IsSubsetOf(old.Keys) || !skipped.IsSubsetOf(old.Keys) || skipped.Overlaps(locks)) throw Invalid();
         var chosen = selected.ToHashSet(Ids);
         chosen.UnionWith(pack.Components.Where(c => c.Required).Select(c => c.Id));
-        // Never silently drop a retired component or replace its dependencies with newer metadata.
-        chosen.UnionWith(old.Keys.Where(id => !available.ContainsKey(id)));
+        // Only the explicitly deselected legacy X2 may leave during migration.
+        // The dialog includes it in the removal review before applying this plan.
+        bool migrating = ChangesUrsaLayout(pack, previous);
+        // Rolling back the catalog does not authorize a downgrade on disk.
+        if (migrating && !keepInstalled && !LauncherWorkshopStore.IsolatedUrsaCore(pack.Components[0].Version))
+            throw new InvalidOperationException(LauncherWorkshopStore.Loc(language,
+                "已安装的 Ursa 使用新版目录，请保留当前版本。", "已安裝的 Ursa 使用新版目錄，請保留目前版本。",
+                "The installed Ursa uses the new layout. Keep the installed version.",
+                "導入済みの Ursa は新しい構成です。現在の版を維持してください。"));
+        bool retireX2 = !keepInstalled && RetiresUrsaX2(pack, previous);
+        chosen.UnionWith(old.Keys.Where(id => !available.ContainsKey(id) && !(retireX2 && Ids.Equals(id, "ursa_x2"))));
+        if (retireX2 && (locks.Contains("ursa_x2") || skipped.Contains("ursa_x2")))
+            throw new InvalidOperationException(LauncherWorkshopStore.Loc(language,
+                "请先在配置中解除小鹏汇天 X2 的版本锁定，再确认移除并更新。",
+                "請先在設定中解除小鵬匯天 X2 的版本鎖定，再確認移除並更新。",
+                "Unpin the XPeng X2 in Configure before confirming its removal and updating.",
+                "設定で XPeng X2 の固定を解除してから、削除を確認して更新してください。"));
         var pending = new Queue<string>(chosen);
         var retained = new List<InstalledPackComponent>();
         var downloads = new List<PackComponent>();
@@ -324,6 +366,14 @@ internal static class WorkshopPackPlanner
             // a retained component or persist a lock the player never selected.
             bool keep = locks.Contains(id) || skipped.Contains(id) || part == null ||
                 (keepInstalled && installed != null);
+            // Configuration keeps the old installation intact. An upgrade must
+            // replace every selected legacy archive, including unchanged IDs.
+            if (migrating && (keepInstalled ? installed == null : keep || Ids.Equals(installed?.Sha256, part?.Sha256)))
+                throw new InvalidOperationException(LauncherWorkshopStore.Loc(language,
+                    "Ursa 新核心与旧车包不兼容。请让所选组件跟随模组包更新，或取消更新以保留旧版。",
+                    "Ursa 新核心與舊車包不相容。請讓所選元件隨模組包更新，或取消更新以保留舊版。",
+                    "Ursa needs a matching core and vehicles. Set selected components to follow pack updates or cancel to keep the old version.",
+                    "Ursa の新しいコアと旧車両は併用できません。選択した構成を一緒に更新するか、キャンセルして旧版を維持してください。"));
             var dependencies = keep ? installed!.Requires : part!.Requires;
             foreach (var dependency in dependencies)
                 if (chosen.Add(dependency)) pending.Enqueue(dependency);

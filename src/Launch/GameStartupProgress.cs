@@ -3,12 +3,14 @@ using LauncherVI.Shared;
 
 namespace LauncherVI;
 
-internal sealed class GameStartupProgress(double bandStart, TimeProvider clock)
+internal sealed class GameStartupProgress(double bandStart, TimeProvider clock, string? repo = null, string? language = null)
 {
     internal sealed record Update(string? Highlight, bool Pipeline, int Current, int Total,
         int? Minutes, double? Overall, double? Measured);
 
     private readonly object _gate = new();
+    private readonly EngineHookProgress? _engineHook = LauncherPortRegistry.IsEngineHook(repo)
+        ? new(new PrecompileText(language)) : null;
     private string? _lastKey;
     private long _changedAt;
     private int _peak;
@@ -29,11 +31,18 @@ internal sealed class GameStartupProgress(double bandStart, TimeProvider clock)
     {
         lock (_gate)
         {
+            if (_engineHook != null && line.Contains("[boot]", StringComparison.OrdinalIgnoreCase) &&
+                line.Contains("INFO", StringComparison.OrdinalIgnoreCase)) return null;
             foreach (string marker in StartupHighlights)
             {
                 if (!line.Contains(marker, StringComparison.OrdinalIgnoreCase)) continue;
                 string caption = line.Length > 90 ? line[..90] + "…" : line;
                 return new(caption, false, 0, 0, null, Gate(caption, null), null);
+            }
+            if (_engineHook != null)
+            {
+                if (_engineHook.Read(line) is not { } stage) return null;
+                return new(stage.Note, false, 0, 0, null, Gate(stage.Note, stage.Percent), stage.Percent);
             }
             if (LauncherPrecompileParsing.ParseLarpQueued(line) is { } queued)
             {

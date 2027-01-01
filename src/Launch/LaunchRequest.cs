@@ -30,7 +30,8 @@ internal sealed record LaunchRequest(string Repo, string Version, LaunchTrial? T
     internal static async Task<LaunchRequestResult> AdmitAsync(LaunchAdmission admission, LauncherPortOperation ports,
         Func<LaunchSelection> selection, Func<LauncherSettings> settings, LaunchTrial? trial,
         Func<bool> blocked, Func<bool> clearing, Func<Task> refresh, Func<bool> running,
-        Func<LaunchRequest, Task> launch, CancellationToken token)
+        Func<LaunchRequest, Task> launch, CancellationToken token,
+        Func<LaunchSelection, InstalledPort?, bool>? join = null)
     {
         LaunchSelection checkedSelection = default;
         var owner = settings();
@@ -40,12 +41,12 @@ internal sealed record LaunchRequest(string Repo, string Version, LaunchTrial? T
         if (decision != LaunchAdmissionResult.Ready || token.IsCancellationRequested || Stale())
             return LaunchRequestResult.Blocked;
         return await RunAsync(ports, checkedSelection, owner, trial, running, launch,
-            () => token.IsCancellationRequested || Stale() || clearing() || selection() != checkedSelection);
+            () => token.IsCancellationRequested || Stale() || clearing() || selection() != checkedSelection, join);
     }
 
     internal static async Task<LaunchRequestResult> RunAsync(LauncherPortOperation ports, LaunchSelection selection,
         LauncherSettings settings, LaunchTrial? trial, Func<bool> running, Func<LaunchRequest, Task> launch,
-        Func<bool>? stale = null)
+        Func<bool>? stale = null, Func<LaunchSelection, InstalledPort?, bool>? join = null)
     {
         using var lease = ports.TryEnter();
         if (lease is null) return LaunchRequestResult.Busy;
@@ -53,6 +54,12 @@ internal sealed record LaunchRequest(string Repo, string Version, LaunchTrial? T
 
         var installed = settings.FindInstalled(repo);
         var version = selection.Version;
+        if (join is not null)
+        {
+            if (trial is not null || installed is null || !join(selection, installed) || Deployment(installed, version) != null)
+                return LaunchRequestResult.SelectionChanged;
+            version = installed.Version;
+        }
         if (trial != null)
         {
             if (!trial.Matches(installed) ||
@@ -60,11 +67,12 @@ internal sealed record LaunchRequest(string Repo, string Version, LaunchTrial? T
                 return LaunchRequestResult.SelectionChanged;
             version = trial.Version;
         }
-        bool alreadyRunning = settings.Launch.SingleInstance && running();
+        bool alreadyRunning = (join is not null || settings.Launch.SingleInstance) && running();
         if (stale?.Invoke() == true) return LaunchRequestResult.Blocked;
         if (alreadyRunning) return LaunchRequestResult.AlreadyRunning;
+        if (join is not null && !join(selection, settings.FindInstalled(repo))) return LaunchRequestResult.SelectionChanged;
 
-        await launch(new(repo, version, trial, settings.Launch.OneClickLaunch, Deployment(installed, version)) { Operation = lease });
+        await launch(new(repo, version, trial, join is not null || settings.Launch.OneClickLaunch, Deployment(installed, version)) { Operation = lease });
         return LaunchRequestResult.Completed;
     }
 }

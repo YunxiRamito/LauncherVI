@@ -16,6 +16,10 @@ public sealed partial class SettingsPane
         if (_workshopBound) return;
         _workshopBound = true;
         receivers.Workshop.OnClose("workshop.unbind", () => _workshopBound = false);
+        var licenses = new UrsaLicenseSession(receivers.Workshop.Token);
+        WorkshopControl.PackLicenses = licenses;
+        ModsControl.ReadPackLicense = licenses.PackLicenseLabel;
+        receivers.Mod.OnClose("workshop.license-label", () => ModsControl.ReadPackLicense = null);
         WorkshopControl.TransferChanged.Subscribe(receivers.Mod, "workshop.mod-progress", ModsControl.ShowTransfer);
         WorkshopControl.TransferResult.Subscribe(receivers.Mod, "workshop.mod-result", ModsControl.ShowTransferResult);
         WorkshopControl.UpdatesChecked.Subscribe(receivers.Update, "workshop.update-center", ShowWorkshopUpdates);

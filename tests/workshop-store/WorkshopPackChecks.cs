@@ -6,10 +6,11 @@ using LauncherVI.Engine;
 internal static class WorkshopPackChecks
 {
     // Opt-in smoke test. Only read source ZIPs. Publish into a disposable build and never run its files.
-    internal static async Task VerifyFixtureAsync(string root, string draft, string directory)
+    private static (WorkshopItem Item, WorkshopPack Pack, Dictionary<string, string> Archives)
+        ReadFixture(string draft, string directory)
     {
         var item = LauncherWorkshopCatalogParser.ParseExtensionsJson(File.ReadAllText(draft)).Items.Single();
-        if (item.Pack is not { Layout: "ursa-v1", ActivationProvider: "ursa" } pack)
+        if (item.Pack is not { Layout: "ursa-v1" or "ursa-v2", ActivationProvider: "ursa" } pack)
             throw new InvalidDataException("Expected the reviewed vehicle pack layout.");
         var archives = new Dictionary<string, string>();
         foreach (string path in Directory.EnumerateFiles(directory, "*.zip"))
@@ -22,6 +23,13 @@ internal static class WorkshopPackChecks
             if (match != null) archives.Add(match.Id, path);
         }
         if (archives.Count != pack.Components.Count) throw new InvalidDataException("Missing fixture archive.");
+        return (item, pack, archives);
+    }
+
+    internal static async Task VerifyFixtureAsync(string root, string draft, string directory,
+        string? nextDraft = null, string? nextDirectory = null)
+    {
+        var (item, pack, archives) = ReadFixture(draft, directory);
         string targetRoot = Directory.CreateDirectory(Path.Combine(root, "test-build")).FullName;
         Directory.CreateDirectory(Path.Combine(targetRoot, "runtime"));
         File.WriteAllText(Path.Combine(targetRoot, "vodka.exe"), "stub");
@@ -38,10 +46,81 @@ internal static class WorkshopPackChecks
             LauncherWorkshopStore.GetModHealth(record, verifyHashes: true) != ModHealth.Ready)
             throw new InvalidDataException("Invalid deployed inventory.");
         Console.WriteLine($"PASS  {archives.Count} components, {record.Files.Count} files verified");
+        if (nextDraft != null && nextDirectory != null)
+        {
+            var (next, incoming, zips) = ReadFixture(nextDraft, nextDirectory);
+            if (!WorkshopPackPlanner.RetiresUrsaX2(incoming, record) ||
+                LauncherVersionRequirement.Parse(next.MinLauncherVersion) is not { } minimum ||
+                LauncherWorkshopStore.FindModUpdates([next], [record], [target], new Version(2, 0, 0, 1)).Count != 0)
+                throw new InvalidOperationException("Expected a gated Ursa 0.6.0 migration.");
+            var update = LauncherWorkshopStore.FindModUpdates([next], [record], [target], minimum).Single();
+            var expected = archives.Keys.Intersect(zips.Keys).ToHashSet();
+            var upgrade = WorkshopPackPlanner.Plan(incoming, record, expected, [], "en");
+            if (!expected.SetEquals(update.ComponentUpdates.Select(c => c.Id)) ||
+                !expected.SetEquals(upgrade.Downloads.Select(c => c.Id)) || upgrade.Removed is not [{ Id: "ursa_x2" }])
+                throw new InvalidOperationException("Unexpected selection in Ursa upgrade review.");
+            string seat = Path.Combine(targetRoot, "mods", "ursa_4s", "ursa_seat.lic");
+            string garage = Path.Combine(targetRoot, "mods", "ursa_4s", "ursa_garage_store.json");
+            File.WriteAllText(seat, "fixture-license");
+            File.WriteAllText(garage, "fixture-garage");
+            var applied = await LauncherWorkshopStore.ApplyPackAsync(next, target, record, upgrade, zips, "en",
+                default, registry, _ => null);
+            if (!applied.Ok) throw new InvalidOperationException(applied.Message);
+            var upgraded = registry.ReadInventory().Single();
+            if (upgraded.InstallId != record.InstallId || upgraded.Version != next.Version ||
+                !expected.SetEquals(upgraded.PackComponents!.Select(c => c.Id)) ||
+                record.Files.Except(upgraded.Files).Any(f => File.Exists(Path.Combine(targetRoot, f))) ||
+                File.ReadAllText(seat) != "fixture-license" || File.ReadAllText(garage) != "fixture-garage" ||
+                LauncherWorkshopStore.GetModHealth(upgraded, verifyHashes: true) != ModHealth.Ready)
+                throw new InvalidOperationException("Migration lost player data or retained legacy payloads.");
+            record = upgraded;
+            Console.WriteLine($"PASS  Gated upgrade to {next.Version}, {expected.Count} components, " +
+                $"{record.Files.Count} files, X2 retired, {zips.Count - expected.Count} new options left unselected");
+        }
         var removed = LauncherWorkshopStore.UninstallModRecord(record, registry, _ => null);
         if (!removed.Ok || record.Files.Any(f => File.Exists(Path.Combine(targetRoot, f))))
             throw new InvalidOperationException("Fixture removal failed. " + removed.Message);
         Console.WriteLine("PASS  Fixture uninstalled");
+    }
+
+    // One small real add-on per target, with both optional proxy directories
+    // present. Only the profile may decide which directory receives a file.
+    internal static async Task VerifyProfilesAsync(string root, string draft, string directory)
+    {
+        var (item, pack, archives) = ReadFixture(draft, directory);
+        var addon = pack.Components.Where(c => !c.Required).MinBy(c => c.SizeBytes)!;
+        var plan = WorkshopPackPlanner.Plan(pack, null, [addon.Id], [], "en");
+        var registry = new LauncherWorkshopRegistry(Path.Combine(root, "profiles.json"));
+        int index = 0;
+        foreach (string repo in item.TargetRepos)
+        {
+            var profile = pack.Targets![repo];
+            string folder = Directory.CreateDirectory(Path.Combine(root, $"target-{++index}")).FullName;
+            Directory.CreateDirectory(Path.Combine(folder, "runtime"));
+            Directory.CreateDirectory(Path.Combine(folder, "bin"));
+            File.WriteAllText(Path.Combine(folder, "game.exe"), "stub");
+            var build = LauncherInstalledBuilds.Record(new InstalledBuild { Repo = repo, Version = "0.9.6",
+                BuildId = $"profile-{index}", Directory = folder, FileName = "game.exe", SizeBytes = 4 });
+            var target = new ModTargetBuild(repo, build.Version, build.BuildId, folder, build.FileName);
+            var applied = await LauncherWorkshopStore.ApplyPackAsync(item, target, null, plan, archives, "en",
+                default, registry, _ => null);
+            if (!applied.Ok) throw new InvalidOperationException(repo + " " + applied.Message);
+            var installed = registry.ReadInventory().Single();
+            string expected = Path.Combine(folder, profile.Prefix);
+            bool runtime = profile.RuntimeProxy && LauncherVersionRequirement.Allows(profile.RuntimeProxyMinVersion,
+                LauncherVersionRequirement.Parse(build.Version));
+            if (installed.PackComponents?.Count != 2 || installed.PackTargetPrefix != profile.Prefix ||
+                !File.Exists(Path.Combine(expected, "mods", "UrsaBootstrap.dll")) ||
+                !File.Exists(Path.Combine(expected, "native", "winmm.dll")) ||
+                File.Exists(Path.Combine(expected, "runtime", "winmm.dll")) != runtime ||
+                installed.Files.Any(p => p.StartsWith("bin/", StringComparison.OrdinalIgnoreCase) != (profile.Prefix == "bin")) ||
+                LauncherWorkshopStore.GetModHealth(installed, true) != ModHealth.Ready)
+                throw new InvalidDataException("Incorrect component mapping for " + repo);
+            if (!LauncherWorkshopStore.UninstallModRecord(installed, registry, _ => null).Ok ||
+                installed.Files.Any(f => File.Exists(Path.Combine(folder, f))))
+                throw new InvalidOperationException("Could not clean up " + repo);
+            Console.WriteLine($"PASS  {repo} + {addon.Id}, {installed.Files.Count} files, runtime proxy {runtime}");
+        }
     }
 
     internal static void Run()
@@ -110,6 +189,17 @@ internal static class WorkshopPackChecks
             }
         })!;
         var larpItem = Parse(larpEntry).Single();
+        var isolated = larpEntry.DeepClone();
+        isolated["pack"]!["layout"] = "ursa-v2";
+        isolated["pack"]!.AsObject().Remove("targetProfiles");
+        isolated["targetRepos"] = new JsonArray("skuza-oss/vodka", "recompdev/tequila", "TrustNo1/Darner");
+        Check(Parse(isolated).Single().Pack is { Layout: "ursa-v2", Targets.Count: 3 },
+            "The isolated Ursa core must support its three standard targets.");
+        isolated["targetRepos"] = new JsonArray("skuza-oss/vodka-continued");
+        Check(Parse(isolated).Count == 0, "Additional targets require explicit profiles.");
+        isolated["targetRepos"] = new JsonArray("TrustNo1/Darner");
+        isolated["id"] = "community.other";
+        Check(Parse(isolated).Count == 0, "Other mods cannot claim the Ursa layout.");
         Check(larpItem.Pack?.Targets?["gamingwithhomie/larp"].Prefix == "bin",
             "Explicit Ursa target capability is retained");
         var missingProfile = larpEntry.DeepClone();
@@ -118,6 +208,7 @@ internal static class WorkshopPackChecks
         var invalidPrefix = larpEntry.DeepClone();
         invalidPrefix["pack"]!["targetProfiles"]!["gamingwithhomie/larp"]!["prefix"] = "mods";
         Check(Parse(invalidPrefix).Count == 0, "Ursa target prefix must stay constrained");
+        CheckUrsaMigration(larpItem.Pack!);
         foreach (string repo in new[] { "skuza-oss/vodka-continued", "recompdev/tequila-classic" })
         {
             var unverified = larpEntry.DeepClone();
@@ -203,5 +294,66 @@ internal static class WorkshopPackChecks
             .Select(x => x.Id).SequenceEqual(["b.mid", "a.old", "c.new"]), "Recent library view order was not preserved");
 
         Console.WriteLine("PASS  Pack parsing, dependency selection, pinning, sorting and compatibility");
+    }
+
+    private static void CheckUrsaMigration(WorkshopPack template)
+    {
+        var core = template.Components[0] with { Version = "0.6.1" };
+        var car = core with { Id = "ursa_p7plus", Required = false, Requires = ["core"],
+            Sha256 = new string('b', 64), MinCoreVersion = "0.6.1" };
+        var pack = template with { Components = [core, car, car with { Id = "ursa_p7", Sha256 = new string('c', 64) }] };
+        var old = new WorkshopInstalledRecord
+        {
+            Id = "community.ursa", PackLayout = "ursa-v1", Version = "0.6.0", Enabled = true,
+            PackComponents =
+            [
+                new("core", "0.6.0", new string('d', 64), false, ["plugins/ursa_core.asi"], "", [], Required: true),
+                new(car.Id, "0.6.0", new string('e', 64), false, ["mods/stream/p7plus.zft"], "", ["core"], Required: false),
+                new("ursa_x2", "0.6.0", new string('f', 64), false, ["mods/stream/seasparrow.zft"], "", ["core"], Required: false)
+            ]
+        };
+        var otherLayout = pack with { Layout = "ursa-v2" };
+        if (WorkshopPackPlanner.HasUpdate(otherLayout, old))
+            throw new InvalidOperationException("A registered v1 must not silently switch to v2");
+        try
+        {
+            WorkshopPackPlanner.Plan(otherLayout, old, [car.Id], [], "en");
+            throw new Exception("A registered v1 could be converted to v2 without removal");
+        }
+        catch (InvalidOperationException) { }
+        var updates = WorkshopPackPlanner.ComponentUpdates(pack, old).Select(c => c.Id).ToHashSet();
+        var plan = WorkshopPackPlanner.Plan(pack, old, [car.Id], [], "en");
+        if (!updates.SetEquals(["core", car.Id]) || !updates.SetEquals(plan.Downloads.Select(c => c.Id)) ||
+            plan.Removed is not [{ Id: "ursa_x2" }] || plan.Retained.Count != 0)
+            throw new InvalidOperationException("An upgrade must review X2 removal without opting in to new cars.");
+        var configured = WorkshopPackPlanner.Plan(pack, old, [car.Id], [car.Id], "en", keepInstalled: true);
+        if (configured.Downloads.Count != 0 || configured.Removed.Count != 0 || configured.Retained.Count != 3)
+            throw new InvalidOperationException("Configuring the old pack attempted a migration.");
+
+        void RejectMix(string[] selected, string[] pins, string[] skipped, bool configure = false)
+        {
+            try { WorkshopPackPlanner.Plan(pack, old, selected, pins, "en", skipped, configure); }
+            catch (InvalidOperationException) { return; }
+            throw new InvalidOperationException("Ursa migration mixed generations or silently removed a protected car.");
+        }
+        RejectMix([car.Id], ["core"], []);
+        RejectMix([car.Id], [car.Id], []);
+        RejectMix([car.Id], [], [car.Id]);
+        RejectMix([car.Id], ["ursa_x2"], []);
+        RejectMix([car.Id, "ursa_x2"], [], []);
+        RejectMix(["ursa_p7"], [], [], configure: true);
+        old.PackComponents[1] = old.PackComponents[1] with { Pinned = true };
+        if (WorkshopPackPlanner.HasUpdate(pack, old))
+            throw new InvalidOperationException("A locked 0.6.0 car was advertised as ready to migrate.");
+
+        var rollback = template with { Components = [core with { Version = "0.6.0", Sha256 = new string('d', 64) }] };
+        var current = new WorkshopInstalledRecord
+        {
+            Id = old.Id, PackLayout = old.PackLayout, Version = "0.6.1", Enabled = true,
+            PackComponents = [new("core", "0.6.1", core.Sha256, false, ["mods/UrsaBootstrap.dll"], "", [], Required: true)]
+        };
+        if (WorkshopPackPlanner.HasUpdate(rollback, current) ||
+            WorkshopPackPlanner.Plan(rollback, current, [], [], "en", keepInstalled: true).Retained.Count != 1)
+            throw new InvalidOperationException("A rolled-back catalog must not downgrade the isolated Ursa installation.");
     }
 }

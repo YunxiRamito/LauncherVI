@@ -463,6 +463,7 @@ internal static partial class LauncherWorkshopStore
         Files = [.. src.Files],
         FileHashes = new Dictionary<string, string>(src.FileHashes, StringComparer.OrdinalIgnoreCase),
         PackLayout = src.PackLayout,
+        PackTargetPrefix = src.PackTargetPrefix,
         PackComponents = src.PackComponents?.Select(c => c with { Files = [.. c.Files] }).ToList(),
         PlayerConfigs = src.PlayerConfigs is null ? null : [.. src.PlayerConfigs],
         Enabled = src.Enabled,

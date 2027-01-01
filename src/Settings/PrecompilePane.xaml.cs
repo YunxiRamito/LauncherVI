@@ -212,7 +212,7 @@ public sealed partial class PrecompilePane : UserControl
             : LauncherPrecompile.ResolveCacheDir(settings);
         CacheOpenStatus.Visibility = Visibility.Collapsed;
         _currentCachePath = cachePath;
-        string modeScope = _loc(settings.Precompile.CacheMode == "perPort"
+        string modeScope = _loc(LauncherPortRegistry.UsesVersionIsolatedCache(repo, settings.Precompile.CacheMode)
             ? "gameDirVersionIsolationOn"
             : "gameDirVersionIsolationOff");
         CacheLocationHint.Text = $"{_loc("gameDirShaderLabel")}（{modeScope}）· {cachePath}";
@@ -472,16 +472,16 @@ public sealed partial class PrecompilePane : UserControl
 
         var completion = new PrecompileCommit(_access, settings, installed);
         PrecompilePlan? contractPlan = null;
-        string contractError = string.Empty;
-        if (contractVersion is { ShaderCache: { Supported: true, Precompile: not null } })
+        string contractError = LauncherVersionContract.RequiredPrecompileError(contractVersion, repo, installed.Version,
+            new(_locale)) ?? string.Empty;
+        if (contractError.Length == 0 && contractVersion is { ShaderCache: { Supported: true, Precompile: not null } })
         {
             contractPlan = LauncherLaunch.BuildContractPrecompilePlan(
                 contractVersion, settings, installed, adapter, _repos.Current, out contractError);
         }
 
         if (contractPlan is null && (contractVersion?.AllowsAdapterPrecompile == false ||
-            LauncherPortRegistry.IsNerrNative(repo, installed.Version) ||
-            LauncherPortRegistry.IsEngineHook(repo)
+            ShaderWarmup.RequiresContract(contractVersion, installed)
             || adapter is null || !LauncherPrecompile.Support(adapter).Supported))
         {
             if (contractError.Length > 0)
@@ -510,7 +510,7 @@ public sealed partial class PrecompilePane : UserControl
 
         void OnProgress(LauncherJob changed) => DispatcherQueue.TryEnqueue(() =>
         {
-            if (!ReferenceEquals(_job, changed) || token.IsCancellationRequested)
+            if (!ReferenceEquals(_job, changed) || token.IsCancellationRequested || !completion.Current)
                 return;
             var progress = changed.Snapshot().Progress;
             RunProgress.Value = Math.Clamp(progress.Percent, 0, 100);
@@ -545,11 +545,16 @@ public sealed partial class PrecompilePane : UserControl
                 pipelines: true);
             var precompileResult = contractPlan is not null
                 ? await LauncherPrecompile.RunPlanAsync(job, contractPlan, token,
-                    progress: null, showConsole: settings.Ui.LogMode).ConfigureAwait(true)
+                    progress: null, showConsole: settings.Ui.LogMode, words: new(_locale)).ConfigureAwait(true)
                 : await LauncherPrecompile.RunAsync(job, adapter!, settings, installed,
                     _directoryAccess.GameExePath(), token,
                     progress: null, showConsole: settings.Ui.LogMode).ConfigureAwait(true);
             token.ThrowIfCancellationRequested();
+            if (precompileResult.Cancelled || !ReferenceEquals(_job, job) || !completion.Current)
+            {
+                cancelled = true;
+                return;
+            }
             bool ok = precompileResult.Ok;
             string error = precompileResult.Error;
             string cacheDir = precompileResult.CacheDir;
@@ -598,8 +603,9 @@ public sealed partial class PrecompilePane : UserControl
             if (cancelled || token.IsCancellationRequested)
             {
                 job.Finish(LauncherJobState.Cancelled);
-                RunStatus.Text = _loc("precompileCancelled");
-                task.Cancelled(RunStatus.Text);
+                string message = _loc("precompileCancelled");
+                if (ReferenceEquals(_job, job)) RunStatus.Text = message;
+                task.Cancelled(message);
             }
             else
             {

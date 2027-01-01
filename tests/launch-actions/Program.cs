@@ -60,6 +60,7 @@ try
     Check(tail.Error("script", 7) == "script\n0x00000007\n\n" +
         string.Join("\n", Enumerable.Range(1, 12).Select(i => $"line{i}")), "last twelve lines");
     await CheckCustomAsync();
+    CheckMultiplayer();
     Console.WriteLine($"Launch actions: {passed} checks passed.");
     return 0;
 }
@@ -83,6 +84,33 @@ static string Put(string path, string content = "fixture")
     Directory.CreateDirectory(Path.GetDirectoryName(path)!);
     File.WriteAllText(path, content);
     return path;
+}
+
+void CheckMultiplayer()
+{
+    string exe = Put(Path.Combine(root, "mp", "vodka.exe"));
+    Put(Path.Combine(root, "mp", "shader-replace", "shader"));
+    Put(Path.Combine(root, "mp", "streamline", "sl.interposer.dll"));
+    string? inherited = Environment.GetEnvironmentVariable("SIXM_LAUNCH_JOIN");
+    var plan = new LaunchPlan { Exe = exe, Args = ["run", "title.exe", "--execute"] };
+    plan.Env["LARP_SAFE_MODE"] = "0";
+    plan.Env["larp_sharpening"] = "0.2";
+    var official = LauncherLarpLaunch.MultiplayerEnvironmentFor(exe, plan.Env, "one.example:30120", true);
+    Check(official["VODKA_PLAY_ONLINE"] == "1" && official["FASTERMP_NO_ANALYTICS"] == "1" &&
+        official["SIXM_LAUNCH_JOIN"] == "one.example:30120" && official["LARP_LAZY_PIPELINES"] == "1" &&
+        official["LARP_ANISO_16"] == "1" && official["LARP_SHARPENING"] == "0.5" &&
+        official["LARP_SAFE_MODE"] == "0", "official overlay preserves the per-attempt safe mode");
+    Check(official["LARP_STREAMLINE_DIR"] == Path.Combine(root, "mp", "streamline") &&
+        !official.ContainsKey("LARP_DLSS_PATH"), "only installed media is forwarded");
+    var custom = LauncherLarpLaunch.MultiplayerEnvironmentFor(exe, plan.Env, "two.example:30121", false);
+    Check(custom["SIXM_LAUNCH_JOIN"] == "two.example:30121" && custom["LARP_SHARPENING"] == "0.2" &&
+        !custom.ContainsKey("LARP_ANISO_16") && official["SIXM_LAUNCH_JOIN"] == "one.example:30120",
+        "custom server uses independent join state and preserves graphics settings");
+    var single = LauncherLarpLaunch.Prepare(plan, null, "", root);
+    Check(plan.Env.Count == 2 && plan.Env["larp_sharpening"] == "0.2" &&
+        !single.Env.ContainsKey("SIXM_LAUNCH_JOIN") && !single.Env.ContainsKey("VODKA_PLAY_ONLINE") &&
+        Environment.GetEnvironmentVariable("SIXM_LAUNCH_JOIN") == inherited,
+        "multiplayer leaves the launch plan, parent process and subsequent solo launches unchanged");
 }
 
 async Task CheckContinueAsync()
@@ -235,6 +263,10 @@ async Task CheckCleanupAsync()
         Precompile = { CacheMode = "perPort" },
     };
     settings.Installed[repo] = new() { Repo = repo, Version = active, PortDir = Path.Combine(root, "installed") };
+    const string engineHook = "SavageCore/EngineHook";
+    Check(LauncherPrecompile.VersionIsolatedCacheDir(settings, engineHook, old) == "" &&
+        LauncherPrecompile.VersionIsolatedCacheDir(settings, repo, old) == LauncherPrecompile.VersionScopedCacheDir(repo, old),
+        "EngineHook shares converted assets while other ports keep version-specific cleanup targets");
     var clock = new TestClock();
     var service = new OldShaderCleanup(clock);
     var gate = new LauncherPortOperation();
@@ -278,6 +310,9 @@ async Task CheckCleanupAsync()
     Check(Status(await Run(request with { Version = active })) == "current_or_registered",
         "The installed version cannot be selected for cleanup");
     settings.ShaderRoot = Path.Combine(root, "custom");
+    Check(LauncherPrecompile.VersionIsolatedCacheDir(settings, engineHook, old) == "" &&
+        LauncherPrecompile.PortCacheDir(settings, engineHook) == Path.Combine(settings.ShaderRoot, LauncherPaths.RepoSegment(engineHook)),
+        "A custom root keeps EngineHook in its own shared cache");
     Check(Status(await Run(request)) == "shared_or_custom_cache_protected", "Reject custom caches");
     settings.ShaderRoot = "";
     settings.Precompile.CacheMode = "shared";

@@ -156,6 +156,26 @@ Check(pinned.Matches(new InstalledPort { Repo = repo, Version = "1", PortDir = "
     Check(await Run(repo, "", running: true) == LaunchRequestResult.AlreadyRunning && captured == null, "single instance");
     using (ports.TryEnterUpdate())
         Check(await Run(repo, "") == LaunchRequestResult.Busy, "update prevents launch");
+    settings.Launch.SingleInstance = false;
+    settings.Launch.OneClickLaunch = false;
+    bool validJoin = true;
+    Task<LaunchRequestResult> Join(string version, Func<bool> running, LaunchTrial? replay = null) =>
+        LaunchRequest.RunAsync(ports, new(repo, version), settings, replay, running,
+            request => { captured = request; return Task.CompletedTask; },
+            join: (selection, installed) => validJoin && installed != null && selection.Repo == repo);
+    Check(await Join("", () => true) == LaunchRequestResult.AlreadyRunning && captured == null,
+        "multiplayer refuses a second game even when normal launch allows one");
+    Check(await Join("2", () => false) == LaunchRequestResult.SelectionChanged && captured == null,
+        "multiplayer cannot switch deployment");
+    Check(await Join("", () => false, pinned) == LaunchRequestResult.SelectionChanged && captured == null,
+        "multiplayer cannot replay a recovery trial");
+    Check(await Join("", () => { validJoin = false; return false; }) == LaunchRequestResult.SelectionChanged &&
+        captured == null && !ports.IsBusy, "lost authorization during process check releases the lease");
+    validJoin = true;
+    Check(await Join("", () => false) == LaunchRequestResult.Completed &&
+        captured is { Version: "1", OneClick: true, InstallAction: null }, "pin installed version on implicit selection");
+    settings.Launch.SingleInstance = true;
+    settings.Launch.OneClickLaunch = true;
     var pending = new TaskCompletionSource();
     var active = LaunchRequest.RunAsync(ports, new(repo, ""), settings, pinned, () => false,
         request => { captured = request; return pending.Task; });

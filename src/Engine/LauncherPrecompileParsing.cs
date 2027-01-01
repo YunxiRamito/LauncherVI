@@ -157,12 +157,43 @@ internal static class LauncherPrecompileParsing
     }
 
     /// <summary>
-    /// EngineHook <c>prewarm</c> 四阶段进度解析：
-    /// 1) <c>pieces</c>（0–15%）、2) <c>textures</c>（15–65%）、3) <c>shaders</c>（65–85%）、
-    /// 4) <c>pipelines</c> / <c>prewarm pipelines:</c>（85–99%）。
+    /// EngineHook 在自带进度窗口被用户取消或中止时，会打印停止行后以退出码 0 结束；
+    /// 必须识别并视为未完成，避免误把半成品资产/管线记为「预编译完成」。
     /// </summary>
-    internal static (double Percent, string Note)? ParseEngineHookProgress(string text)
+    internal static bool IsEngineHookCancelled(string text) =>
+        text.Contains("cancelled (stopped)", StringComparison.OrdinalIgnoreCase)
+        || Regex.IsMatch(text, @"^\s*preparation\s+stopped\b", RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// EngineHook <c>prewarm</c> 四阶段进度解析（按 EngineHook 3.3 实机 stdout 与源码对齐）：
+    /// 1) <c>pieces</c>（0–15%）、2) <c>textures</c>（15–65%）、3) <c>shaders</c>（65–85%）、
+    /// 4) <c>pipelines</c> / <c>prewarm pipelines:</c>（85–99.5%）。
+    /// </summary>
+    internal static (double Percent, string Note)? ParseEngineHookProgress(string text, PrecompileText words = default)
     {
+        var line = text.AsSpan().TrimStart();
+        if (!line.StartsWith("prewarm", StringComparison.OrdinalIgnoreCase) &&
+            !line.StartsWith("pieces", StringComparison.OrdinalIgnoreCase) &&
+            !line.StartsWith("textures", StringComparison.OrdinalIgnoreCase) &&
+            !line.StartsWith("shaders", StringComparison.OrdinalIgnoreCase) &&
+            !line.StartsWith("pipelines", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        if (Regex.IsMatch(text, @"^\s*prewarm\s+device\s+on\b", RegexOptions.IgnoreCase))
+            return (0.5, words.Stage(1, "已初始化 AMD D3D12 设备", "已初始化 AMD D3D12 裝置",
+                "AMD D3D12 device ready", "AMD D3D12 デバイスの準備完了"));
+
+        var piecesCompact = Regex.Match(text,
+            @"^\s*pieces\s+compacting\s*:\s*([\d,]+)\s*/\s*([\d,]+)\s*MiB\b",
+            RegexOptions.IgnoreCase);
+        if (piecesCompact.Success
+            && TryParseCommaInt(piecesCompact.Groups[1].Value, out int pCompDone)
+            && TryParseCommaInt(piecesCompact.Groups[2].Value, out int pCompTotal))
+        {
+            return (15, words.Stage(1, "整理归档缓存空间", "整理封存檔快取空間", "Compacting archive cache",
+                "アーカイブキャッシュの整理中") + $" · {pCompDone} / {pCompTotal} MiB");
+        }
+
         var piecesItem = Regex.Match(text,
             @"^\s*pieces\s+(.+?)\s*\((\d+)\s*/\s*(\d+)\)\s*:\s*([\d,]+)\s*/\s*([\d,]+)\b",
             RegexOptions.IgnoreCase);
@@ -177,7 +208,8 @@ internal static class LauncherPrecompileParsing
             double frac = Math.Clamp((Math.Max(0, archIdx - 1) + Math.Clamp((double)pieceDone / pieceTotal, 0, 1)) / archCount, 0, 1);
             double pct = Math.Clamp(frac * 15.0, 0.5, 15.0);
             string archive = piecesItem.Groups[1].Value.Trim();
-            return (pct, $"阶段 1/4 · 转换归档 {archive} ({archIdx}/{archCount})：{pieceDone} / {pieceTotal}");
+            return (pct, words.Stage(1, "转换归档", "轉換封存檔", "Converting archive", "アーカイブの変換中")
+                + $" · {archive} ({archIdx}/{archCount}) · {pieceDone} / {pieceTotal}");
         }
 
         var piecesCheck = Regex.Match(text,
@@ -189,11 +221,42 @@ internal static class LauncherPrecompileParsing
             && checkCount > 0)
         {
             double pct = Math.Clamp(Math.Max(0, checkIdx - 1) * 15.0 / checkCount, 0.5, 14.5);
-            return (pct, $"阶段 1/4 · 检查归档 {piecesCheck.Groups[1].Value.Trim()} ({checkIdx}/{checkCount})");
+            return (pct, words.Stage(1, "检查归档", "檢查封存檔", "Checking archive", "アーカイブの確認中")
+                + $" · {piecesCheck.Groups[1].Value.Trim()} ({checkIdx}/{checkCount})");
         }
 
+        if (Regex.IsMatch(text, @"^\s*pieces\s+checking\b", RegexOptions.IgnoreCase))
+            return (0.5, words.Stage(1, "正在检查游戏归档", "正在檢查遊戲封存檔", "Checking game archives", "ゲームアーカイブの確認中"));
+
+        if (Regex.IsMatch(text, @"^\s*pieces\s+converting\b", RegexOptions.IgnoreCase))
+            return (1, words.Stage(1, "正在转换游戏归档", "正在轉換遊戲封存檔", "Converting game archives", "ゲームアーカイブの変換中"));
+
         if (Regex.IsMatch(text, @"^\s*pieces\s+(?:converted|checked\s*:)", RegexOptions.IgnoreCase))
-            return (15, "阶段 1/4 · 游戏归档已就绪");
+            return (15, words.Stage(1, "游戏归档已就绪", "遊戲封存檔已就緒", "Game archives ready", "ゲームアーカイブの準備完了"));
+
+        var texturesCompact = Regex.Match(text,
+            @"^\s*textures\s+compacting\s*:\s*([\d,]+)\s*/\s*([\d,]+)\s*MiB\b",
+            RegexOptions.IgnoreCase);
+        if (texturesCompact.Success
+            && TryParseCommaInt(texturesCompact.Groups[1].Value, out int tCompDone)
+            && TryParseCommaInt(texturesCompact.Groups[2].Value, out int tCompTotal))
+        {
+            return (65, words.Stage(2, "整理纹理缓存空间", "整理紋理快取空間", "Compacting texture cache",
+                "テクスチャキャッシュの整理中") + $" · {tCompDone} / {tCompTotal} MiB");
+        }
+
+        var prewarmStoreWalk = Regex.Match(text,
+            @"^\s*prewarm\s+store\s+walk\s*:\s*([\d,]+)\s*/\s*([\d,]+)\b",
+            RegexOptions.IgnoreCase);
+        if (prewarmStoreWalk.Success
+            && TryParseCommaInt(prewarmStoreWalk.Groups[1].Value, out int dryDone)
+            && TryParseCommaInt(prewarmStoreWalk.Groups[2].Value, out int dryTotal)
+            && dryTotal > 0)
+        {
+            double pct = Math.Clamp(15.0 + Math.Clamp((double)dryDone / dryTotal, 0, 1) * 50.0, 15.0, 65.0);
+            return (pct, words.Stage(2, "扫描流式纹理库", "掃描串流紋理庫", "Scanning streamed textures",
+                "ストリーミングテクスチャのスキャン中") + $" · {dryDone} / {dryTotal}");
+        }
 
         var texturesItem = Regex.Match(text,
             @"^\s*textures\s+(.+?)\s*:\s*([\d,]+)\s*/\s*([\d,]+)\b",
@@ -204,15 +267,27 @@ internal static class LauncherPrecompileParsing
             && texTotal > 0)
         {
             double pct = Math.Clamp(15.0 + Math.Clamp((double)texDone / texTotal, 0, 1) * 50.0, 15.0, 65.0);
-            string source = texturesItem.Groups[1].Value.Trim();
-            return (pct, $"阶段 2/4 · 转换流式纹理 {source}：{texDone} / {texTotal}");
+            string rawSource = texturesItem.Groups[1].Value.Trim();
+            string source = rawSource.ToLowerInvariant() switch
+            {
+                "store walk" => words.Pick("流式纹理库", "串流紋理庫", "Texture store", "テクスチャストア"),
+                "play's list" => words.Pick("运行期列表", "執行階段清單", "Runtime list", "実行時リスト"),
+                _ => rawSource,
+            };
+            return (pct, words.Stage(2, "转换流式纹理", "轉換串流紋理", "Converting streamed textures",
+                "ストリーミングテクスチャの変換中") + $" · {source} · {texDone} / {texTotal}");
         }
 
         if (Regex.IsMatch(text, @"^\s*textures\s+checking\b", RegexOptions.IgnoreCase))
-            return (16, "阶段 2/4 · 检查流式纹理");
+            return (16, words.Stage(2, "正在检查并转换流式纹理", "正在檢查並轉換串流紋理",
+                "Checking and converting streamed textures", "ストリーミングテクスチャの確認と変換中"));
+
+        if (Regex.IsMatch(text, @"^\s*textures\s+[\d,]+\s+stores\s+walked\b", RegexOptions.IgnoreCase))
+            return (64, words.Stage(2, "流式纹理扫描与转换汇总完成", "串流紋理掃描與轉換彙整完成",
+                "Streamed textures scanned and converted", "ストリーミングテクスチャのスキャンと変換が完了"));
 
         if (Regex.IsMatch(text, @"^\s*textures\s+(?:done\s+in|converted|checked\s*:)", RegexOptions.IgnoreCase))
-            return (65, "阶段 2/4 · 流式纹理已就绪");
+            return (65, words.Stage(2, "流式纹理已就绪", "串流紋理已就緒", "Streamed textures ready", "ストリーミングテクスチャの準備完了"));
 
         var shadersItem = Regex.Match(text,
             @"^\s*shaders\s+(.+?)\s*:\s*([\d,]+)\s*/\s*([\d,]+)\b",
@@ -224,14 +299,16 @@ internal static class LauncherPrecompileParsing
         {
             double pct = Math.Clamp(65.0 + Math.Clamp((double)shDone / shTotal, 0, 1) * 20.0, 65.0, 85.0);
             string pass = shadersItem.Groups[1].Value.Trim();
-            return (pct, $"阶段 3/4 · 翻译着色器 ({pass})：{shDone} / {shTotal}");
+            return (pct, words.Stage(3, "翻译着色器", "轉譯著色器", "Translating shaders", "シェーダーの変換中")
+                + $" · {pass} · {shDone} / {shTotal}");
         }
 
         if (Regex.IsMatch(text, @"^\s*shaders\s+(?:translating|checking)\b", RegexOptions.IgnoreCase))
-            return (66, "阶段 3/4 · 正在扫描与翻译着色器");
+            return (66, words.Stage(3, "正在扫描与翻译着色器", "正在掃描與轉譯著色器",
+                "Scanning and translating shaders", "シェーダーのスキャンと変換中"));
 
-        if (Regex.IsMatch(text, @"^\s*shaders\s+(?:precompiled|checked\s*:)", RegexOptions.IgnoreCase))
-            return (85, "阶段 3/4 · 着色器已预翻译");
+        if (Regex.IsMatch(text, @"^\s*shaders\s+(?:precompiled|checked\s*:|listed\s+pixel\s+forms\s*:)", RegexOptions.IgnoreCase))
+            return (85, words.Stage(3, "着色器已预翻译", "著色器已預先轉譯", "Shader translation complete", "シェーダーの変換完了"));
 
         var ehPipelines = Regex.Match(text,
             @"^\s*pipelines\s+([\d,]+)\s*/\s*([\d,]+)\b",
@@ -242,7 +319,8 @@ internal static class LauncherPrecompileParsing
             && pipeTotal > 0)
         {
             double pct = Math.Clamp(85.0 + Math.Clamp((double)pipeDone / pipeTotal, 0, 1) * 14.0, 85.0, 99.0);
-            return (pct, $"阶段 4/4 · 预热管线：{pipeDone} / {pipeTotal}");
+            return (pct, words.Stage(4, "预热管线", "預熱管線", "Warming up pipelines", "パイプラインの準備中")
+                + $" · {pipeDone} / {pipeTotal}");
         }
 
         var ehPrewarmSummary = Regex.Match(text,
@@ -252,17 +330,28 @@ internal static class LauncherPrecompileParsing
             && TryParseCommaInt(ehPrewarmSummary.Groups[1].Value, out int listed)
             && TryParseCommaInt(ehPrewarmSummary.Groups[2].Value, out int created))
         {
-            return (99, $"阶段 4/4 · 管线预热汇总：{created} / {listed}");
+            return (99, words.Stage(4, "管线预热汇总", "管線預熱彙整", "Pipelines created", "作成したパイプライン")
+                + $" · {created} / {listed}");
         }
+
+        if (Regex.IsMatch(text, @"^\s*prewarm\s+done\s+in\b", RegexOptions.IgnoreCase))
+            return (99.5, words.Stage(4, "资产与管线准备完成", "資源與管線準備完成", "Assets and pipelines ready", "アセットとパイプラインの準備完了"));
 
         return null;
     }
 
     private static (int Current, int Total)? ParseEngineHookCounts(string text)
     {
+        if (Regex.IsMatch(text, @"^\s*(?:pieces|textures)\s+compacting\s*:", RegexOptions.IgnoreCase))
+            return null;
+
         var pieces = Regex.Match(text, @"^\s*pieces\s+.+?\(\d+\s*/\s*\d+\)\s*:\s*([\d,]+)\s*/\s*([\d,]+)\b", RegexOptions.IgnoreCase);
         if (pieces.Success && TryParseCommaInt(pieces.Groups[1].Value, out int pDone) && TryParseCommaInt(pieces.Groups[2].Value, out int pTotal) && pTotal > 0)
             return (pDone, pTotal);
+
+        var prewarmWalk = Regex.Match(text, @"^\s*prewarm\s+store\s+walk\s*:\s*([\d,]+)\s*/\s*([\d,]+)\b", RegexOptions.IgnoreCase);
+        if (prewarmWalk.Success && TryParseCommaInt(prewarmWalk.Groups[1].Value, out int wDone) && TryParseCommaInt(prewarmWalk.Groups[2].Value, out int wTotal) && wTotal > 0)
+            return (wDone, wTotal);
 
         var keyed = Regex.Match(text, @"^\s*(?:textures|shaders)\s+.+?\s*:\s*([\d,]+)\s*/\s*([\d,]+)\b", RegexOptions.IgnoreCase);
         if (keyed.Success && TryParseCommaInt(keyed.Groups[1].Value, out int kDone) && TryParseCommaInt(keyed.Groups[2].Value, out int kTotal) && kTotal > 0)
@@ -495,13 +584,18 @@ internal static class LauncherPrecompileParsing
     /// 结合退出码与错误输出，把常见预编译退出原因翻译成可读的中文提示。
     /// 涵盖缺运行库（0xC0000135）、位数不匹配（0xC000007B）以及缺少已记录管线清单（no recorded pipeline catalog）。
     /// </summary>
-    internal static string DescribeExitFailure(int exitCode, IReadOnlyList<string>? outputLines = null)
+    internal static string DescribeExitFailure(int exitCode, IReadOnlyList<string>? outputLines = null, PrecompileText words = default)
     {
         string dep = unchecked((uint)exitCode) switch
         {
-            0xC0000135 => "预编译进程缺 DLL 无法启动，通常是缺 VC++ / MinGW 运行库；请补装该版本的可选文件",
-            0xC000007B => "预编译进程启动失败（0xC000007B 无效映像）：位数不匹配或缺 DLL，"
-                          + "通常是缺 VC++ / MinGW 运行库；请确认位数一致并补装该版本的可选文件",
+            0xC0000135 => words.Pick("预编译进程缺 DLL 无法启动，请补装该版本的 VC++ / MinGW 运行库。",
+                "預編譯程序缺少 DLL，請補裝此版本的 VC++ / MinGW 執行階段。",
+                "A required DLL is missing. Install the VC++ or MinGW runtime for this build.",
+                "必要な DLL がありません。このバージョン用の VC++ または MinGW ランタイムをインストールしてください。"),
+            0xC000007B => words.Pick("预编译进程启动失败（0xC000007B 无效映像），请检查 DLL 的位数并补装运行库。",
+                "預編譯程序啟動失敗（0xC000007B 無效映像），請檢查 DLL 的位元數並補裝執行階段。",
+                "Invalid image (0xC000007B). Check the DLL architecture and install the required runtime.",
+                "無効なイメージです（0xC000007B）。DLL のビット数を確認し、必要なランタイムをインストールしてください。"),
             _ => string.Empty,
         };
         if (dep.Length > 0)
@@ -535,39 +629,67 @@ internal static class LauncherPrecompileParsing
             }
             if (outputLines.Any(line => line.Contains("ENGINEHOOK_DATA_DIR", StringComparison.OrdinalIgnoreCase)))
             {
-                return "EngineHook 不再接受 ENGINEHOOK_DATA_DIR 环境变量，请移除自定义覆盖并改用 ENGINEHOOK_HOME";
+                return words.EngineHookHome;
             }
             if (outputLines.Any(line => line.Contains("data-folder-in-game-folder", StringComparison.OrdinalIgnoreCase)))
             {
-                return "EngineHook 拒绝将数据或缓存目录放在游戏目录内，请前往「设置 → 目录与存储」将缓存目录移至独立位置";
+                return words.EngineHookOverlap;
             }
             if (outputLines.Any(line =>
                     line.Contains("ags-library-missing", StringComparison.OrdinalIgnoreCase)
                     || line.Contains("amd_ags_x64.dll", StringComparison.OrdinalIgnoreCase)))
             {
-                return "缺少 amd_ags_x64.dll（AMD AGS 运行库），请在仓库中修复 EngineHook 安装或改选 Standard 构建";
+                return words.Pick("缺少 amd_ags_x64.dll，请修复 EngineHook 安装或改选 Standard 构建。",
+                    "缺少 amd_ags_x64.dll，請修復 EngineHook 安裝或改選 Standard 版本。",
+                    "amd_ags_x64.dll is missing. Repair EngineHook or select the Standard build.",
+                    "amd_ags_x64.dll がありません。EngineHook を修復するか、Standard ビルドを選択してください。");
             }
             if (outputLines.Any(line =>
                     line.Contains("ags-device-not-amd", StringComparison.OrdinalIgnoreCase)
                     || line.Contains("standard-device-not-amd", StringComparison.OrdinalIgnoreCase)))
             {
-                return "当前显卡不是受支持的 AMD 显卡，EngineHook 3.3 正式构建仅面向 AMD 显卡";
+                return words.Pick("EngineHook 3.3 不支持当前显卡，请选择受支持的 AMD 显卡。",
+                    "EngineHook 3.3 不支援目前的顯示卡，請選擇支援的 AMD 顯示卡。",
+                    "EngineHook 3.3 requires a supported AMD graphics card.",
+                    "EngineHook 3.3 には対応する AMD グラフィックカードが必要です。");
             }
             if (outputLines.Any(line => line.Contains("gpu-upload-required", StringComparison.OrdinalIgnoreCase)))
             {
-                return "显卡或驱动不支持 D3D12 GPU Upload Heaps（需开启 Resizable BAR / Smart Access Memory 并更新 AMD 驱动）";
+                return words.Pick("显卡或驱动不支持 D3D12 GPU Upload Heaps，请开启 Resizable BAR 或 Smart Access Memory 并更新 AMD 驱动。",
+                    "顯示卡或驅動程式不支援 D3D12 GPU Upload Heaps，請開啟 Resizable BAR 或 Smart Access Memory 並更新 AMD 驅動程式。",
+                    "D3D12 GPU Upload Heaps are unavailable. Enable Resizable BAR or Smart Access Memory and update the AMD driver.",
+                    "D3D12 GPU Upload Heaps を利用できません。Resizable BAR または Smart Access Memory を有効にし、AMD ドライバーを更新してください。");
             }
             if (outputLines.Any(line => line.Contains("prewarm-driver-cache-new", StringComparison.OrdinalIgnoreCase)))
             {
-                return "显卡驱动着色器缓存刚初始化完成，请重新执行一次预编译以完成管线预热";
+                return words.Pick("显卡驱动着色器缓存刚初始化完成，请重新执行一次预编译以完成管线预热。",
+                    "顯示卡驅動程式的著色器快取剛初始化完成，請再次執行預編譯以完成管線預熱。",
+                    "The graphics driver just initialized its shader cache. Run precompilation again to finish warming up the pipelines.",
+                    "グラフィックドライバーのシェーダーキャッシュを初期化しました。もう一度事前コンパイルを実行してください。");
+            }
+            if (outputLines.Any(line => line.Contains("driver-cache-over-index", StringComparison.OrdinalIgnoreCase)))
+            {
+                return words.Pick("显卡驱动的管线缓存超过单文件上限，本次管线预热未完成。",
+                    "顯示卡驅動程式的管線快取超過單一檔案上限，本次管線預熱未完成。",
+                    "The driver pipeline cache exceeds the single-file limit. Pipeline warm-up did not finish.",
+                    "ドライバーのパイプラインキャッシュがファイルサイズの上限を超えたため、準備が完了しませんでした。")
+                    + " (driver-cache-over-index)";
             }
             if (outputLines.Any(line =>
                     line.Contains("no space left", StringComparison.OrdinalIgnoreCase)
                     || line.Contains("not enough space", StringComparison.OrdinalIgnoreCase)
+                    || line.Contains("not enough disk space", StringComparison.OrdinalIgnoreCase)
                     || line.Contains("disk full", StringComparison.OrdinalIgnoreCase)
                     || line.Contains("os error 112", StringComparison.OrdinalIgnoreCase)))
             {
-                return "磁盘空间不足：EngineHook 资产转换与缓存需要约 200 GB 额外空间，请更换至空间充足的磁盘";
+                return words.EngineHookSpace;
+            }
+            if (outputLines.Any(line => line.Contains("STRICT STOP", StringComparison.OrdinalIgnoreCase)))
+            {
+                return words.Pick("EngineHook 无法继续准备，请查看日志中的 STRICT STOP 原因。",
+                    "EngineHook 無法繼續準備，請查看記錄中的 STRICT STOP 原因。",
+                    "EngineHook stopped preparation. Check the STRICT STOP entry in the log.",
+                    "EngineHook の準備が停止しました。ログの STRICT STOP を確認してください。");
             }
         }
         return string.Empty;

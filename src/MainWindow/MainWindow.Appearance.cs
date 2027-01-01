@@ -491,8 +491,10 @@ public sealed partial class MainWindow
             }
             return (fill, ink);
         }
-        var normal = State("normal", Colors.Transparent, colors.Text);
-        var inactive = State("disabled", Colors.Transparent, colors.Muted);
+        var normal = State("normal", Colors.Transparent, PosterTitle
+            ? ((SolidColorBrush)MultiplayerPane.Resources["MpCaptionText"]).Color : colors.Text);
+        var inactive = State("disabled", Colors.Transparent, PosterTitle
+            ? ((SolidColorBrush)MultiplayerPane.Resources["MpCaptionMuted"]).Color : colors.Muted);
         var hover = State("hover", colors.AccentSoft, colors.OnAccentSoft);
         var pressed = State("pressed", colors.Accent, colors.AccentText);
         if (caption.ButtonBackgroundColor != normal.Background) caption.ButtonBackgroundColor = normal.Background;
@@ -785,6 +787,7 @@ public sealed partial class MainWindow
             return;
         bool covered = _visiblePage == ShellPage.Settings;
         bool gameRunning = _settingsSession.Game.IsRunning;
+        SyncMultiplayerPlayback();
         bool visible = !covered && !_themeSurfaceSuspended && !_hiddenInTray &&
             !_waitingForShellPaint && !_themePlaybackHidesCaption;
         BackdropLayer.Opacity = covered ? 0 : 1;
