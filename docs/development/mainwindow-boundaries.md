@@ -44,7 +44,7 @@
 
 MainWindow.Launch.cs 将选择交给 LaunchRequest.AdmitAsync。GameLaunchFlow 管理尝试，LaunchPrerequisites.RunAsync 决定检查顺序，LaunchInstallation.EnsureAsync 负责安装与部署，窗口更新下载按钮和进度。GameRunCoordinator.LaunchAsync 接收恢复确认、存档确认、插件启动和退出观察回调。GameExitCoordinator.WatchAsync 驱动退出流程，云备份通过 Save 生命周期执行。
 
-游戏结束后的选择由 [GameExitCompletion](../../src/Launch/GameExitCompletion.cs) 处理。窗口绑定设置、备份、恢复与退出回调，通过 [GameBackupDialog](../../src/Shell/GameBackupDialog.cs) 收集失败后的选择。Save 持有账号、存档范围、内容指纹和重试资格。通知客户端为每个提示返回关闭任务。某局的上传或提示结束不能关闭下一局，用户重新打开窗口会取消本次自动退出。
+游戏结束后，GameExitCompletion 决定是否退出。窗口绑定设置、备份、恢复与退出回调，通过 GameBackupDialog 收集同步失败后的选择。Save 持有账号、存档范围、内容指纹和重试资格。通知客户端为每个提示返回关闭任务。某局的上传或提示结束不能关闭下一局，用户重新打开窗口会取消本次自动退出。实现入口见[模块职责表](module-architecture.md)。
 
 复核间接调用时，需追踪传给上述服务的委托。28G 中 LaunchInstallation 在通知选择器前更新 LaunchSelectionGuard，通知后再次校验。28H 中 GameExitRetry.Prepare 保留原备份会话，重启后的退出观察器接收该会话。仅检查入口方法无法证明回调中没有业务写入。
 

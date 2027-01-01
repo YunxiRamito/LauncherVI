@@ -528,15 +528,15 @@ public sealed partial class SettingsPane
             await ClickDialogAsync(dialog, false);
             if (await shown != ContentDialogResult.None)
                 throw new InvalidOperationException($"{language}: closing the dialog must return to the launcher.");
-            foreach (bool canRetry in new[] { true, false })
+            foreach (var (canRetry, retry) in new[] { (true, true), (true, false), (false, false) })
             {
                 var choice = GameBackupDialog.Create(pane.XamlRoot, theme, text, canRetry);
                 var decision = LauncherDialog.ShowSerializedAsync(choice, "saves");
-                string name = canRetry ? "PrimaryButton" : "SecondaryButton";
+                string name = retry ? "PrimaryButton" : "SecondaryButton";
                 await Until(() => FindButton(choice, name) is { IsEnabled: true, Visibility: Visibility.Visible },
-                    $"{language} {name} available");
+                    $"{language} {name} available (retry offered = {canRetry})");
                 Press(FindButton(choice, name)!);
-                if (await decision != (canRetry ? ContentDialogResult.Primary : ContentDialogResult.Secondary))
+                if (await decision != (retry ? ContentDialogResult.Primary : ContentDialogResult.Secondary))
                     throw new InvalidOperationException($"{language}: unexpected retry or explicit quit action.");
             }
         }
