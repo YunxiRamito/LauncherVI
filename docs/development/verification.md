@@ -17,6 +17,10 @@
 
 ## 按改动选最小验证
 
+更新包切源时运行 `dotnet run --project Updates/test/UpdateChecks.csproj -c Release -- $env:GTAVI_TMP --bridge-only` 和同入口的 `--coordinator-only`。验证续传偏移、服务器忽略 Range、前缀损坏、身份与版本校验、切网和取消清理。
+
+目录传输使用 `dotnet run --project tests/connection-smoke -- --catalog-transfer`、`tests/repository-builds` 的 `--catalog-routes` 和 `--contracts`、`tests/workshop-store` 的 `--offline-catalog`。核对匿名请求共享、认证隔离、304、离线重连及部署前复验。星探摘要使用 `tests/scout-telemetry`、`tests/ai-v2-context` 和 `tests/version-fps`。弹幕空闲同步使用 `dotnet run --project plugins/com.launcher.danmaku/tests -- --preferences`。
+
 独立版 CNF 存档在 Windows 上运行 `dotnet run --project tests/engine-operations -- $env:GTAVI_TMP --save-routes` 及同入口的 `--save-backups`。验证多个服务目录、清单条目顺序、版本号、畸形清单、单槽和完整备份，以及与其他端口的隔离。另在受管临时目录运行 `dotnet run --project tests/mcp-server/save-folders`，检查指定仓库备份时的源目录、历史分区和当前选择。实机核对需使用独立测试数据。
 
 独立版 CNF 首次音频准备在 Windows 上运行 `dotnet run --project tests/cnf-audio-preparation`。测试使用离屏模拟进程，覆盖身份与控件校验、量程、读取超时、界面失效后恢复、取消和游戏窗口交接。配合 `tests/launch-progress` 与 `tests/game-exit` 检查进度和关闭请求。真机另用独立的空缓存测试扫描、转换和取消，确认正常启动后游戏窗口可见。切勿清空玩家缓存来制造首次启动。

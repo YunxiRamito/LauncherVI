@@ -4486,13 +4486,8 @@ internal sealed class DanmakuOverlay : IDisposable
         {
             _ = await _actions.SendPresenceAsync(_cancel).ConfigureAwait(true);
 
-            // 心跳顺带把账号外观拉齐：离线时排队的那一笔先补发，再强制重读一次偏好。
-            // 启动器设置页改过颜色 / 标签的话，最多隔一个心跳（20 秒）这里就生效。
-            if (_preferences is { } preferences)
-            {
-                await preferences.FlushPendingAsync(_cancel).ConfigureAwait(true);
-                await preferences.GetAsync(force: true, _cancel).ConfigureAwait(true);
-            }
+            if (!_disposed && _actions.AccountChannelActive && _preferences is { } preferences)
+                await preferences.RefreshOnPresenceAsync(_styleFlyout is not null, _cancel).ConfigureAwait(true);
         }
         catch (Exception error) when (error is InvalidOperationException or OperationCanceledException)
         {

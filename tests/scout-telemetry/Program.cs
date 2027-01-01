@@ -484,6 +484,8 @@ Check(await LauncherTelemetryClient.UpdateStarScoutConsentAsync(false, "test", s
 Check(!await LauncherTelemetryClient.UpdateStarScoutConsentAsync(true, "", syncOnly: false), "no anonymous account change");
 Check(await LauncherTelemetryClient.FetchStarScoutTotalsAsync() == new LauncherTelemetryClient.ScoutTotals(2, 15, 64),
     "account grants, devices and samples stay distinct");
+Check(CaptureHandler.PathAndQuery == "/api/stats/summary?view=totals" && !CaptureHandler.Authorized,
+    "startup fetches only anonymous scout counters");
 const string page = "https://vi.ramirinko.top/stats/#whatsmyfps";
 Check(LauncherTelemetryClient.BuildScoutAdviceUrl(false, "org/project", "RTX 4080") == page, "no consent, no parameters");
 Check(LauncherTelemetryClient.BuildScoutAdviceUrl(true, null, "RTX 4080") ==
@@ -499,12 +501,14 @@ Console.WriteLine($"{checks} scout checks passed");
 
 internal sealed class CaptureHandler : HttpMessageHandler
 {
+    public static string? PathAndQuery { get; private set; }
     public static JsonElement Last { get; private set; }
     public static bool Authorized { get; private set; }
     public static HttpStatusCode Status { get; set; } = HttpStatusCode.OK;
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
+        PathAndQuery = request.RequestUri?.PathAndQuery;
         Authorized = request.Headers.Authorization?.Scheme == "Bearer";
         if (request.Content is not null)
             Last = JsonSerializer.Deserialize<JsonElement>(await request.Content.ReadAsStringAsync(ct));

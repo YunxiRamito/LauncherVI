@@ -51,7 +51,8 @@ namespace LauncherVI
                 LauncherConnectionHttp.Create = () => new Handler((request, _) =>
                 {
                     var uri = request.RequestUri!;
-                    check(uri.AbsolutePath == "/api/stats/summary" && request.Headers.Authorization is null, "public summary only");
+                    check(uri.PathAndQuery == "/api/stats/summary" && request.Headers.Authorization is null,
+                        "the database still requests the complete public summary");
                     hosts.Add(uri.Host);
                     return new(HttpStatusCode.OK) { Content = new StringContent(uri.Host == "primary.test" ? empty : valid) };
                 });

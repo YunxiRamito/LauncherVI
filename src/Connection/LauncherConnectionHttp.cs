@@ -20,7 +20,7 @@ internal static class LauncherConnectionHttp
 
     private static readonly Lazy<HttpClient> SharedDirectGuarded = new(() => CreatePooledClient(null, guarded: true));
     private static readonly Lazy<HttpClient> SharedDirectUnguarded = new(() => CreatePooledClient(null, guarded: false));
-    private static readonly ConcurrentDictionary<(LauncherNetworkScope Scope, bool Guarded), CachedClient> SharedScoped = new();
+    private static readonly ConcurrentDictionary<(LauncherNetworkScope Scope, bool Guarded, bool Catalog), CachedClient> SharedScoped = new();
 
     private static HttpClient CreatePooledClient((LauncherProxyMode Mode, Uri? Address)? proxy, bool guarded)
     {
@@ -52,7 +52,7 @@ internal static class LauncherConnectionHttp
             return GetSharedDirectClient(guarded);
 
         string addressKey = address?.AbsoluteUri ?? string.Empty;
-        var slot = (scope, guarded);
+        var slot = (scope, guarded, Catalog: false);
         if (SharedScoped.TryGetValue(slot, out var existing) &&
             existing.Mode == mode &&
             string.Equals(existing.Address, addressKey, StringComparison.Ordinal))
@@ -63,6 +63,26 @@ internal static class LauncherConnectionHttp
         var next = new CachedClient(mode, addressKey, CreatePooledClient((mode, address), guarded));
         SharedScoped[slot] = next;
         return next.Client;
+    }
+
+    // Catalog compression and its size cap must not affect package ranges or account requests.
+    internal static HttpClient GetWorkshopCatalogClient(LauncherConnectionSettings settings)
+    {
+        var slot = (Scope: LauncherNetworkScope.PublicWebsite, Guarded: true, Catalog: true);
+        var (mode, address) = settings.ProxyFor(slot.Scope);
+        string key = address?.AbsoluteUri ?? "";
+        lock (SharedScoped)
+        {
+            if (SharedScoped.TryGetValue(slot, out var cached) && cached.Mode == mode && cached.Address == key)
+                return cached.Client;
+            var handler = CreateHandler((mode, address));
+            handler.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Brotli | DecompressionMethods.Deflate;
+            handler.PooledConnectionLifetime = TimeSpan.FromMinutes(2);
+            var client = new CatalogHttpClient(OnlineOperation.Guard(handler))
+                { Timeout = Timeout.InfiniteTimeSpan, MaxResponseContentBufferSize = 8 * 1024 * 1024 };
+            SharedScoped[slot] = new CachedClient(mode, key, client);
+            return client;
+        }
     }
 
     internal static async Task<byte[]> ReadBoundedBytesAsync(HttpContent content, int maxBytes, CancellationToken cancellation)

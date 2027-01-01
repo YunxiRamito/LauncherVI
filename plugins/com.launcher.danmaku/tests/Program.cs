@@ -15,6 +15,17 @@ void Assert(bool condition, string message)
     passed++;
 }
 
+if (args is [] or ["--preferences"])
+{
+    using var log = new StreamFixture();
+    await PreferenceChecks.RunAsync(log, Assert);
+    if (args.Length != 0)
+    {
+        Console.WriteLine($"{passed} preference checks passed");
+        return;
+    }
+}
+
 using (var http = new StreamFixture())
 using (var first = new DanmakuStream(http, http, () => "https://fixture.test/api/danmaku/events"))
 using (var second = new DanmakuStream(http, http, () => "https://fixture.test/api/danmaku/events"))

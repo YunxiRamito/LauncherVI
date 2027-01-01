@@ -64,7 +64,9 @@ internal static class LauncherHttpAccess
         handler.ConnectTimeout = TimeSpan.FromSeconds(15);
         handler.PooledConnectionLifetime = TimeSpan.FromMinutes(5);
 
-        var client = new HttpClient(OnlineOperation.Guard(handler)) { Timeout = Timeout.InfiniteTimeSpan };
+        var guarded = OnlineOperation.Guard(handler);
+        HttpClient client = allowRedirects ? new HttpClient(guarded) : new CatalogHttpClient(guarded);
+        client.Timeout = Timeout.InfiniteTimeSpan;
         client.DefaultRequestHeaders.UserAgent.ParseAdd(LauncherNet.UserAgent);
         return client;
     }
