@@ -32,6 +32,23 @@ internal sealed record KnownGoodRun(string Repo, string Version, string Profile,
     private static string FileFor(string root, string repo) =>
         Path.Combine(root, "launch-recovery", Key(repo) + ".json");
 
+    internal static async Task<bool> ProbeAsync(Func<bool> exists, CancellationToken token)
+    {
+        if (token.IsCancellationRequested) return false;
+        bool SafeProbe()
+        {
+            try { return exists(); }
+            catch (Exception) { return false; }
+        }
+        try
+        {
+            return await Task.Run(SafeProbe, token).WaitAsync(TimeSpan.FromMilliseconds(300), token)
+                .ConfigureAwait(false) && !token.IsCancellationRequested;
+        }
+        catch (TimeoutException) { return false; }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return false; }
+    }
+
     internal static bool Exists(string root, string repo) => File.Exists(FileFor(root, repo));
 
     internal static KnownGoodRun? Read(string root, string repo)

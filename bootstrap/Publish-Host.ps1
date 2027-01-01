@@ -1,14 +1,26 @@
 ﻿[CmdletBinding()]
-param([Parameter(Mandatory)][string]$PublishDir,[Parameter(Mandatory)][string]$OriginalHost,[Parameter(Mandatory)][string]$WorkDir)
+param(
+    [Parameter(Mandatory)][string]$PublishDir,
+    [Parameter(Mandatory, ParameterSetName = 'Publish')][string]$OriginalHost,
+    [Parameter(Mandatory, ParameterSetName = 'Publish')][string]$WorkDir,
+    [Parameter(Mandatory, ParameterSetName = 'Verify')][switch]$VerifyOnly
+)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $destination = (Resolve-Path -LiteralPath $PublishDir).Path
 $source = Join-Path $PSScriptRoot 'LauncherVI.runtime-source.json'
 $manifest = Join-Path $PSScriptRoot 'LauncherVI.runtime-files'
 $pin = Get-Content -LiteralPath $source -Raw | ConvertFrom-Json
-$config = Get-Content -LiteralPath (Join-Path $destination 'LauncherVI.runtimeconfig.json') -Raw | ConvertFrom-Json
-$framework = @($config.runtimeOptions.includedFrameworks | Where-Object name -eq 'Microsoft.NETCore.App')
-if ($framework.Count -ne 1 -or $framework[0].version -ne $pin.version -or $pin.sha512 -notmatch '^[0-9a-f]{128}$' -or $pin.url -cne "https://builds.dotnet.microsoft.com/dotnet/Runtime/$($pin.version)/dotnet-runtime-$($pin.version)-win-x64.zip") { throw 'Runtime pin does not match the application runtime. Regenerate the pin and file list from official .NET release metadata.' }
+if ($pin.sha512 -cnotmatch '^[0-9a-f]{128}$' -or $pin.url -cne "https://builds.dotnet.microsoft.com/dotnet/Runtime/$($pin.version)/dotnet-runtime-$($pin.version)-win-x64.zip") {
+    throw 'Regenerate the pin and file list from official .NET release metadata.'
+}
+foreach ($app in 'LauncherVI', 'LauncherVI.InfoHost', 'LauncherVI.UpdateHelper') {
+    $config = Get-Content -LiteralPath (Join-Path $destination "$app.runtimeconfig.json") -Raw | ConvertFrom-Json
+    $framework = @($config.runtimeOptions.includedFrameworks | Where-Object name -eq 'Microsoft.NETCore.App')
+    if ($framework.Count -ne 1 -or $framework[0].version -ne $pin.version) {
+        throw "Runtime pin $($pin.version) does not match $app."
+    }
+}
 $seen = @{}
 foreach ($line in [IO.File]::ReadAllLines($manifest)) {
     if ($line -cnotmatch '^([a-f0-9]{64})  ([A-Za-z0-9][A-Za-z0-9._-]+)$') { throw "Invalid runtime file list" }
@@ -17,6 +29,10 @@ foreach ($line in [IO.File]::ReadAllLines($manifest)) {
     if ((Get-FileHash -LiteralPath (Join-Path $destination $name) -Algorithm SHA256).Hash -ne $sha) { throw "Published runtime differs from the pinned Microsoft archive: $name" }
 }
 foreach ($file in 'coreclr.dll','clrjit.dll','hostfxr.dll','hostpolicy.dll','System.Private.CoreLib.dll') { if (-not $seen.ContainsKey($file)) { throw "Pinned runtime list is incomplete: $file" } }
+if ($PSCmdlet.ParameterSetName -eq 'Verify') {
+    Write-Host "PASS: $($seen.Count) runtime files match the .NET $($pin.version) repair catalog."
+    return
+}
 New-Item -ItemType Directory -Path $WorkDir -Force | Out-Null
 $work = (Resolve-Path -LiteralPath $WorkDir).Path
 $newHost = Join-Path $work ('LauncherVI.native-' + [guid]::NewGuid().ToString('N') + '.exe')

@@ -39,7 +39,7 @@ internal static partial class LauncherWorkshopStore
 
     internal static IProgress<double>? LeonidaProgramProgress(WorkshopItem item, IProgress<double>? progress) =>
         progress != null && string.Equals(item.Id, "community.leonidasub", StringComparison.OrdinalIgnoreCase)
-            ? new LeonidaProgress(progress, 0, LeonidaProgramShare)
+            ? SegmentProgress(progress, 0, LeonidaProgramShare)
             : progress;
 
     private sealed record LeonidaArchive(string Channel, long Bytes, string Digest, (string File, long Bytes)[] Members);
@@ -177,7 +177,7 @@ internal static partial class LauncherWorkshopStore
                 {
                     cancellation.ThrowIfCancellationRequested();
                     var uri = new Uri($"{LeonidaRelease}LocalizationPlus-Database-{library.Channel}-2026.12.7.zip");
-                    var meter = progress is null ? null : new LeonidaProgress(progress,
+                    var meter = progress is null ? null : SegmentProgress(progress,
                         LeonidaProgramShare + LeonidaDataShare * downloaded / total, LeonidaDataShare * library.Bytes / total);
                     var result = await DownloadAndVerifyAsync(uri, asset, library.Digest, meter, cancellation,
                         httpClientOverride, language, library.Bytes).ConfigureAwait(false);
@@ -215,6 +215,12 @@ internal static partial class LauncherWorkshopStore
             File.Delete(asset);
             File.Delete(candidate);
         }
+    }
+
+    private static IProgress<double> SegmentProgress(IProgress<double> progress, double start, double share)
+    {
+        var segment = new LeonidaProgress(progress, start, share);
+        return progress is TransferProgress transfer ? new TransferProgress(segment, transfer.ReportBytes) : segment;
     }
 
     private sealed class LeonidaProgress(IProgress<double> progress, double start, double share) : IProgress<double>

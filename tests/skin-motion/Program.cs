@@ -150,4 +150,18 @@ foreach (var end in new[] { PosterFrame.Dusk, PosterFrame.Bay })
     Check(PosterFrame.Sample(mid, choice, 0) == mid && PosterFrame.Sample(mid, choice, 1) == choice &&
         mid.TravelTime(choice) < end.TravelTime(choice), "interrupt and reverse without reset");
 }
+var preview = new MultiplayerPlayback();
+Check(preview.Preview(true, false) && !preview.Preview(true, true), "Preview starts playing and can be paused");
+Check(!preview.Preview(false, true) && !preview.Preview(true, false) && preview.Paused,
+    "A hidden preview cannot consume a stale toggle or undo a manual pause");
+Check(preview.Preview(true, true) && !preview.Preview(false, false) && preview.Preview(true, false),
+    "Visible preview resumes after a temporary suspension");
+var official = new MultiplayerPlayback();
+Check(official.Official(false, false, false) is null && official.Official(true, false, false) is null,
+    "Bringing back a manually paused official film leaves the native player alone");
+Check(official.Official(false, false, true) is false && official.Official(false, false, false) is null &&
+    official.Official(true, false, false) is true && official.Official(true, false, false) is null,
+    "Repeated suspension resumes the official film only once");
+Check(official.Official(false, false, true) is false && official.Official(false, true, false) is false &&
+    official.Official(true, false, false) is null, "Reduced motion clears a pending automatic resume");
 Console.WriteLine($"Skin motion / sound checks passed ({checks}).");

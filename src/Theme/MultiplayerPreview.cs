@@ -1,6 +1,8 @@
 using System.IO;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
@@ -13,16 +15,19 @@ namespace LauncherVI;
 
 // Both background previews and the official player wait for decoded media.
 // Transport controls are reserved for the separate, interactive player.
-internal sealed class MultiplayerPreview(Grid host) : IDisposable
+internal sealed class MultiplayerPreview(Grid host, ModuleLifetime theme) : IDisposable
 {
+    // MediaFailed can arrive on a media thread. Only read the XAML host on its UI thread.
+    private readonly DispatcherQueue _dispatcher = host.DispatcherQueue;
     private FrameworkElement? _face;
     private MediaPlayer? _player;
     private MediaSource? _source;
     private IRandomAccessStream? _stream;
-    private bool _failed, _disposed, _resumeWhenVisible;
+    private bool _failed, _disposed;
+    private readonly MultiplayerPlayback _playback = new();
     private Action? _fallback;
     internal bool HasVideo => _player is not null;
-    internal bool Paused { get; private set; }
+    internal bool Paused => _playback.Paused;
     internal bool Playing => _player?.PlaybackSession.PlaybackState == MediaPlaybackState.Playing;
 
     private void Attach(FrameworkElement face)
@@ -42,6 +47,9 @@ internal sealed class MultiplayerPreview(Grid host) : IDisposable
         return (int)Math.Min(2560, decoder.PixelWidth);
     }
 
+    internal static Task<byte[]> ReadBundledPosterAsync(CancellationToken token) =>
+        File.ReadAllBytesAsync(Path.Combine(AppContext.BaseDirectory, "Resources", "Multiplayer", "Ursa.png"), token);
+
     internal async Task PosterAsync(byte[] bytes, CancellationToken token)
     {
         using var memory = new MemoryStream(bytes, writable: false);
@@ -50,7 +58,9 @@ internal sealed class MultiplayerPreview(Grid host) : IDisposable
         await image.SetSourceAsync(stream).AsTask(token);
         token.ThrowIfCancellationRequested();
         if (_disposed || image.PixelWidth == 0) throw new InvalidDataException();
-        Attach(new Image { Source = image, Stretch = Stretch.UniformToFill });
+        var face = new Image { Source = image, Stretch = Stretch.UniformToFill };
+        AutomationProperties.SetAccessibilityView(face, AccessibilityView.Raw);
+        Attach(face);
     }
 
     internal async Task TrailerAsync(byte[] bytes, Action fallback, CancellationToken token, string? playerLabel = null)
@@ -59,24 +69,25 @@ internal sealed class MultiplayerPreview(Grid host) : IDisposable
         _stream = new MemoryStream(bytes, writable: false).AsRandomAccessStream();
         _source = MediaSource.CreateFromStream(_stream, "video/mp4");
         bool framed = playerLabel is not null;
-        var player = _player = new MediaPlayer
-        {
-            AutoPlay = false, IsMuted = true, Volume = framed ? 1 : 0, IsLoopingEnabled = !framed
-        };
+        var player = _player = new MediaPlayer();
+        player.AutoPlay = false;
+        player.IsMuted = true;
+        player.Volume = framed ? 1 : 0;
+        player.IsLoopingEnabled = !framed;
         player.CommandManager.IsEnabled = false;
         player.MediaFailed += Failed;
         var surface = new MediaPlayerElement
         {
-            Stretch = framed ? Stretch.Uniform : Stretch.UniformToFill, AreTransportControlsEnabled = framed,
-            IsTabStop = framed, AutoPlay = false
+            Stretch = framed ? Stretch.Uniform : Stretch.UniformToFill, AreTransportControlsEnabled = false,
+            IsTabStop = false, AutoPlay = false
         };
         Attach(surface);
         if (playerLabel is not null)
         {
             AutomationProperties.SetName(surface, playerLabel);
             surface.TransportControls = new MediaTransportControls { IsCompact = true, IsZoomButtonVisible = false };
-            surface.IsHitTestVisible = true;
         }
+        else AutomationProperties.SetAccessibilityView(surface, AccessibilityView.Raw);
         surface.SetMediaPlayer(player);
         surface.Source = _source;
         player.Play();
@@ -98,17 +109,34 @@ internal sealed class MultiplayerPreview(Grid host) : IDisposable
 
     private void Failed(MediaPlayer player, MediaPlayerFailedEventArgs args)
     {
-        host.DispatcherQueue.TryEnqueue(() =>
+        try
         {
-            if (_disposed || player != _player) return;
-            _failed = true;
-            _fallback?.Invoke();
-        });
+            _dispatcher.TryEnqueue(() =>
+            {
+                if (player == _player) Fail();
+            });
+        }
+        catch (Exception error) when (Recoverable(error)) { theme.Report("multiplayer.media.dispatch", error); }
     }
 
-    internal void Show(bool animate)
+    private void Fail()
+    {
+        if (_disposed || _failed) return;
+        _failed = true;
+        var fallback = _fallback;
+        _fallback = null;
+        if (fallback is not null) theme.TryRun("multiplayer.media.fallback", fallback);
+    }
+
+    internal void Show(bool animate, bool interactive = false)
     {
         if (_face is null) return;
+        if (interactive && _face is MediaPlayerElement surface)
+        {
+            surface.AreTransportControlsEnabled = true;
+            surface.IsTabStop = true;
+            surface.IsHitTestVisible = true;
+        }
         _face.OpacityTransition = animate ? new ScalarTransition { Duration = TimeSpan.FromMilliseconds(320) } : null;
         _face.Opacity = 1;
     }
@@ -117,38 +145,28 @@ internal sealed class MultiplayerPreview(Grid host) : IDisposable
     // transition must only resume a movie that this window suspended.
     internal void SetPlayerVisible(bool visible, bool reduceMotion = false)
     {
-        if (_disposed || _player is null) return;
+        if (_disposed || _failed || _player is null) return;
         try
         {
-            if (reduceMotion)
+            bool playing = _player.PlaybackSession.PlaybackState is MediaPlaybackState.Playing or MediaPlaybackState.Buffering;
+            switch (_playback.Official(visible, reduceMotion, playing))
             {
-                _resumeWhenVisible = false;
-                _player.Pause();
-            }
-            else if (!visible && Playing)
-            {
-                _resumeWhenVisible = true;
-                _player.Pause();
-            }
-            else if (visible && _resumeWhenVisible)
-            {
-                _resumeWhenVisible = false;
-                _player.Play();
+                case true: _player.Play(); break;
+                case false: _player.Pause(); break;
             }
         }
-        catch (Exception error) when (Recoverable(error)) { _fallback?.Invoke(); }
+        catch (Exception error) when (Recoverable(error)) { Fail(); }
     }
 
     internal void SetPlayback(bool visible, bool toggle = false)
     {
-        if (_disposed || _player is null) return;
-        if (toggle) Paused = !Paused;
+        if (_disposed || _failed || _player is null) return;
         try
         {
-            if (visible && !Paused) _player.Play();
+            if (_playback.Preview(visible, toggle)) _player.Play();
             else _player.Pause();
         }
-        catch (Exception error) when (Recoverable(error)) { _fallback?.Invoke(); }
+        catch (Exception error) when (Recoverable(error)) { Fail(); }
     }
 
     internal static bool Recoverable(Exception e) => e is IOException or InvalidDataException or
@@ -160,19 +178,14 @@ internal sealed class MultiplayerPreview(Grid host) : IDisposable
         if (_disposed) return;
         _disposed = true;
         _fallback = null;
-        static void Release(Action action)
-        {
-            try { action(); }
-            catch (Exception error) when (Recoverable(error)) { }
-        }
+        void Release(Action action) => theme.Cleanup("multiplayer.media.release", action);
         if (_player is { } player)
         {
-            player.MediaFailed -= Failed;
+            Release(() => player.MediaFailed -= Failed);
             Release(player.Pause);
             if (_face is MediaPlayerElement surface)
             {
-                if (surface.AreTransportControlsEnabled)
-                    Release(() => surface.AreTransportControlsEnabled = false);
+                Release(() => surface.AreTransportControlsEnabled = false);
                 Release(() => surface.Source = null);
                 Release(() => surface.SetMediaPlayer(null));
             }
@@ -180,7 +193,7 @@ internal sealed class MultiplayerPreview(Grid host) : IDisposable
         }
         if (_source is { } source) Release(source.Dispose);
         if (_stream is { } stream) Release(stream.Dispose);
-        if (_face is not null) host.Children.Remove(_face);
+        if (_face is { } face) Release(() => host.Children.Remove(face));
         _face = null;
         _source = null;
         _stream = null;

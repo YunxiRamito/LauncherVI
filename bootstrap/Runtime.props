@@ -1,0 +1,9 @@
+<Project>
+  <!-- Keep the app, InfoHost and update helper compatible with existing 2.0 installations. -->
+  <PropertyGroup>
+    <LauncherRuntimePin>8.0.31</LauncherRuntimePin>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Update="Microsoft.NETCore.App" RuntimeFrameworkVersion="$(LauncherRuntimePin)" />
+  </ItemGroup>
+</Project>

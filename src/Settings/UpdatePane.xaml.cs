@@ -866,6 +866,13 @@ public sealed partial class UpdatePane : UserControl
         ToolTipService.SetToolTip(OptionsButton, hint);
     }
 
+    internal string ShowPreferenceFailure(Func<string, string> text)
+    {
+        string message = text("updatePreferenceSaveFailed");
+        ShowCheckHint(message);
+        return message;
+    }
+
     internal void ShowCheckHint(string hint)
     {
         StatusDetail.Text = hint;

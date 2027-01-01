@@ -392,13 +392,25 @@ foreach (string scenario in new[] { "success", "failure", "canceled-scout", "dis
     Console.WriteLine("PASS: stale, resolved and already-visible repository reminders do not replay");
 }
 
+{
+    using var first = NewClient(() => throw new IOException());
+    using var second = NewClient(() => throw new IOException());
+    int delivered = 0;
+    first.Dispose();
+    first.Dispatch(() => delivered += 10);
+    second.Dispatch(() => delivered++);
+    Assert(delivered == 1, "Only the live window receives callbacks");
+    Console.WriteLine("PASS: separate notification client lifetimes");
+}
+
 // 1. Synchronous failure and reentrant callbacks must not recurse into another host launch.
 {
     int calls = 0;
-    using var client = NewClient(() =>
+    LauncherInfoWindowClient? owner = null;
+    using var client = owner = NewClient(() =>
     {
         if (++calls < 100)
-            LauncherInfoWindowClient.Current!.Enqueue("ports.done", $"next {calls}", "");
+            owner!.Enqueue("ports.done", $"next {calls}", "");
         throw new IOException("fixture startup failure");
     });
     LauncherRuntime.Settings.Notifications.AvoidFullscreen = true;

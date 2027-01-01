@@ -14,7 +14,7 @@ public sealed partial class MainWindow
     private string? _mpActiveKey;
 
     private void MpRefresh_Click(object sender, RoutedEventArgs e) =>
-        MultiplayerActionAsync("refresh", RefreshListingAsync);
+        MultiplayerActionAsync("refresh", _multiplayer.RefreshAsync);
 
     private void MpClear_Click(object sender, RoutedEventArgs e)
     {
@@ -31,10 +31,15 @@ public sealed partial class MainWindow
 
     private void RefreshMultiplayerRows(bool locked)
     {
-        var list = _multiplayerStore.Snapshot.Servers;
+        var list = _multiplayer.Loading ? Array.Empty<MultiplayerServer>() : _multiplayer.Snapshot.Servers;
         if (_mpRowSource != list)
         {
             MpRows.Children.Clear();
+            if (_mpPreviewServer is { } preview)
+            {
+                if (MultiplayerMedia.RebindPreview(preview, list) is { } current) _mpPreviewServer = current;
+                else ClearMultiplayerPreview();
+            }
             for (int i = 0; i < list.Length; ++i) MpRows.Children.Add(MakeMultiplayerRow(list[i], i));
             _mpRowSource = list;
         }
@@ -43,9 +48,22 @@ public sealed partial class MainWindow
             var server = (MultiplayerServer)row.Tag;
             ((Button)row.Children[0]).IsEnabled = !locked;
             ((Button)row.Children[3]).IsEnabled = !locked;
-            AutomationProperties.SetItemStatus(row.Children[0], server.Key == _mpActiveKey || server == _mpPreviewServer ? MpText("selected") : "");
+            DescribeMultiplayerRow(row, server);
         }
         FilterMultiplayerRows();
+    }
+
+    private void DescribeMultiplayerRow(Grid row, MultiplayerServer server)
+    {
+        var name = (Button)row.Children[0];
+        bool selected = server == _mpPreviewServer;
+        bool preview = !_highContrast && !selected && name.Tag is true;
+        var action = MpText(preview ? "preview" : "details");
+        var status = ((TextBlock)row.Children[2]).Text;
+        var repos = ((TextBlock)row.Children[1]).Text;
+        string label = server.Name + " · " + action + " · " + status + " · " + repos;
+        if (AutomationProperties.GetName(name) != label) DescribeMp(name, label);
+        AutomationProperties.SetItemStatus(name, selected || server.Key == _mpActiveKey ? MpText("selected") : "");
     }
 
     private void FilterMultiplayerRows()
@@ -66,8 +84,8 @@ public sealed partial class MainWindow
             r.Visibility == Visibility.Visible && (MultiplayerServer)r.Tag == selected)) ClearMultiplayerPreview();
         MpEmpty.Visibility = count == 0 ? Visibility.Visible : Visibility.Collapsed;
         MpClear.Visibility = query.Length != 0 ? Visibility.Visible : Visibility.Collapsed;
-        MpEmptyText.Text = MpText(_mpLoading ? "loading" : query.Length != 0 ? "searchEmpty" :
-            _mpUnavailable ? "unavailable" : "empty");
+        MpEmptyText.Text = MpText(_multiplayer.Loading ? "loading" : query.Length != 0 ? "searchEmpty" :
+            _multiplayer.Unavailable ? "unavailable" : "empty");
     }
 
     private Grid MakeMultiplayerRow(MultiplayerServer server, int index)
@@ -88,7 +106,7 @@ public sealed partial class MainWindow
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(factor, GridUnitType.Star) });
         var label = new TextBlock { Text = server.Name, TextTrimming = TextTrimming.CharacterEllipsis,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
-        var name = new Button { Style = style, Content = label, Padding = new Thickness(0),
+        var name = new Button { Style = style, Content = label, Padding = new Thickness(0), Tag = listing?.Media.Available == true,
             HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left };
         var repo = new TextBlock { Text = repos, TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center };
@@ -100,14 +118,12 @@ public sealed partial class MainWindow
             Foreground = new SolidColorBrush(Color.FromArgb(255, 255, 218, 156)) };
         AutomationProperties.SetAutomationId(name, "MultiplayerDetails" + index);
         AutomationProperties.SetAutomationId(choose, "MultiplayerServer" + index);
-        bool preview = !_highContrast && listing?.Media.Available == true;
-        DescribeMp(name, server.Name + " · " + MpText(preview ? "preview" : "details") + " · " + status + " · " + repos);
         DescribeMp(choose, action + " · " + server.Name);
         ToolTipService.SetToolTip(repo, repos);
         ToolTipService.SetToolTip(population, status);
         name.Click += (_, _) =>
         {
-            if (!_highContrast && listing?.Media.Available == true && server != _mpPreviewServer)
+            if (!_highContrast && name.Tag is true && server != _mpPreviewServer)
                 PreviewServer(server);
             else
             {
@@ -128,14 +144,13 @@ public sealed partial class MainWindow
         };
         choose.Click += (_, _) =>
         {
+            if (_mpView != MultiplayerView.Explore || !_multiplayer.Contains(server)) return;
+            if (!details && server.IsOfficial) { OpenMultiplayerView(MultiplayerView.Official); return; }
             PreviewServer(server);
             if (details) { ShowMultiplayerDetails(server); return; }
-            if (server.IsOfficial) { OpenMultiplayerView(MultiplayerView.Official); return; }
             MultiplayerActionAsync("select", async token =>
             {
-                if (!await SaveMultiplayerAsync(s => s with { Selected = server.Key }, token)) return;
-                token.ThrowIfCancellationRequested();
-                if (MpTarget.Key == server.Key && _mpResult is not null) await JoinSelectedMultiplayerAsync(token);
+                if (await _multiplayer.SelectAsync(server, token)) await JoinSelectedMultiplayerAsync(token);
             });
         };
         foreach (var cell in new FrameworkElement[] { name, repo, population, choose })
@@ -196,6 +211,7 @@ public sealed partial class MainWindow
 
     private void ConnectMultiplayerAddress()
     {
+        if (_mpView != MultiplayerView.Explore || !MpConnect.IsEnabled) return;
         string endpoint = MpAddress.Text.Trim();
         if (!MultiplayerServer.IsValidAddress(endpoint)) { SetMultiplayerProblem("badAddress"); return; }
         MultiplayerActionAsync("add", token => AddMultiplayerServerAsync(endpoint, token));

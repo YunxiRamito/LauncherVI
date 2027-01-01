@@ -7,24 +7,45 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0" PrivateAssets="all" />
+    <Compile Include="../../src/Plugins/WidgetGeometry.cs" />
+    <Compile Include="../../src/App/SettingsReload.cs" />
+    <Compile Include="../../src/Launch/GameDirectoryCommand.cs" />
+    <Compile Include="../../src/Workshop/WorkshopRegistryWatch.cs" />
+    <Compile Include="../../src/Theme/ThemeSoundSession.cs" />
+    <Compile Include="../../src/Shell/TrayLifetime.cs" />
+    <Compile Include="../../src/Ai/MigrationRestart.cs" />
+    <Compile Include="../../src/Launch/LaunchPreflightFailure.cs" />
     <Compile Include="../../LauncherVI.PluginApi/Mods.cs" />
     <Compile Include="../../LauncherVI.PluginApi/PluginSettings.cs" />
     <Compile Include="../../LauncherVI.PluginApi/ProcessObserverWorker.cs" />
+    <Compile Include="../../src/Plugins/PluginRescan.cs" />
     <Compile Include="../../src/Plugins/PluginLaunchNotifications.cs" />
+    <Compile Include="../../src/Plugins/CallbackBudget.cs" />
     <Compile Include="../../src/Core/*.cs" />
+    <Compile Include="../../src/Widgets/LauncherWidgetSettings.cs" />
+    <Compile Include="../../src/Widgets/DashboardRefresh.cs" />
     <Compile Include="../../src/Repository/RepositoryIcons.cs" />
     <Compile Include="../../src/Ai/LauncherAiSettings.cs" />
     <Compile Include="../../src/Engine/LauncherJob.cs" />
     <Compile Include="../../src/Engine/LauncherDownloadGate.cs" />
     <Compile Include="../../src/Account/PreferenceRequests.cs" />
+    <Compile Include="../../src/Account/AccountTransition.cs" />
     <Compile Include="../../src/Account/SignInAttempt.cs" />
     <Compile Include="../../src/Launch/GameExitTasks.cs" />
     <Compile Include="../../src/Launch/LaunchStages.cs" />
+    <Compile Include="../../src/Launch/InstallDecision.cs" />
+    <Compile Include="../../src/Shell/WindowChromeState.cs" />
     <Compile Include="../../src/Launch/ShaderOutcome.cs" />
+    <Compile Include="../../src/Launch/LaunchAdmission.cs" />
     <Compile Include="../../src/Launch/LaunchPreparation.cs" />
     <Compile Include="../../src/Launch/GameLaunchFlow.cs" />
+    <Compile Include="../../src/Launch/CustomLaunchFlow.cs" />
+    <Compile Include="../../src/Updates/UpdatePromotion.cs" />
+    <Compile Include="../../src/Updates/UpdateStartup.cs" />
     <Compile Include="../../src/Updates/StartupUpdateCheck.cs" />
     <Compile Include="../../src/Updates/UpdateOperation.cs" />
+    <Compile Include="../../src/Updates/TaskCenterActions.cs" />
     <Compile Include="../../src/Updates/PortUpdateOperations.cs" />
     <Compile Include="../../src/Plugins/PluginEventBus.cs" />
     <Compile Include="../../LauncherVI.PluginApi/LauncherEvents.cs" />

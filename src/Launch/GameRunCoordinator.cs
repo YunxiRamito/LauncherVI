@@ -1,0 +1,207 @@
+using System.Diagnostics;
+using LauncherVI.Engine;
+using LauncherVI.Shared;
+
+namespace LauncherVI;
+
+internal sealed record GameRunRequest(LaunchSessions.Attempt Attempt, LauncherJob Job, string Repo,
+    string Version, string PortDirectory, LaunchPlan Plan, LarpSafeMode.Choice Mode, bool NerrNative,
+    LauncherLarpLaunch.Output? LarpOutput, LaunchParamsSettings Parameters, bool ShowConsole);
+
+internal sealed record GameRunView(Action SafeMode, Action<string> Progress, Action RefreshStop,
+    Func<Task> Dismiss, Action Minimize);
+
+internal sealed record GameRunReporting(Func<bool> Consented, Action<ScoutCaptureFeedback> Feedback,
+    Func<Action, bool> Dispatch, Func<PersonalMetrics, Task> Metrics, Func<StarScoutReportHost> StartScout)
+{
+    internal StarScoutReportHost? Pair(bool backup)
+    {
+        if (!backup || !Consented()) return null;
+        var scout = StartScout();
+        scout.WaitForBackup = true;
+        return scout;
+    }
+
+    internal static PersonalMetrics ConvertSample(BenchmarkTelemetryPayload sample)
+    {
+        // ETW presentation with frame generation can back-calculate an underlying frame rate.
+        // Only show the observed output in that case, never the inferred native value.
+        bool native = sample.CaptureStatus == "ok" && !sample.PresentedAvgFps.HasValue;
+        static string? Known(string? value) => PersonalRunHistory.ValidLabel(value)
+            && value is not ("unknown" or "none") && !value!.Contains('/') ? value : null;
+        return new PersonalMetrics(native ? sample.AvgFps : null, sample.PresentedAvgFps,
+            native ? sample.Low1Fps : null, sample.PeakVramGb, sample.PeakRamGb, sample.StutterPct,
+            native ? sample.EarlyAvgFps : null, native ? sample.LateAvgFps : null,
+            Known(sample.Resolution), Known(sample.Upscaler), Known(sample.FrameGenType), sample.SamplingDurationSec);
+    }
+}
+
+internal sealed record LaunchSaveView(Action<string?> Report, Func<SaveOperationResult?, string> Describe,
+    Func<string, Func<bool>, Task<bool>> Ask, Func<string, Task> Fail, Func<Task> Resume, Action Starting, PrepareCloudSave PrepareCloud);
+
+internal sealed record LaunchPlanView(Func<string, string> Text, Action<string, string?, string?> Report,
+    Func<string, Task> Fail, LarpSafeMode.Prompt Choose,
+    Func<LaunchPlan, LarpSafeMode.Choice, CancellationToken, Task<LaunchPlan?>> Preflight,
+    Func<LaunchPlan, GpuAdapter?, CancellationToken, Task> PrepareHeap,
+    Func<PortLaunchProfile?, string, string> Conflict, Action Cancelled);
+
+internal sealed class GameRunCoordinator(ModuleLifetime lifetime, LaunchSettingsWrites writes,
+    WindowSettings access, LaunchPreparation preparation)
+{
+    private LaunchSessions.Attempt? _attempt;
+    private GameRunSampling? _sampling;
+
+    internal void EnsureWatcher(Func<LaunchSessions.Attempt, Task> fallback) =>
+        _ = lifetime.CompleteAsync("game.interrupted", () =>
+            GameRunSampling.EnsureWatcherAsync(lifetime, _attempt, fallback, _sampling));
+
+    internal async Task LaunchAsync(GameLaunchFlow flow, LaunchStages stages, LauncherJob job,
+        LaunchRequest request, InstalledPort installed, LauncherAdapter? adapter, RepositoryVersion? contract,
+        RepositoryCatalog? catalog, Func<bool> current, LaunchPlanView viewPlan, LaunchRecovery recovery,
+        LaunchSaveView save, LaunchMemory memory, Func<LaunchPlan, string, Task<LaunchSessions.Attempt>> begin,
+        Func<LaunchSessions.Attempt, (GameRunView View, GameRunReporting Reporting)> bind,
+        Func<GameRunRequest, GpuAdapter?, GameRunSampling, FallbackFpsCollector, bool, Task<KnownGoodRun?>?, CloudBackupSession?, StarScoutReportHost?, Task> watch,
+        Func<string> missingWindow, CancellationToken token, MultiplayerLaunch? multiplayer = null)
+    {
+        string repo = request.Repo;
+        stages.EnsureCurrent(token);
+        var selected = await GameLaunchPlanner.SelectAsync(flow, job, repo, access.Current, installed, adapter,
+            contract, catalog?.Find(repo), request.Trial, catalog, access, current, viewPlan.Text, viewPlan.Report,
+            viewPlan.Fail, viewPlan.Choose, viewPlan.Preflight, viewPlan.PrepareHeap, viewPlan.Conflict,
+            viewPlan.Cancelled, token);
+        if (selected == null) return;
+        flow.CheckPlan(selected.Current, token);
+        if (multiplayer is not null && (selected.Prepared.NerrNative || !multiplayer.MatchesExecutable(selected.Plan.Exe) ||
+            !multiplayer.Matches(repo, request.Version, installed)))
+            throw new InvalidOperationException(viewPlan.Text("mprecheck"));
+
+        Task<bool> ApplySaveAsync(LauncherSettings live) => LaunchSavePreparation.PrepareAsync(
+            live, repo, selected.Plan.Env, selected.Plan.Exe, () => access.PersistSaveSelection(live, false), selected.Current,
+            line => job.Log(line), line => job.Log(line, "warn"), save.Report, save.Describe, save.Ask, save.Fail,
+            async () =>
+            {
+                var unchanged = LaunchSavePreparation.TrackSelection(live, repo);
+                await save.Resume();
+                if (!token.IsCancellationRequested && selected.Current() && unchanged()) save.Starting();
+            }, token);
+        CloudBackupSession? backup = null;
+        async Task<bool> PrepareSavesAsync()
+        {
+            if (!await selected.Saves.ApplyAsync(ApplySaveAsync) || !selected.Current()) return false;
+            token.ThrowIfCancellationRequested();
+            var result = await save.PrepareCloud(repo, selected.Plan, request.Operation, selected.Current, token);
+            token.ThrowIfCancellationRequested();
+            if (!selected.Current()) return false;
+            if (result.Stop)
+            {
+                await save.Fail(viewPlan.Text("savesCloudReplaceFailed"));
+                return false;
+            }
+            backup = result.Backup;
+            return true;
+        }
+        var handoff = await selected.HandoffAsync(stages, job, repo, installed, request.Trial, recovery,
+            PrepareSavesAsync,
+            () => memory.PrepareAsync("launch", viewPlan.Text("launchStarting"), token),
+            version => begin(selected.Plan, version), owner => _attempt = owner, token, captureRecovery: multiplayer is null);
+        if (handoff is not { } ready) return;
+        var run = ready.Run;
+        MultiplayerServer? connection = null;
+        if (multiplayer != null)
+        {
+            connection = await multiplayer.ResolveAsync(run.Plan.Exe, selected.Current, token);
+            flow.CheckPlan(selected.Current, token);
+            if (connection == null) throw new InvalidOperationException(viewPlan.Text("mprecheck"));
+        }
+        var (view, reporting) = bind(run.Attempt);
+        StarScoutReportHost? paired = null;
+        lifetime.TryRun("launch.pair-scout", () => paired = reporting.Pair(backup != null));
+        bool started = await StartAsync(run, selected.Current, view, reporting, paired,
+            (owner, fps, observation) => watch(run, selected.Prepared.Gpu, owner, fps,
+                observation == StartupWindowObservation.ExitedBeforeWindow,
+                observation == StartupWindowObservation.Seen ? ready.Capture : null, backup, paired), token, connection, multiplayer);
+        if (!started) throw new System.IO.IOException(missingWindow());
+    }
+
+    private async Task<bool> StartAsync(GameRunRequest request, Func<bool> current, GameRunView view, GameRunReporting reporting, StarScoutReportHost? paired,
+        Func<GameRunSampling, FallbackFpsCollector, StartupWindowObservation, Task> watch,
+        CancellationToken token, MultiplayerServer? connection, MultiplayerLaunch? multiplayer)
+    {
+        var (attempt, job, repo, runVersion, runPortDir, plan, mode, nerrNative, larpOutput, activeParams, showConsole) = request;
+        PreparedLaunch.LogPlan(job, plan);
+        // 日志模式：输出照样回显到这里，同时多开一个命令行窗口显示同一份内容。
+        if (showConsole)
+            job.Log("日志模式：命令行窗口已打开，输出会同时显示在那里");
+        var benchmarkFpsObserver = new FallbackFpsCollector();
+        // stdout may arrive synchronously before TrackGameRunAsync installs the real gate.
+        benchmarkFpsObserver.AttachActivityGate(static () => false);
+
+        var windowObservation = StartupWindowObservation.Unknown;
+        var run = new GameRunSampling(attempt, lifetime, owner => watch(owner, benchmarkFpsObserver, windowObservation));
+        _sampling = run;
+        Process StartProcess()
+        {
+            var environment = LarpSafeMode.EnvironmentFor(plan, mode);
+            if (connection is not null)
+            {
+                environment = LauncherLarpLaunch.MultiplayerEnvironmentFor(plan.Exe, environment,
+                    connection.Address, connection.IsOfficial);
+                if (!current() || !MultiplayerLaunch.Fresh(connection)) throw new OperationCanceledException(token);
+            }
+            return LauncherExe.StartTracked(plan.Exe, plan.Args, plan.Workdir, environment,
+                GameOutput.Route(lifetime,
+                    ("game.safe", line => { if (larpOutput != null && LarpSafeMode.IsBanner(line)) view.SafeMode(); }),
+                    ("game.larp", line => larpOutput?.Observe(line)),
+                    ("game.fps", line => { if (reporting.Consented()) benchmarkFpsObserver.ObserveText(line); }),
+                    ("game.log", job.LogGameOutput),
+                    ("game.progress", view.Progress)), showConsole);
+        }
+        Task<Process?> ObserveChildAsync(Process wrapper, CancellationToken cancellation)
+        {
+            lifetime.TryRun("launch.wrapper-stop", view.RefreshStop);
+            return GameWindowObserver.ObserveNerrGameAsync(wrapper, runPortDir, cancellation);
+        }
+        var started = await GameProcessHandoff.StartAsync(attempt, StartProcess,
+            nerrNative ? ObserveChildAsync : null,
+            game => preparation.ForceStopped || attempt.Abandoned(game),
+            token, TimeProvider.System, current);
+        if (started is not { } game) return false;
+        var (startedProcess, runStartedAt) = game;
+        if (multiplayer != null) _ = lifetime.RunAsync("multiplayer.history", multiplayer.RecordAsync);
+        if (nerrNative) job.Log("已识别 Nerr Native 游戏窗口。");
+        // 采样与退出观察共用同一次启动的版本和结局，准备任务取消不代表游戏已退出。
+        var sampler = LauncherBenchmarkCollector.TrackGameRunAsync(
+            startedProcess,
+            repo,
+            runVersion,
+            LauncherLaunch.DescribeArgv(plan.Args),
+            reporting.Consented,
+            lifetime.Token,
+            benchmarkFpsObserver,
+            plan.Env,
+            activeParams,
+            runStartedAt,
+            run.Outcome,
+            reporting.Feedback, payload => run.QueueMetricsAsync(reporting.Dispatch, () => reporting.Metrics(GameRunReporting.ConvertSample(payload))),
+            reporting.StartScout, paired);
+        _ = run.ObserveSamplerAsync(sampler);
+        lifetime.TryRun("launch.stop-button", view.RefreshStop);
+        lifetime.TryRun("launch.statistics", () =>
+        {
+            if (!writes.TryRecordLaunch())
+                LauncherLog.Write("launch", "游戏已启动，本次启动统计未保存。");
+        });
+        _ = lifetime.RunAsync("launch.telemetry", () =>
+            LauncherTelemetryClient.ReportGameLaunchAsync(repo, LauncherBuildInfo.DisplayVersion, lifetime.Token));
+        job.SetProgress(100, "started", plan.Exe);
+        job.Finish();
+        windowObservation = await GameWindowObserver.ObserveStartupWindowAsync(startedProcess, token);
+        token.ThrowIfCancellationRequested();
+        if (reporting.Consented()) benchmarkFpsObserver.StartupWindow = windowObservation;
+        if (!attempt.OwnsVisible(startedProcess)) return true;
+        await run.CompleteStartupAsync(windowObservation == StartupWindowObservation.ExitedBeforeWindow,
+            () => !preparation.ForceStopped && !attempt.Abandoned(startedProcess) && LauncherProcess.IsRunningNoPump(startedProcess),
+            () => writes.RecordLaunchedDirectory(repo, runPortDir), view.Dismiss, view.Minimize, token);
+        return true;
+    }
+}

@@ -6,11 +6,14 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/Launch/RecoveryReview.cs" />
+    <Compile Include="../../src/Launch/LaunchRequest.cs;../../src/Launch/LaunchAdmission.cs;../../src/Engine/LauncherPortOperation.cs" />
     <Compile Include="../settings-commit/Doubles.cs" />
     <Compile Include="../../src/Engine/LauncherSettings.cs" />
     <Compile Include="../../src/Engine/LauncherSettingsChanges.cs" />
     <Compile Include="../../src/Engine/LauncherUpdates.cs" />
     <Compile Include="../../src/Engine/LauncherRepositoryRegistration.cs" />
+    <Compile Include="../../src/Engine/RepositoryExtras.Profile.cs" />
     <Compile Include="../../src/Engine/LauncherVersionNames.cs" />
     <Compile Include="../../src/Engine/LauncherOptionSets.cs" />
     <Compile Include="../../src/Engine/LauncherPipelineWarmup.cs" />

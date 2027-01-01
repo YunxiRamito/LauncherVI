@@ -35,22 +35,14 @@ public sealed partial class MainWindow
             {
                 ContinueSaveCard.Visibility = Visibility.Collapsed;
                 _spatialCentersValid = false;
-            }, UpdateContinueSaveVisuals, _modules.Token));
+            }, UpdateContinueSaveVisuals, _modules.Save.Token));
     }
 
-    private bool CanShowContinueSaveNow()
-    {
-        if (_launchInFlight || _inlineLaunchLoading || _launchLoadingScreenOpen || GameSettingsSession.IsRunning)
-            return false;
-        if (LaunchButtonNeedsGameDirectory())
-            return false;
-        string? repo = SelectedRepository;
-        if (string.IsNullOrWhiteSpace(repo) || repo == CustomRepositoryId)
-            return false;
-        var installed = _settingsSession.Current.FindInstalled(repo);
-        string wanted = RepositoryPickerPanel.SelectedVersion;
-        return BlockedLaunchVersion(repo, wanted) is null && RepositoryInstallAction(installed, wanted) is null;
-    }
+    private bool CanShowContinueSaveNow() => LaunchRequest.CanContinue(
+        new(SelectedRepository, RepositoryPickerPanel.SelectedVersion), CustomRepositoryId,
+        _launchInFlight || _inlineLaunchLoading || _launchLoadingScreenOpen || _settingsSession.Game.IsRunning,
+        _settingsSession.Current, LaunchButtonNeedsGameDirectory,
+        (repo, version) => BlockedLaunchVersion(repo, version) != null);
 
     private string ContinueSourceLabel(LauncherSaves.SlotChoice choice) =>
         _continueSave.Options.Any(other => !ReferenceEquals(choice, other) &&

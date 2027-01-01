@@ -25,6 +25,7 @@ public sealed partial class MainWindow
     private ReturnHint _mpHintTarget;
     private Storyboard? _mpHintFade;
     private bool _mpAnimating, _mpFocusPending;
+    private int _mpViewGeneration;
     private MultiplayerView _mpReturnTo;
 
     private static void DescribeMp(FrameworkElement target, string name)
@@ -84,7 +85,9 @@ public sealed partial class MainWindow
         {
             // A theme change or closing an overlay can restore this page
             // without running the normal navigation storyboard.
-            _ = RevealLatePosterAsync(MountPoster());
+            if (MountPoster() is { } poster)
+                _ = _modules.Theme.RunAsync("multiplayer.poster.reveal", () => RevealLatePosterAsync(poster));
+            else MultiplayerPane.Background = MpArtHost.Background;
         }
         foreach (var button in new[] { MultiplayerJoin, MpConnect })
         {
@@ -115,11 +118,9 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(MpSearch, MpSearch.PlaceholderText);
         AutomationProperties.SetName(MpAddress, MpText("address"));
         AutomationProperties.SetName(MpConnect, MpText("connect"));
-        if (!PosterMotionEnabled && _mpPreviewServer is { } selected && (_mpPreview?.HasVideo == true || _mpLoadingTrailer))
-        {
-            _mpPreview?.SetPlayback(false);
+        if (!PosterMotionEnabled && _mpPreviewServer is { } selected &&
+            (_mpLoadingTrailer || !_mpPreviewPending && _mpPreview?.HasVideo == true))
             PreviewServer(selected, posterOnly: true);
-        }
         if (!PosterMotionEnabled)
         {
             _mpPoster?.FinishBackgroundFade();
@@ -133,16 +134,20 @@ public sealed partial class MainWindow
         if (!_mpAnimating || !PosterMotionEnabled) PresentMultiplayer(immediate: true);
     }
 
-    private MultiplayerPoster MountPoster()
+    private MultiplayerPoster? MountPoster()
     {
         if (_mpPoster is not null) return _mpPoster;
-        _mpPoster = new MultiplayerPoster();
-        MpArtHost.OpacityTransition = null;
-        MpArtHost.Opacity = 0;
-        MpArtHost.Children.Add(_mpPoster.Surface);
-        MpArtHost.Visibility = Visibility.Visible;
-        TitleBarContainer.SizeChanged += MultiplayerTitle_SizeChanged;
-        UpdatePosterInsets();
+        // A failed Win2D host must not interrupt navigation or joining a server.
+        if (!_modules.Theme.TryRun("multiplayer.poster.mount", () =>
+        {
+            _mpPoster = new MultiplayerPoster(_modules.Theme);
+            MpArtHost.OpacityTransition = null;
+            MpArtHost.Opacity = 0;
+            MpArtHost.Children.Add(_mpPoster.Surface);
+            MpArtHost.Visibility = Visibility.Visible;
+            TitleBarContainer.SizeChanged += MultiplayerTitle_SizeChanged;
+            UpdatePosterInsets();
+        })) _modules.Theme.Cleanup("multiplayer.poster.unmount", ReleasePoster);
         return _mpPoster;
     }
 
@@ -173,22 +178,23 @@ public sealed partial class MainWindow
 
     private void ReleasePoster()
     {
-        if (_mpPoster is null) return;
-        TitleBarContainer.SizeChanged -= MultiplayerTitle_SizeChanged;
+        if (_mpPoster is not { } poster) return;
+        _mpPoster = null;
+        poster.Dispose();
+        _modules.Theme.Cleanup("multiplayer.poster.title", () => TitleBarContainer.SizeChanged -= MultiplayerTitle_SizeChanged);
         MpArtHost.Visibility = Visibility.Collapsed;
         MpArtHost.OpacityTransition = null;
         MpArtHost.Opacity = 0;
-        _mpPoster.Dispose();
         MpArtHost.Children.Clear();
-        _mpPoster = null;
     }
 
     private void StopMultiplayerPresentation()
     {
-        StopPosterAnimation();
-        ClearOfficialMedia();
-        ClearMultiplayerPreview(immediate: true);
-        ReleasePoster();
+        ++_mpViewGeneration;
+        _modules.Theme.Cleanup("multiplayer.poster.stop", StopPosterAnimation);
+        _modules.Theme.Cleanup("multiplayer.official.stop", () => ClearOfficialMedia());
+        _modules.Theme.Cleanup("multiplayer.preview.stop", () => ClearMultiplayerPreview(immediate: true));
+        _modules.Theme.Cleanup("multiplayer.poster.release", ReleasePoster);
         MpBackShade.Visibility = Visibility.Collapsed;
         _mpView = MultiplayerView.Choice;
         ShowReturnHint(false);
@@ -328,7 +334,7 @@ public sealed partial class MainWindow
     private void OpenMultiplayerView(MultiplayerView view)
     {
         if (!MpVisible || MainInteractionBlocked || view == _mpView) return;
-        if (_mpWorking)
+        if (_multiplayer.Working)
         {
             if (view == MultiplayerView.Choice) MpError("busy");
             return;
@@ -338,7 +344,10 @@ public sealed partial class MainWindow
         _mpHover = null;
         if (view != MultiplayerView.Explore && _mpPreviewServer is not null) ClearMultiplayerPreview();
         if (_mpView == MultiplayerView.Official) ClearOfficialMedia(returning: true);
+        // A quick re-entry can reverse the closing clip before the old background was dropped.
+        if (view == MultiplayerView.Official && _mpFrame.Official > 0) _mpPoster?.DropOfficialBackground();
         _mpView = view;
+        ++_mpViewGeneration;
         _mpFocusPending = true;
         if (view == MultiplayerView.Choice)
         {
@@ -346,11 +355,7 @@ public sealed partial class MainWindow
             MpAddress.Text = "";
             MpProblem.Visibility = Visibility.Collapsed;
         }
-        if (view != MultiplayerView.Choice && !_mpLoading && _mpSession is { } session)
-        {
-            var token = session.Token;
-            _ = _modules.GameLaunch.RunAsync("multiplayer.select", () => InspectMultiplayerAsync(token));
-        }
+        _multiplayer.SelectView(view == MultiplayerView.Official);
         PaintMultiplayer();
         PresentMultiplayer();
     }
@@ -502,10 +507,10 @@ public sealed partial class MainWindow
         if ((_mpView == MultiplayerView.Choice ? MpChoice : _mpView == MultiplayerView.Official ? MpLaunch : MpDirectory).Opacity < .65) return;
         _mpFocusPending = false;
         _spatialCentersValid = false;
-        var expected = _mpView;
+        var generation = _mpViewGeneration;
         DispatcherQueue.TryEnqueue(() =>
         {
-            if (MpVisible && _mpView == expected && !MainInteractionBlocked && focus.IsEnabled && focus.IsLoaded)
+            if (MpVisible && _mpViewGeneration == generation && !MainInteractionBlocked && focus.IsEnabled && focus.IsLoaded)
                 focus.Focus(FocusState.Programmatic);
         });
 

@@ -45,8 +45,8 @@ public sealed partial class SettingsPane
     internal void SelectAiIntegrationCategory() => OpenProtocolCategory(AiIntegrationButton);
     internal void SelectAboutCategory() => OpenProtocolCategory(AboutButton);
 
-    internal Task<string> RequestRepositoryUninstallAsync(string repoId) =>
-        EnsureRepositoryManagePane().RequestUninstallByRepoAsync(repoId);
+    internal Task<string> RequestRepositoryUninstallAsync(string repoId, CancellationToken token) =>
+        EnsureRepositoryManagePane().RequestUninstallByRepoAsync(repoId, token);
 
     internal void OpenWorkshopCategoryFiltered(string kind)
     {

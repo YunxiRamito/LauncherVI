@@ -5,62 +5,12 @@ namespace LauncherVI;
 
 public sealed partial class MainWindow
 {
-    private CancellationTokenSource? _serverPoll;
-    private ScoutOnlineSnapshot? _serverOnline;
-    private Dictionary<string, ScoutServerMetrics> _metrics = [];
-    private bool _serversLoading, _serversChecked, _sourcesExpanded;
+    private readonly ScoutServerSession _servers;
+    private bool _sourcesExpanded;
 
-    private void SyncServerPolling(bool force = false)
-    {
-        bool show = !_closed && !PreferencesPane.IsOpen && _visiblePage == ShellPage.Launch && _scoutSection == ScoutSection.Servers;
-        if (show && !force && _serverPoll is not null) return;
-        _serverPoll?.Cancel();
-        _serverPoll = null;
-        _serversLoading = false;
-        if (!show) return;
-        _serverPoll = CancellationTokenSource.CreateLinkedTokenSource(_modules.Token);
-        _ = PollServersAsync(_serverPoll, force);
-    }
-
-    private async Task PollServersAsync(CancellationTokenSource owner, bool force)
-    {
-        using (owner)
-        try
-        {
-            while (!owner.IsCancellationRequested)
-            {
-                if (!_hiddenInTray && !_hostWindowState.IsMinimized)
-                {
-                    _serversLoading = force || !_serversChecked;
-                    if (_serversLoading) UpdateDatabaseStatus();
-                    var online = ScoutServers.LoadAsync(owner.Token);
-                    var metrics = ScoutServerMetrics.LoadAsync(owner.Token);
-                    try
-                    {
-                        await Task.WhenAll(online, metrics);
-                    }
-                    catch (Exception error) when (!owner.IsCancellationRequested)
-                    {
-                        Engine.LauncherLog.Write("scout-servers", error.GetType().Name);
-                    }
-                    if (owner.IsCancellationRequested || _closed) return;
-                    _serverOnline = online.IsCompletedSuccessfully ? online.Result : null;
-                    _metrics = metrics.IsCompletedSuccessfully ? metrics.Result : [];
-                    _serversLoading = false;
-                    _serversChecked = true;
-                    force = false;
-                    UpdateDatabaseStatus();
-                    UpdateServerCards();
-                }
-                await Task.Delay(ScoutServers.RefreshInterval, owner.Token);
-            }
-        }
-        catch (OperationCanceledException) when (owner.IsCancellationRequested) { }
-        finally
-        {
-            if (_serverPoll == owner) _serverPoll = null;
-        }
-    }
+    private void SyncServerPolling(bool force = false) =>
+        _servers.Show(!_closed && !PreferencesPane.IsOpen && _visiblePage == ShellPage.Launch &&
+            _scoutSection == ScoutSection.Servers, force);
 
     private static string MetricBytes(double? bytes, bool rate = false)
     {
@@ -91,11 +41,11 @@ public sealed partial class MainWindow
         if (_scoutSection != ScoutSection.Servers || _sourcesToggle is null) return;
         bool shortPane = DatabaseHost.ActualHeight < 445;
         var stack = new StackPanel { Spacing = shortPane ? 8 : 12 };
-        var online = _serverOnline;
+        var online = _servers.Online;
         string pending = Db("Loading");
         var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
         header.Children.Add(DbText(Db("Online"), 15, bold: true));
-        var total = DbText(online is null ? Db(_serversChecked ? "OnlineFailed" : "Loading") : DbNumber(online.Total),
+        var total = DbText(online is null ? Db(_servers.Checked ? "OnlineFailed" : "Loading") : DbNumber(online.Total),
             online is null ? 13 : 22, bold: online is not null);
         total.Foreground = DbBrush("GreetingAccentBrush");
         header.Children.Add(total);
@@ -112,7 +62,7 @@ public sealed partial class MainWindow
             if (i % cols == 0) cards.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             var panel = new StackPanel { Spacing = shortPane ? 3 : 6 };
             panel.Children.Add(DbText(Db(key), 15, bold: true, wrap: true));
-            if (_metrics.TryGetValue(id, out var m))
+            if (_servers.Metrics.TryGetValue(id, out var m))
             {
                 void Pair(string name, string value)
                 {
@@ -145,7 +95,7 @@ public sealed partial class MainWindow
                 Pair(Db("Uploaded"), MetricBytes(m.Uploaded));
                 panel.Children.Add(DbText(Db("MonitorStale") + "  " + m.Sampled.ToLocalTime().ToString("T"), 11, muted: true, wrap: true));
             }
-            else panel.Children.Add(DbText(_serversChecked ? Db("MonitorUnavailable") : pending, 13, muted: true, wrap: true));
+            else panel.Children.Add(DbText(_servers.Checked ? Db("MonitorUnavailable") : pending, 13, muted: true, wrap: true));
             DbPlace(cards, DbCard(panel, 10), i % cols, i / cols);
         }
         stack.Children.Add(cards);

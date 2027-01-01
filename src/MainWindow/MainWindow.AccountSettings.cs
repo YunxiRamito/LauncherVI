@@ -2,11 +2,11 @@ namespace LauncherVI;
 
 public sealed partial class MainWindow
 {
-    private readonly AccountPreferences _preferences = new();
+    private readonly AccountPreferences _preferences;
 
     private void AccountPreferencesLoadRequested(object? sender, EventArgs args)
     {
-        if (_account is null || LauncherOnlineStatus.AccountsDisabled)
+        if (_identity.DisplayedUid(_account) == null || _preferences.AccountsDisabled)
         {
             PreferencesPane.SetAccountPreferences(null);
             return;
@@ -21,20 +21,19 @@ public sealed partial class MainWindow
 
     private void RequestPreferences(LauncherAccountPreferenceSelection? selection, bool background, bool force = false)
     {
-        if (_closed || _account is null) return;
-        long uid = _account.Uid;
+        if (_closed || _identity.DisplayedUid(_account) is not { } uid) return;
+        var login = _identity.LoginIdentity;
         _ = _modules.Account.RunAsync("account.preferences.request", () => _preferences.RequestAsync(
             selection, background, force, PreferencesPane.IsOpen,
-            () => !_closed && _account?.Uid == uid && LauncherAccountClient.CurrentSession.Uid == uid,
+            () => !_closed && _identity.DisplayedUid(_account) == uid,
             () => PreferencesPane.SetAccountPreferencesSaving(true,
                 _text.Get(selection is null ? "accountPreferenceLoading" : "accountPreferenceSaving")),
             saved =>
             {
-                _account = _account! with { DanmakuStyle = saved.DanmakuStyle };
-                _wornRankTags = saved.Preferences.RankTags;
-                UpdateAccountDisplay();
+                if (_identity.ApplyPreferences(login, saved.DanmakuStyle, saved.Preferences.RankTags))
+                    UpdateAccountDisplay();
             },
-            result => ApplyAccountPreferences(result, !background || !PreferencesPane.AccountPreferencesDirty,
+            result => ApplyAccountPreferences(login, result, !background || !PreferencesPane.AccountPreferencesDirty,
                 selection is null ? null : _text.Get("accountPreferenceSaved")),
             failure =>
             {
@@ -47,30 +46,21 @@ public sealed partial class MainWindow
                 if (selection is null) PreferencesPane.SetAccountPreferences(null, status);
                 else PreferencesPane.SetAccountPreferencesSaving(false, status);
             },
-            failed => _modules.Account.RunAsync("account.preferences.renew", () => HandlePluginAuthRejectedAsync(failed, _modules.Token)),
-            () => RefreshAccountPreferences(force: true), _modules.Token));
+            failed => _modules.Account.RunAsync("account.preferences.renew", () => HandlePluginAuthRejectedAsync(failed, _modules.Account.Token)),
+            () => RefreshAccountPreferences(force: true), _modules.Account.Token));
     }
 
     /// <summary>
     /// 把一份偏好落到界面：弹幕样式、昵称旁的徽章、设置页的控件。
     /// <paramref name="pushToPane"/> 为假时只更新主窗口，不动玩家正在编辑的那张卡。
     /// </summary>
-    private void ApplyAccountPreferences(LauncherAccountPreferencesResponse result, bool pushToPane, string? status = null)
+    private void ApplyAccountPreferences(object login, LauncherAccountPreferencesResponse result, bool pushToPane, string? status = null)
     {
-        if (_account is null) return;
-
-        // RankTags = 账号**拥有**的（用于设置页列可选）；装备的那几个单独记在 _wornRankTags。
-        // null 表示站点自动档 —— 别拿它去覆盖装备列表，否则界面会把全部称号都挂上。
-        LauncherDanmakuStyle? style = LauncherAccountClient.StyleFromPreferences(result);
-        _account = _account with
-        {
-            RankTags = result.RankTags,
-            DanmakuStyle = style ?? _account.DanmakuStyle,
-        };
-        _wornRankTags = result.Preferences.RankTags;
+        if (!_identity.ApplyPreferences(login, LauncherAccountClient.StyleFromPreferences(result),
+            result.Preferences.RankTags, result.RankTags)) return;
         RefreshNicknameRankBadges();
         RefreshDanmakuBrushes();
-        PreferencesPane.SetAccountDanmakuStyle(_account.DanmakuStyle);
+        PreferencesPane.SetAccountDanmakuStyle(_account?.DanmakuStyle);
         if (pushToPane)
             PreferencesPane.SetAccountPreferences(result, status);
     }

@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.IO;
 using System.Numerics;
-using LauncherVI.Engine;
 using Microsoft.Graphics.Canvas;
 using Microsoft.Graphics.Canvas.Brushes;
 using Microsoft.Graphics.Canvas.Geometry;
@@ -15,6 +14,7 @@ namespace LauncherVI;
 internal sealed class MultiplayerPoster : IDisposable
 {
     internal CanvasControl Surface { get; } = new() { IsHitTestVisible = false };
+    private readonly ModuleLifetime _theme;
     private readonly TaskCompletionSource _firstPaint = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal Task FirstPaint => _firstPaint.Task;
     private Artwork? _art;
@@ -35,8 +35,9 @@ internal sealed class MultiplayerPoster : IDisposable
     internal bool Ready => _art is not null;
     private static Color Ink(byte a = 255) => Color.FromArgb(a, 29, 16, 49);
 
-    internal MultiplayerPoster()
+    internal MultiplayerPoster(ModuleLifetime theme)
     {
+        _theme = theme;
         Surface.ClearColor = Ink();
         Surface.CreateResources += Create;
         Surface.Draw += Draw;
@@ -89,7 +90,8 @@ internal sealed class MultiplayerPoster : IDisposable
     internal void FinishBackgroundFade()
     {
         if (_backgroundStart == 0) return;
-        Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= FadeBackground;
+        _theme.Cleanup("multiplayer.background.stop", () =>
+            Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= FadeBackground);
         _backgroundStart = 0;
         _backgroundOpacity = 1;
         if (!_closed) Surface.Invalidate();
@@ -98,21 +100,26 @@ internal sealed class MultiplayerPoster : IDisposable
     internal void DropOfficialBackground()
     {
         FinishBackgroundFade();
-        _officialBackground?.Dispose();
+        var previous = _officialBackground;
         _officialBackground = null;
+        if (previous is not null) _theme.Cleanup("multiplayer.background.release", previous.Dispose);
         if (!_closed) Surface.Invalidate();
     }
 
     private void Create(CanvasControl canvas, CanvasCreateResourcesEventArgs args)
     {
+        if (_closed) return;
         DropOfficialBackground();
+        // Geometry and brushes from an old device cannot survive a failed reload.
+        _art?.Dispose();
+        _art = null;
         args.TrackAsyncAction(LoadAsync(canvas, ++_generation).AsAsyncAction());
     }
 
     private async Task LoadAsync(CanvasControl canvas, int generation)
     {
         var device = canvas.Device;
-        Artwork? next = new();
+        Artwork? next = new(_theme);
         async Task Load(string name, Action<CanvasBitmap> set)
         {
             var image = await CanvasBitmap.LoadAsync(device,
@@ -140,7 +147,7 @@ internal sealed class MultiplayerPoster : IDisposable
             // A missing illustration must not block repository or server selection.
             if (!_closed && generation == _generation)
             {
-                LauncherLog.Write("ui", $"Multiplayer artwork: {ex.GetType().Name}");
+                _theme.Report("multiplayer.poster.load", ex);
                 _firstPaint.TrySetResult();
             }
         }
@@ -166,7 +173,7 @@ internal sealed class MultiplayerPoster : IDisposable
 
     // Geometry and brushes live with the CanvasDevice. Drawing a new frame changes
     // brush endpoints and masks without decoding or recolouring any bitmap on the CPU.
-    private sealed class Artwork : IDisposable
+    private sealed class Artwork(ModuleLifetime theme) : IDisposable
     {
         private readonly List<IDisposable> _resources = [];
         internal CanvasBitmap Coast = null!, DuskSky = null!, Letters = null!, Shores = null!,
@@ -266,7 +273,7 @@ internal sealed class MultiplayerPoster : IDisposable
 
         public void Dispose()
         {
-            foreach (var resource in _resources) resource.Dispose();
+            foreach (var resource in _resources) theme.Cleanup("multiplayer.artwork.release", resource.Dispose);
             _resources.Clear();
         }
     }
@@ -408,12 +415,12 @@ internal sealed class MultiplayerPoster : IDisposable
     {
         if (_closed) return;
         _closed = true;
-        DropOfficialBackground();
         _firstPaint.TrySetResult();
         ++_generation;
-        Surface.Draw -= Draw;
-        Surface.CreateResources -= Create;
-        Surface.RemoveFromVisualTree();
+        DropOfficialBackground();
+        _theme.Cleanup("multiplayer.poster.draw", () => Surface.Draw -= Draw);
+        _theme.Cleanup("multiplayer.poster.resources", () => Surface.CreateResources -= Create);
+        _theme.Cleanup("multiplayer.poster.detach", Surface.RemoveFromVisualTree);
         _art?.Dispose();
         _art = null;
     }

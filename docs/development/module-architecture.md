@@ -45,17 +45,17 @@ Core 不引用 WinUI、窗口、引擎或具体业务实现。应用装配层创
 
 | 模块 | 负责的决策与写入 | 从这里开始 |
 | --- | --- | --- |
-| Account | 登录、续期、退出和账号偏好。请求绑定登录会话与线路，迟到响应不能覆盖新选择。 | [Account](../../src/Account/)、[账号客户端](../../src/Shared/LauncherAccountClient.cs) |
-| GameLaunch | 启动预检、部署与编译顺序、进程交接、采样、停止、退出和重试。负责联机服务器选择、SixM 组件及启动目标复查。Ursa 资源仍由 Workshop 管理。准备中断后仍跟踪已启动的游戏，按进程的实际结果记录退出。 | [启动流程](../../src/Launch/GameLaunchFlow.cs)、[服务器列表](../../src/Launch/MultiplayerStore.cs)、[联机组件](../../src/Launch/MultiplayerComponentInstaller.cs)、[运行采样](../../src/Launch/GameRunSampling.cs)、[退出流程](../../src/Launch/GameExitFlow.cs) |
+| Account | 登录、续期、退出和账号偏好。联机授权跟随同次登录续期。请求绑定登录会话与线路，迟到响应不能覆盖新选择。 | [Account](../../src/Account/)、[账号客户端](../../src/Shared/LauncherAccountClient.cs) |
+| GameLaunch | 启动预检、部署与编译顺序、进程交接、采样、停止、退出和重试。准备中断后仍跟踪已启动的游戏，按进程的实际结果记录退出。管理联机选择、SixM 文件对与启动前复查。 | [启动流程](../../src/Launch/GameLaunchFlow.cs)、[联机](../../src/Launch/MultiplayerSession.cs)、[运行采样](../../src/Launch/GameRunSampling.cs)、[退出流程](../../src/Launch/GameExitFlow.cs) |
 | Save | 存档组、继续游戏选档、本地与云端备份、恢复和按账号授权。在线启动前校对最新进度，确认替换后复用启动租约执行单槽事务并重建基线。正常退出后只处理本次变化的最新槽。 | [Save](../../src/Save/)、[启动校对](../../src/Save/CloudSaveLaunch.cs)、[LauncherSaves](../../src/Engine/LauncherSaves.cs)、[云存档客户端](../../src/Shared/LauncherCloudSaveClient.cs) |
-| Workshop | 工坊分发、安装登记、依赖、传输、升级和卸载。按发布清单核对组件权限，更新前由 Mod 识别应保留的玩家配置。接收方刷新失败不得改变已完成的检查或安装结果。 | [模组包部署](../../src/Workshop/LauncherWorkshopStore.Packs.cs)、[检查与进度](../../src/Workshop/WorkshopUpdateNotifications.cs)、[安装通知](../../src/Workshop/WorkshopInstallNotifications.cs)、[设置页订阅](../../src/Settings/SettingsPane.WorkshopBindings.cs) |
+| Workshop | 工坊分发、安装登记、依赖、传输、升级和卸载。负责 Ursa 新旧布局归属、冲突与迁移。按发布清单核对组件权限，更新前由 Mod 识别应保留的玩家配置。接收方刷新失败不得改变已完成的检查或安装结果。 | [模组包部署](../../src/Workshop/LauncherWorkshopStore.Packs.cs)、[检查与进度](../../src/Workshop/WorkshopUpdateNotifications.cs)、[安装通知](../../src/Workshop/WorkshopInstallNotifications.cs)、[设置页订阅](../../src/Settings/SettingsPane.WorkshopBindings.cs) |
 | Mod | Mod 的启停、配置、目标归属、合并与冲突处理。多个设置入口共用同一配置会话和文件校验。 | [Mod](../../src/Mod/)、[菜单绑定](../../src/Workshop/ModMenu.Bindings.cs)、[文件合并](../../src/Engine/LauncherModMerge.cs) |
 | Repository | 端口目录、版本、契约、安装登记与部署。向启动流程返回已核对的构建。 | [Repository](../../src/Repository/)、[部署](../../src/Engine/RepositoryDeployment.cs) |
-| Theme | 外观、主题包、播放与预览。窗口按本次操作提交变更，MCP 提交前核对读取版本。先替换主文件，成功后才轮换备份。 | [外观会话](../../src/Theme/LauncherAppearanceSession.cs)、[共享写入](../../src/Settings/LauncherAppearance.Commit.cs)、[外观绑定](../../src/MainWindow/MainWindow.Themes.cs) |
-| Plugin | 插件发现、授权、加载、事件和卸载。维护公开扩展契约。 | [Plugins](../../src/Plugins/)、[PluginApi](../../LauncherVI.PluginApi/) |
+| Theme | 外观、主题包、播放与预览。联机海报和播放器只管理展示，切页后释放。窗口按本次操作提交变更，MCP 提交前核对读取版本。先替换主文件，成功后才轮换备份。 | [外观会话](../../src/Theme/LauncherAppearanceSession.cs)、[共享写入](../../src/Settings/LauncherAppearance.Commit.cs)、[外观绑定](../../src/MainWindow/MainWindow.Themes.cs)、[联机预览](../../src/Theme/MultiplayerPreview.cs) |
+| Plugin | 插件发现、授权、加载、事件、独立进程通信和卸载。维护公开扩展契约。 | [Plugins](../../src/Plugins/)、[PluginApi](../../LauncherVI.PluginApi/) |
 | Update | 启动器更新发现、下载、验签、安装交接与回滚。手动与后台下载在交接前复核网络会话。端口和工坊仍各自决定版本及安装规则。 | [包传输](../../src/Updates/UpdatePackageTransfer.cs)、[更新库与助手](../../Updates/) |
 | AI | 对话、工具参数、权限与输出裁剪。工具操作复用目标模块的同一写入入口和确认规则。 | [Ai](../../src/Ai/)、[MCP](../../src/Mcp/) |
-| Connection | 网络状态、来源选择、离线切换和网络会话取消。工具写入核验通过后才切换本进程的代理。窗口重载只读配置，不推进备份。 | [连接设置](../../src/Connection/LauncherConnectionSettings.cs)、[网络会话](../../src/Connection/OnlineOperation.cs) |
+| Connection | 公共服务器目录可读镜像，受限连接与白名单申请仅走主站。媒体只从受信站点匿名限量读取。网络状态、来源选择、离线切换和网络会话取消。工具写入核验通过后才切换本进程的代理。窗口重载只读配置，不推进备份。 | [联机请求](../../src/Connection/MultiplayerClient.cs)、[媒体下载](../../src/Connection/MultiplayerMediaClient.cs)、[连接设置](../../src/Connection/LauncherConnectionSettings.cs)、[网络会话](../../src/Connection/OnlineOperation.cs) |
 | Widgets | 小组件的实例、布局、显示状态和交互。插件提供的小组件仍由 Plugin 核对加载权限。 | [Widgets](../../src/Widgets/)、[主页绑定](../../src/MainWindow/MainWindow.HomeCanvas.cs) |
 
 目录名可沿用现有拼写。新增逻辑优先放进负责的模块。旧实现按实际改动迁移，保留设置格式、路径保护、授权提示和失败补偿。仅拆分 `partial` 文件无法建立独立的状态所有权。
@@ -71,4 +71,8 @@ Core 不引用 WinUI、窗口、引擎或具体业务实现。应用装配层创
 
 ## 隔离的限制
 
-进程内的异常处理无法恢复死锁、原生崩溃或任意第三方代码造成的破坏。默认严格模式阻止 DLL 入口。用户明确授权并重启后，兼容插件仍在启动器进程内执行。撤销后停止加载新 DLL，已经加载的代码需要重启才能卸载。不能把受控子进程的回收能力推及进程内插件。
+默认由宿主渲染声明式组件。已启用的代码插件各用独立工作进程，包括内置原生弹幕。工作进程失联时回收该实例，禁止自动切换至进程内执行。进程隔离用于控制故障影响范围，无法提供完整安全沙箱。
+
+设置 `LAUNCHER_VI_DECLARATIVE_ONLY=1` 或插件设置读取失败时，[启动策略](../../src/Plugins/PluginStartupPolicy.cs) 只允许声明式入口。初载、重载和热替换均须执行同一检查。
+
+[插件宿主](../../src/Plugins/LauncherPluginHost.cs) 在用户确认风险、重启并通过身份授权核对后，允许指定插件在自己的工作进程中提前启动 WinUI。此时插件构造、初始化和组件枚举均在子进程 UI 线程执行。内置弹幕沿用默认路径。授权缺失、损坏或撤销时使用默认隔离路径。兼容模式会增加资源开销，无法支持直接修改启动器对象或依赖宿主内存地址的插件。插件仍可访问当前用户有权访问的文件。

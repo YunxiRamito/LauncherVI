@@ -319,6 +319,29 @@ internal static class AiResponseChecks
         const string heartbeat = ": keep-alive\n\n";
         const string tool = "event: tool_calls\ndata: {\"tool_calls\":[{\"id\":\"x\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}\n\n";
         var seen = new List<AiStreamEventKind>();
+        foreach (string phase in new[] { "headers", "delta", "error", "finish", "close" })
+        {
+            using var lifetime = new CancellationTokenSource();
+            int sends = 0, delivered = 0;
+            bool current = true, sessionCancelled = false;
+            try
+            {
+                await AiResponseReader.RunOfficialAsync(origins, (_, emit) =>
+                {
+                    sends++;
+                    if (phase == "delta") emit(new(AiStreamEventKind.Delta, DeltaText: "first"));
+                    if (phase == "finish") emit(new(AiStreamEventKind.Done));
+                    if (phase == "close") lifetime.Cancel();
+                    else current = false;
+                    if (phase == "headers") throw new IOException();
+                    if (phase != "finish") emit(new(phase == "error" ? AiStreamEventKind.Error : AiStreamEventKind.Done));
+                    return Task.CompletedTask;
+                }, _ => delivered++, lifetime.Token, () => current);
+            }
+            catch (OperationCanceledException) { sessionCancelled = true; }
+            check(sessionCancelled && sends == 1 && delivered == (phase is "delta" or "finish" ? 1 : 0),
+                "Stale official stream stops before retry or delivery at " + phase);
+        }
         int attempts = 0;
         await AiResponseReader.RunOfficialAsync(origins, async (_, emit) =>
         {

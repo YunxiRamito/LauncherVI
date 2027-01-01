@@ -21,6 +21,7 @@ public sealed partial class LaunchParamsPane : UserControl
     private GameDirectoryAccess _directoryAccess = null!;
     private RepositoryAccess _repos = null!;
     private GameSettingControls _gameControls = null!;
+    private readonly GameSettingsSession.Subscription _gameSubscription = new();
     private WindowSettings _access = null!;
     internal void AttachServices(GameDirectoryAccess directoryAccess, RepositoryAccess repos, WindowSettings access)
     {
@@ -28,6 +29,7 @@ public sealed partial class LaunchParamsPane : UserControl
         _repos = repos;
         _access = access;
         _gameControls = new(access);
+        if (IsLoaded) _gameSubscription.Bind(access.Game, SessionChanged);
     }
 
     internal LauncherDialogTheme DialogTheme { get; set; }
@@ -86,11 +88,11 @@ public sealed partial class LaunchParamsPane : UserControl
             LauncherButtonMotion.AttachFade(ProfileShareText);
             LauncherButtonMotion.AttachFade(ProfileQuickText);
         }
-        Loaded += (_, _) => GameSettingsSession.Changed += SessionChanged;
+        Loaded += (_, _) => _gameSubscription.Bind(_access?.Game, SessionChanged);
         Unloaded += (_, _) =>
         {
             FlushPendingTextEdits();
-            GameSettingsSession.Changed -= SessionChanged;
+            _gameSubscription.Clear();
             CancelPendingProfileRows();
             CancelKeybindCapture(playSound: false);
         };
@@ -892,7 +894,7 @@ public sealed partial class LaunchParamsPane : UserControl
             (Brush)Resources["PaneTextBrush"],
             (Brush)Resources["PaneMutedBrush"],
             (Brush)Resources["PaneAccentBrush"],
-            LauncherDialogTheme.RoundedFromResources());
+            LauncherCornerStyle.RoundedFor(this));
         if (repo == LauncherLocalRepository.Id)
         {
             string executable = settings.Ui.CustomRepositoryExecutable;

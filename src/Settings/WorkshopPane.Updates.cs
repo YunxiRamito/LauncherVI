@@ -196,7 +196,7 @@ public sealed partial class WorkshopPane
                         return (false, T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。"));
                     string titleText = update.Item.LocalizedTitle(_language);
                     using var taskHandle = coordinator.Track("mod", titleText, update.Build.Repo, update.Build.Repo);
-                    using var downloadScope = LauncherDownloadGate.Bind(taskHandle.Id);
+                    using var downloadScope = taskHandle.BindDownload();
                     using var modCts = CancellationTokenSource.CreateLinkedTokenSource(transfer.Token, taskHandle.Token);
                     taskHandle.ReportQueued(T("updatesQueued", "排队中"));
                     IDisposable? slot = null;
@@ -210,11 +210,9 @@ public sealed partial class WorkshopPane
                         transfer.ActiveUpdate = update;
                         transfer.Stage($"{titleText} · {update.Build.Repo}", index, selected.Length);
                         var picker = new ModRepoPickerResult(true, false, [update.Build], []);
-                        using (LauncherWorkshopStore.PushByteProgress((received, total) => taskHandle.ReportBytes(received, total)))
-                        {
-                            await ApplyModSelectionAsync(update.Item, picker, state, catalog, root, theme,
-                                update: update, approvedDependencies: approved[update], batchToken: modCts.Token);
-                        }
+                        await ApplyModSelectionAsync(update.Item, picker, state, catalog, root, theme,
+                            update: update, approvedDependencies: approved[update], batchToken: modCts.Token,
+                            bytes: taskHandle.ReportBytes);
                         pending.Remove(update);
                         if (state.RollbackUnavailable) withoutRollback.Add(update);
                         ReportUpdate(update, state.IsError ? ModUpdatePhase.Failed : ModUpdatePhase.Done, message: state.Message);

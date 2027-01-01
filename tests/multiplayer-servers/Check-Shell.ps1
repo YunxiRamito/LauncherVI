@@ -19,11 +19,12 @@ $commands = @{
     MpLaunch = 'MultiplayerPicker','MultiplayerJoin','MultiplayerDetails','MultiplayerStatus'
     MpDirectory = 'MpRefresh','MpConnect','MpActiveRepo','MpContinue','MultiplayerRemoveServer'
     MultiplayerPane = 'MpBack'
+    MpPreviewTools = 'MpPreviewToggle','MpPreviewClose'
 }
 foreach ($group in $commands.Keys) {
     $panel = $pane.SelectSingleNode("descendant-or-self::*[@x:Name='$group']", $names)
     if (!$panel) { throw "Missing panel $group" }
-    if ($group -in 'MpLaunch','MpDirectory' -and $panel.GetAttribute('Visibility') -ne 'Collapsed') {
+    if ($group -in 'MpLaunch','MpDirectory','MpPreviewTools' -and $panel.GetAttribute('Visibility') -ne 'Collapsed') {
         throw "$group must be hidden until chosen"
     }
     foreach ($id in $commands[$group]) {
@@ -35,6 +36,20 @@ foreach ($group in $commands.Keys) {
             }
         }
     }
+}
+$film = $pane.SelectSingleNode(".//*[@x:Name='MpLaunch']/*[@x:Name='MpOfficialFilm']", $names)
+if (!$film -or $film.GetAttribute('Visibility') -ne 'Collapsed' -or $film.GetAttribute('Opacity') -ne '0' -or
+    $film.GetAttribute('IsHitTestVisible') -ne 'False' -or
+    !$film.SelectSingleNode(".//*[@x:Name='MpOfficialFilmHost' and not(*)]", $names) -or
+    !$film.SelectSingleNode(".//*[@x:Name='MpOfficialFilmNote']", $names)) {
+    throw 'The official player must start hidden, empty and non-interactive'
+}
+$preview = $windows.SelectSingleNode("//*[@x:Name='MpPreviewLayer']", $names)
+if (!$preview -or $preview.GetAttribute('Visibility') -ne 'Collapsed' -or
+    $preview.GetAttribute('IsHitTestVisible') -ne 'False' -or
+    !$preview.SelectSingleNode(".//*[@x:Name='MpPreviewHost' and not(*)]", $names) -or
+    !$pane.SelectSingleNode(".//*[@x:Name='MpPreviewName' and @AutomationProperties.LiveSetting='Polite']", $names)) {
+    throw 'The preview must be decorative, initially empty and announced by its controls'
 }
 $back = $pane.SelectSingleNode(".//*[@AutomationProperties.AutomationId='MpBack']", $names)
 if ($back.GetAttribute('Background') -ne 'Transparent' -or $back.GetAttribute('VerticalAlignment') -ne 'Stretch' -or
@@ -115,4 +130,4 @@ foreach ($lang in 'zh-CN','zh-Hant','en','ja') {
         if ([string]::IsNullOrWhiteSpace($strings[$lang][$key])) { throw "Missing $lang label $key" }
     }
 }
-"Multiplayer shell passed. Five tabs, transparent title, three views, twelve commands, two fields, nine assets, $($keys.Count) keys in four languages."
+"Multiplayer shell passed. Five tabs, transparent title, three views, fourteen commands, two fields, nine assets, $($keys.Count) keys in four languages."

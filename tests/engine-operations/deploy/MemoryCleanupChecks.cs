@@ -39,6 +39,18 @@ internal static class MemoryCleanupChecks
             == MemoryCleanupResult.Declined, "Declining UAC is nonfatal");
         check(await LauncherMemoryCleanup.BeforeGameAsync(true, default, _ => throw new TimeoutException(), LowRam)
             == MemoryCleanupResult.TimedOut, "Timeout is nonfatal");
+        using var atStage = new CancellationTokenSource();
+        bool requested = false;
+        try
+        {
+            await LauncherMemoryCleanup.BeforeGameAsync(true, atStage.Token, _ =>
+            {
+                requested = true;
+                return Task.FromResult(0);
+            }, LowRam, atStage.Cancel);
+            check(false, "Stop on entering cleanup cancels launch");
+        }
+        catch (OperationCanceledException) { check(!requested, "Stop on entering cleanup prevents elevation"); }
         using var cancel = new CancellationTokenSource();
         try
         {

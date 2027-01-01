@@ -742,7 +742,9 @@ internal static class ModPublicationChecks
             Require(LauncherModRollback.FindSnapshot(next) == null, "unrelated same-version package accepted");
             next.Sha256 = LauncherWorkshopCatalogParser.PandaMartV8Hash;
             File.WriteAllText(At(next.Files[1]), "new edit");
-            var result = LauncherModRollback.RollbackAsync(next).GetAwaiter().GetResult();
+            var result = LauncherModRollback.RollbackAsync(next,
+                (_, _) => Task.FromResult<IDisposable>(new Lease(() => { })), (_, _) => false).GetAwaiter().GetResult();
+            Require(result.Ok && result.SkippedVersion == null, "preference failure preserves restored files");
             Require(result.Ok && registry.Load().Single().InstallLayout == "mods-dir" &&
                 File.Exists(At(old.Files[0])) && !File.Exists(At(next.Files[0])) &&
                 File.ReadAllText(At(old.Files[1])) == "custom" && File.ReadAllText(At(next.Files[1])) == "new edit",

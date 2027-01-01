@@ -43,6 +43,15 @@ var listing = new MultiplayerListing("ursa", new() { ["zh-CN"] = "Ursa", ["en"] 
     new(), new(), ["skuza-oss/vodka"], 11, [214], ["community.ursa"], "", "online", 0, 40, "public", false);
 var official = listing.Server("zh-CN");
 var initial = MultiplayerCatalog.Default.WithDirectory([listing], "zh-CN");
+var rebuilt = initial.WithDirectory([listing], "zh-CN");
+Check(!ReferenceEquals(initial.Current, rebuilt.Current) &&
+    ReferenceEquals(MultiplayerMedia.RebindPreview(initial.Current, rebuilt.Servers), rebuilt.Current),
+    "Saving a choice rebinds a preview to the new row from the same listing");
+Check(MultiplayerMedia.RebindPreview(initial.Current, initial.WithDirectory([listing with { }], "zh-CN").Servers) is null &&
+    MultiplayerMedia.RebindPreview(initial.Current, []) is null,
+    "Reloaded or removed listings invalidate the old preview even when all fields match");
+Check(MultiplayerMedia.RebindPreview(initial.Current, initial.WithDirectory([listing], "en").Servers) is null,
+    "Changing the displayed name invalidates the old preview");
 const string first = "play.example.org:30120", second = "second.example.org:30121";
 Check(initial.Current == official && initial.LastLaunch is null, "Official default");
 Check(official.Address == "" && official.Key == "@ursa" && official.Compatible("SKUZA-OSS/VODKA") &&
@@ -70,7 +79,7 @@ Check(connected.Address == first && connected.Key == official.Key && official.Ad
 Expect<InvalidDataException>(() => listing.Resolve(official, Connection("wrong", first), 214), "Wrong server");
 Expect<InvalidDataException>(() => listing.Resolve(official, Connection("ursa", first), 215), "Build changed");
 Expect<InvalidDataException>(() => listing.Resolve(official, Connection("ursa", "invalid"), 214), "Invalid connection");
-var restricted = listing with { Access = "whitelist" };
+var restricted = listing with { Access = "whitelist", Questions = ["Why?"], AcceptApplications = true };
 Expect<InvalidDataException>(() => restricted.Resolve(restricted.Server("en"), Connection("ursa", first), 214), "No ticket");
 Expect<InvalidDataException>(() => restricted.Resolve(restricted.Server("en"), Connection("ursa", first, "ticket", 1), 214), "Expired ticket");
 Check(restricted.Resolve(restricted.Server("en"), Connection("ursa", first, "ticket",
@@ -160,7 +169,9 @@ finally
     Directory.Delete(root, recursive: true);
 }
 int requests = 0;
-LauncherAccountClient.CurrentAccessToken = "fixture";
+object owner = new(), active = owner;
+string? bearer = "fixture";
+var login = new MultiplayerLogin(() => owner == active ? bearer : null);
 LauncherData.Respond = req =>
 {
     Check(req.Headers.Authorization is null && req.RequestUri?.AbsolutePath == "/api/launcher/multiplayer/servers",
@@ -193,11 +204,44 @@ LauncherData.Respond = req =>
     else Check(action == "access" && req.Method == HttpMethod.Get, "Application lookup");
     return Wire(new { serverId = "ursa", status = action == "access" ? "none" : "pending" });
 };
-Check((await MultiplayerClient.ApplicationAsync(restricted, null, "fixture", default)).Status == "none", "No application");
-Check((await MultiplayerClient.ApplicationAsync(restricted, ["answer"], "fixture", default)).Status == "pending", "Application submitted");
-Check((await MultiplayerClient.ConnectAsync(restricted.Server("en"), 214, default)).Key == "@ursa", "Authenticated connect");
-LauncherAccountClient.CurrentAccessToken = null;
-Expect<HttpRequestException>(() => MultiplayerClient.ConnectAsync(restricted.Server("en"), 214, default)
+Check((await MultiplayerClient.ApplicationAsync(restricted, null, login, default)).Status == "none", "No application");
+Check((await MultiplayerClient.ApplicationAsync(restricted, ["answer"], login, default)).Status == "pending", "Application submitted");
+Check((await MultiplayerClient.ConnectAsync(restricted.Server("en"), 214, default, login)).Key == "@ursa", "Authenticated connect");
+Check(!(listing with { Players = 40 }).Joinable, "Block full room even before the state catches up");
+Check(!(listing with { Builds = [215] }).Supported &&
+    (listing with { Builds = [214, 215] }).AllowedBuilds.SequenceEqual([214]), "Official Ursa is pinned to build 214");
+Check((alt with { Builds = [215] }).Supported, "Community listing may opt into 215");
+Check(!connected.ToString().Contains(first) && MultiplayerListing.SafeText("localhost:30120") == "•••",
+    "An endpoint must not appear in diagnostics or public descriptions");
+Check(!(application with { Status = "approved", ExpiresAt = 10 }).Approved(10) &&
+    (application with { Status = "approved", ExpiresAt = 11 }).Approved(10), "Strict access expiry");
+Expect<InvalidDataException>(() => MultiplayerClient.ApplicationAsync(restricted, [], login, default).GetAwaiter().GetResult(),
+    "Cannot submit missing answers");
+Expect<InvalidDataException>(() => MultiplayerClient.ApplicationAsync(restricted with { AcceptApplications = false },
+    ["answer"], login, default).GetAwaiter().GetResult(), "Cannot submit after closing");
+requests = 0;
+LauncherData.Respond = _ =>
+{
+    requests++;
+    active = new(); // Same UID and bearer, a different login generation.
+    return Wire(new { serverId = "ursa", status = "approved" });
+};
+Expect<OperationCanceledException>(() => MultiplayerClient.ApplicationAsync(restricted, null, login, default)
+    .GetAwaiter().GetResult(), "Ignore approvals after a new login");
+Expect<HttpRequestException>(() => MultiplayerClient.ConnectAsync(restricted.Server("en"), 214, default, login)
+    .GetAwaiter().GetResult(), "Cannot borrow credentials after login changes");
+Check(requests == 1, "Only the original authenticated request may be sent");
+active = owner;
+LauncherData.Respond = _ =>
+{
+    requests++;
+    bearer = null;
+    return Connection("ursa", first, "ticket", DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds());
+};
+Expect<OperationCanceledException>(() => MultiplayerClient.ConnectAsync(restricted.Server("en"), 214, default, login)
+    .GetAwaiter().GetResult(), "Ignore connection after revocation");
+Check(requests == 2, "No credentials sent to a mirror");
+Expect<HttpRequestException>(() => MultiplayerClient.ConnectAsync(restricted.Server("en"), 214, default, login)
     .GetAwaiter().GetResult(), "Signed out");
 JsonElement MediaField(object value) => JsonSerializer.SerializeToElement(value);
 var promo = (listing with
@@ -235,7 +279,7 @@ foreach (var value in new object[] { 12, true, new { title = "test" }, "", "//ex
 var malformed = listing with { Cover = MediaField(7), Trailer = MediaField(false) };
 Check(MultiplayerListing.Read(Wire(new { schemaVersion = 1, servers = new[] { malformed } }))[0].Media.Ursa,
     "Malformed promotional metadata does not hide a valid directory entry");
-LauncherAccountClient.CurrentAccessToken = "fixture";
+bearer = "fixture";
 LauncherData.Respond = req =>
 {
     Check(req.Method == HttpMethod.Get && req.Headers.Authorization is null && req.Content is null,
@@ -243,11 +287,30 @@ LauncherData.Respond = req =>
     return req.RequestUri == promo.Trailer ? new byte[] { 0,0,0,24,102,116,121,112,105,115,111,109 }
         : new byte[] { 137,80,78,71,13,10,26,10,0,0,0,0 };
 };
-Check((await MultiplayerClient.PreviewAsync(promo.Trailer!, true, default)).Length == 12, "Preview video");
-Check((await MultiplayerClient.PreviewAsync(promo.Poster!, false, default)).Length == 12, "Preview poster");
-Expect<InvalidDataException>(() => MultiplayerClient.PreviewAsync(promo.Poster!, true, default)
+Check((await MultiplayerMediaClient.FetchAsync(promo.Trailer!, true, default)).Length == 12, "Preview video");
+Check((await MultiplayerMediaClient.FetchAsync(promo.Poster!, false, default)).Length == 12, "Preview poster");
+Expect<InvalidDataException>(() => MultiplayerMediaClient.FetchAsync(promo.Poster!, true, default)
     .GetAwaiter().GetResult(), "Non-video cannot become a trailer");
-Expect<OperationCanceledException>(() => MultiplayerClient.PreviewAsync(promo.Poster!, false, new CancellationToken(true))
+Expect<InvalidDataException>(() => MultiplayerMediaClient.FetchAsync(promo.Trailer!, false, default)
+    .GetAwaiter().GetResult(), "Non-image cannot become a poster");
+LauncherData.Respond = _ => throw new InvalidOperationException("Unexpected artwork request");
+Expect<InvalidDataException>(() => MultiplayerMediaClient.FetchAsync(new Uri("https://example.org/image.jpg"), false, default)
+    .GetAwaiter().GetResult(), "Check the origin again before dispatch");
+Expect<OperationCanceledException>(() => MultiplayerMediaClient.FetchAsync(promo.Poster!, false, new CancellationToken(true))
     .GetAwaiter().GetResult(), "Cancelling preview does not cancel directory");
-LauncherAccountClient.CurrentAccessToken = null;
+using (var stale = new CancellationTokenSource())
+{
+    LauncherData.Respond = _ =>
+    {
+        stale.Cancel();
+        return [137,80,78,71,13,10,26,10,0,0,0,0];
+    };
+    Expect<OperationCanceledException>(() => MultiplayerMediaClient.FetchAsync(promo.Poster!, false, stale.Token)
+        .GetAwaiter().GetResult(), "A late successful response cannot revive a cancelled preview");
+    LauncherData.Respond = _ => "RIFF0000WEBP"u8.ToArray();
+    Check((await MultiplayerMediaClient.FetchAsync(promo.Poster!, false, default)).Length == 12,
+        "A new request is independent of the cancelled preview");
+}
+bearer = null;
+await SessionChecks.RunAsync(restricted, Check);
 Console.WriteLine($"Multiplayer server checks passed: {checks}");

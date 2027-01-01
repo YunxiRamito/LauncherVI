@@ -26,7 +26,7 @@ public sealed partial class SettingsPane : UserControl
     private Engine.LauncherPresets _presetService = null!;
     internal void BindPanes(WindowSettings settings, GameDirectoryAccess paths, RepositoryAccess repositories,
         Engine.LauncherPortOperation ports, Engine.LauncherUpdateCoordinator updates, Engine.LauncherJobManager jobs,
-        Ai.AiProtocolClient.RenewSession renew, WorkshopReceivers receivers,
+        Ai.AiProtocolClient.RenewSession renew, OperationReports reports, WorkshopReceivers receivers,
         Action<LauncherRepositoryPane>? bindCloudSaves = null)
     {
         AiIntegrationControl.Renew = renew;
@@ -34,16 +34,16 @@ public sealed partial class SettingsPane : UserControl
         ConnectionSettingsControl.AttachServices(settings);
         _bindSaves = pane =>
         {
-            pane.AttachServices(settings, repositories, jobs, updates, ports);
+            pane.AttachServices(settings, repositories, jobs, updates, ports, reports);
             bindCloudSaves?.Invoke(pane);
         };
         GameDirectoryControl.AttachServices(ports, paths, settings);
         LaunchParamsControl.AttachServices(paths, repositories, settings);
         ModsControl.AttachServices(updates, ports, settings);
-        PluginsControl.AttachServices(jobs, ports);
+        PluginsControl.AttachServices(jobs, ports, settings.Game);
         WorkshopControl.AttachServices(ports, updates, repositories, settings);
         BindWorkshopNotifications(receivers);
-        PrecompileControl.AttachServices(jobs, ports, updates, paths, repositories, settings);
+        PrecompileControl.AttachServices(jobs, ports, updates, paths, repositories, settings, reports);
         _bindManage = pane => pane.AttachServices(ports, updates, repositories, settings);
         AttachServices(updates, settings);
     }
@@ -51,7 +51,13 @@ public sealed partial class SettingsPane : UserControl
     /// <summary>转交插件宿主给「插件」页与「小组件」页。</summary>
     internal void AttachPluginHost(LauncherPluginHost host)
     {
+        if (_pluginHost is { } previous) previous.NotificationCatalog.Changed -= RefreshNotifications;
         _pluginHost = host;
+        if (IsLoaded)
+        {
+            host.NotificationCatalog.Changed += RefreshNotifications;
+            RefreshNotifications();
+        }
         PluginsControl.AttachHost(host);
         WorkshopControl.AttachPluginHost(host);
         ModsControl.CompanionWorkshop = WorkshopControl;
@@ -199,7 +205,7 @@ public sealed partial class SettingsPane : UserControl
             Visibility = Visibility.Collapsed,
             PortInUse = _portInUse
         };
-        pane.RepositoryStateChanged += (_, _) => RepositoryStateChanged?.Invoke(this, EventArgs.Empty);
+        pane.RepositoryStateChanged += (_, _) => _repositoryStateChanged.Publish(EventArgs.Empty);
         pane.RepositoryPickerRequested += (_, _) => RepositoryPickerRequested?.Invoke(this, EventArgs.Empty);
         pane.GameDirectorySettingsRequested += (_, _) => SelectGameDirectoryCategory();
         _bindManage(pane);
@@ -335,10 +341,16 @@ public sealed partial class SettingsPane : UserControl
         LauncherButtonMotion.AttachFade(NavSearchEmptyText);
         foreach (var link in _libraryLinks)
             _focusFrost.Attach(link.Button);
-        Loaded += (_, _) => PluginNotifications.Changed += RefreshNotifications;
+        Loaded += (_, _) =>
+        {
+            if (_pluginHost is not { } host) return;
+            host.NotificationCatalog.Changed -= RefreshNotifications;
+            host.NotificationCatalog.Changed += RefreshNotifications;
+            RefreshNotifications();
+        };
         Unloaded += (_, _) =>
         {
-            PluginNotifications.Changed -= RefreshNotifications;
+            if (_pluginHost is { } host) host.NotificationCatalog.Changed -= RefreshNotifications;
             StopSliderRepeatSound();
             _activeStoryboard?.Stop();
             _activeStoryboard = null;
@@ -430,7 +442,10 @@ public sealed partial class SettingsPane : UserControl
     }
 
     public event EventHandler? Dismissed;
-    internal event EventHandler? Opened;
+    private readonly ModuleEvent<EventArgs> _opened = new();
+    private readonly ModuleEvent<EventArgs> _dismissed = new();
+    internal IModuleNotifications<EventArgs> Opened => _opened;
+    internal IModuleNotifications<EventArgs> ClosedNotifications => _dismissed;
     internal event EventHandler? Closing;
     internal event EventHandler? BackNavigationRequested;
     /// <summary>
@@ -449,10 +464,12 @@ public sealed partial class SettingsPane : UserControl
     public event EventHandler? UpdateInstallRequested;
     internal event EventHandler<(bool AutoProbe, string PreferredSource)>? UpdateSourcePreferenceChanged;
     internal event EventHandler<string>? UpdateModeChanged;
-    internal event EventHandler<LauncherAppearanceSettings>? AppearanceChanged;
+    private readonly ModuleEvent<LauncherAppearanceSettings> _appearanceChanged = new();
+    internal IModuleNotifications<LauncherAppearanceSettings> AppearanceChanged => _appearanceChanged;
 
     /// <summary>「仓库」页卸载 / 切换版本之后：首页按钮与仓库选择要跟着重算。</summary>
-    internal event EventHandler? RepositoryStateChanged;
+    private readonly ModuleEvent<EventArgs> _repositoryStateChanged = new();
+    internal IModuleNotifications<EventArgs> RepositoryStateChanged => _repositoryStateChanged;
 
     internal Task RequestRetiredVersionUninstallAsync(string repo, string version, Action<string> report)
     {
@@ -702,7 +719,7 @@ public sealed partial class SettingsPane : UserControl
             _appearance = settings;
             _pendingAppearance = (settings, palette, text, highContrast, signedIn, style);
             SetPaletteResources(palette, highContrast);
-            _personalizationTheme = LauncherDialogTheme.FromPalette(palette, LauncherDialogTheme.RoundedFromResources());
+            _personalizationTheme = LauncherDialogTheme.FromPalette(palette, LauncherCornerStyle.RoundedFor(this));
             UpdateWallpaperControls();
             if (_lastThemeSelection != (settings.ActiveThemePackId, settings.HasWallpaper))
                 UpdateThemePackControls();
@@ -769,7 +786,7 @@ public sealed partial class SettingsPane : UserControl
         ApplyPortUpdateLocalization();
         ApplyPagePalette(palette, highContrast);
         ApplyRoundedSettings();
-        _repositoryManagePane?.ApplyCornerStyle(LauncherDialogTheme.RoundedFromResources());
+        _repositoryManagePane?.ApplyCornerStyle(LauncherCornerStyle.RoundedFor(this));
         // 设置面板三层：完整档保留毛玻璃（按深浅主题调校 TintOpacity / Luminosity / FallbackColor，
         // 避免浅色主题下对透明窗口模糊出浑浊深灰），极速档按同一批参数折算等效压暗实色。
         Color backdropTint = highContrast
@@ -1098,7 +1115,7 @@ public sealed partial class SettingsPane : UserControl
         else
             OverviewPrepared?.Invoke();
         Animate(true, generation, shellTransition);
-        Opened?.Invoke(this, EventArgs.Empty);
+        _opened.Publish(EventArgs.Empty);
         // 用 _animationGeneration 做代次校验，快速开关时旧回调不会写坏新状态。
         if (_selectedIndex < 0)
         {
@@ -1278,8 +1295,13 @@ public sealed partial class SettingsPane : UserControl
     {
         if (!_appearanceReady || MemoryCleanupToggle.IsOn == _access.Current.Launch.CleanMemoryBeforeGame)
             return;
-        _access.Current.Launch.CleanMemoryBeforeGame = MemoryCleanupToggle.IsOn;
-        _access.Save();
+        bool enabled = MemoryCleanupToggle.IsOn;
+        if (!_access.Edit(settings => settings.Launch.CleanMemoryBeforeGame = enabled))
+        {
+            MemoryCleanupToggle.IsOn = _access.Current.Launch.CleanMemoryBeforeGame;
+            SetAppearanceSaveFailed(true);
+            return;
+        }
         NotificationSoundRequested?.Invoke(this, "toggle");
     }
 
@@ -1287,8 +1309,13 @@ public sealed partial class SettingsPane : UserControl
     {
         if (!_appearanceReady || OneClickLaunchToggle.IsOn == _access.Current.Launch.OneClickLaunch)
             return;
-        _access.Current.Launch.OneClickLaunch = OneClickLaunchToggle.IsOn;
-        _access.Save();
+        bool enabled = OneClickLaunchToggle.IsOn;
+        if (!_access.Edit(settings => settings.Launch.OneClickLaunch = enabled))
+        {
+            OneClickLaunchToggle.IsOn = _access.Current.Launch.OneClickLaunch;
+            SetAppearanceSaveFailed(true);
+            return;
+        }
         NotificationSoundRequested?.Invoke(this, "toggle");
     }
 
@@ -1389,7 +1416,7 @@ public sealed partial class SettingsPane : UserControl
         ApplyPortUpdatePalette((Brush)Resources["SurfaceBrush"], (Brush)Resources["LineBrush"],
             (Brush)Resources["TextBrush"], (Brush)Resources["MutedBrush"],
             (Brush)Resources["AccentSoftBrush"], (Brush)Resources["OnAccentSoftBrush"]);
-        var dialogTheme = LauncherDialogTheme.FromPalette(palette, LauncherDialogTheme.RoundedFromResources());
+        var dialogTheme = LauncherDialogTheme.FromPalette(palette, LauncherCornerStyle.RoundedFor(this));
         _personalizationTheme = dialogTheme;
         GameDirectoryControl.StorageTheme = () => dialogTheme;
         ModsControl.DialogTheme = dialogTheme;
@@ -1555,7 +1582,7 @@ public sealed partial class SettingsPane : UserControl
     {
         // 窗口风格选 Win10 时整窗直角：外壳已经把 ControlCornerRadius 写成 0，
         // 这里沿用同一个判据，设置页的卡片 / 字段才不会和主界面两套观感。
-        bool rounded = LauncherDialogTheme.RoundedFromResources();
+        bool rounded = LauncherCornerStyle.RoundedFor(this);
         var surfaceDesign = new CornerRadius(0);
         var controlDesign = new CornerRadius(6);
         var badgeDesign = new CornerRadius(4);
@@ -2040,8 +2067,9 @@ public sealed partial class SettingsPane : UserControl
         _selectedIndex = _lastCategoryIndex = index;
         SyncNavigationSection();
         if (_categories[index] == PersonalizationButton &&
-            _access.Current.WelcomeSeen.Add("theme"))
-            _access.Save();
+            !_access.Current.WelcomeSeen.Contains("theme") &&
+            !_access.Edit(settings => settings.WelcomeSeen.Add("theme")))
+            SetAppearanceSaveFailed(true);
         if (focusDetail)
             EnterLevelSoundRequested?.Invoke(this, EventArgs.Empty);
         CategoryHeading.Text = NavigationLabel(index);
@@ -3333,7 +3361,7 @@ public sealed partial class SettingsPane : UserControl
         bool saved = SaveAppearance?.Invoke(previous, settings, reset) == true;
         // The window synchronously applies the accepted value or the session-only preview.
         if (_appearance != previous)
-            AppearanceChanged?.Invoke(this, _appearance);
+            _appearanceChanged.Publish(_appearance);
         return saved;
     }
 
@@ -3461,7 +3489,19 @@ public sealed partial class SettingsPane : UserControl
         _pendingDismissal = null;
         try
         {
-            Dismissed?.Invoke(this, EventArgs.Empty);
+            _dismissed.Publish(EventArgs.Empty);
+            if (Dismissed is { } external)
+            {
+                foreach (EventHandler subscriber in external.GetInvocationList())
+                {
+                    try { subscriber(this, EventArgs.Empty); }
+                    catch (Exception error)
+                    {
+                        try { LauncherLog.Write("settings", $"Dismissed failed ({error.GetType().Name})"); }
+                        catch (Exception) { }
+                    }
+                }
+            }
             if (generation == _animationGeneration && !_isOpen &&
                 _returnFocus is { IsLoaded: true, IsTabStop: true, IsEnabled: true, Visibility: Visibility.Visible })
                 _returnFocus.Focus(FocusState.Programmatic);

@@ -70,6 +70,8 @@ python -B -X utf8 tests/mcp-server/evidence_stdio.py $launcher $tmp
 
 ### 界面和资源
 
+修改联机海报和选服预览时，在工作区运行器内执行 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -MultiplayerMediaOnly`。独立离屏宿主用随包 PNG 检查 Win2D 首帧、宽窄布局、切换、取消和重新进入。它不打开启动器主窗口、不联网、不播放音视频。视频解码与真实进服需单独验收。
+
 修改工坊模组包时，运行 `dotnet run --project tests/workshop-store -- --packs` 和 `dotnet run --project tests/workshop-store -- --mod-menu`。前者用合成 ZIP 验证核心 DLL、数据扩展、启停、菜单读写、补缺、升级、回滚和卸载。DLL 仅含测试文本，不会加载。在工作区运行器中另执行 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -ModPackMenuOnly`，检查离屏 Mod 管理页是否保留组件管理按钮，并能通过「更多 → 菜单」打开设置、取消且不改文件。
 
 在配置了项目临时目录的工作区运行器中，使用 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -EvidenceOnly` 验证离屏 WinUI 控件。该入口使用离线模型和模拟配置，检查取消草稿、取消与确认设置变更、配置读回、不同版本隔离和撤销本机权限。另用合成的外观文件验证恢复主题时保留壁纸、旧值可供撤销、超限备份不可用。
@@ -118,3 +120,53 @@ PR 里写明测试基线、执行命令、观察结果、跳过原因和剩余�
 | 讲述人读出展开状态 | 只做了静态检查 | 未测，不能声称实机通过 |
 
 基线也失败时记录同一最小复现方式及差异。失败影响数据安全或关键授权时，先处理风险再合并。回退说明应区分撤销代码、恢复配置和恢复磁盘文件，避免把撤回提交当作数据恢复。
+
+### 独立插件宿主与运行时
+
+CI 保留框架依赖 Debug 严格构建，并为插件宿主另建自包含 Debug 目录。这样即使测试机没有注册 Windows App Runtime，也会真正运行原生浮层和 Better Radio 工作进程。用空的临时目录复现，依次执行以下命令，勿并发发布同一检出。
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$workerBin = Join-Path $env:GTAVI_TMP 'launcher'
+$radioOutput = Join-Path $env:GTAVI_TMP 'radio'
+$previewTrust = (Resolve-Path 'Updates/trust.preview.json').Path
+dotnet publish LauncherVI.csproj -c Debug -r win-x64 --self-contained true -o $workerBin `
+    -p:Platform=x64 -p:WindowsAppSDKSelfContained=true -p:LauncherSelfContained=true `
+    -p:LauncherSkipNativeBootstrap=true -p:PublishSingleFile=false "-p:UpdateTrustConfigurationFile=$previewTrust"
+dotnet build plugins/com.betterradio.quick/src/BetterRadio.Quick.csproj -c Debug "-p:OutputPath=$radioOutput/"
+$env:VI_RADIO_TEST_DLL = Join-Path $radioOutput 'BetterRadio.Quick.dll'
+try {
+    dotnet run --project tests/plugin-manifest/host/PluginHostChecks.csproj -c Debug "-p:LauncherBin=$workerBin" -- --repository-radio
+    dotnet run --project tests/plugin-manifest/host/PluginHostChecks.csproj -c Debug --no-build "-p:LauncherBin=$workerBin" -- --repository-radio --cold-start
+} finally {
+    Remove-Item Env:VI_RADIO_TEST_DLL
+}
+```
+
+仓库中的 Better Radio 2.1 只提供 `Render`。上面的参数要求它交付快照，并在独立测试卡片上验证原生视图与回退同时存在。另测支持原生卡片的版本时，用该版本的 DLL 设置 `VI_RADIO_TEST_DLL`，去掉 `-- --repository-radio`，保留原生视图和回退的两项要求。
+
+第一条命令分批装入故障插件，单独验证热替换、交接取消、订阅清理和故障回收。第二条命令在新目录一次扫描 19 个插件，检查 11 个正常 DLL 的首帧、Canvas、音乐卡片和故障同伴。两次均使用实际工作进程。故障注入会产生预期的错误日志，检查命令退出码及最后的通过计数。
+
+运行 `./bootstrap/Publish-Host.ps1 -PublishDir $workerBin -VerifyOnly` 可只读比对运行时版本与各文件摘要。2.0.0.2 的热更新基线为 .NET 8.0.31。修复目录使用 `bootstrap/refresh-runtime-catalog.py` 从微软发布元数据、对应的 win-x64 ZIP 和干净的自包含目录生成。CI 的 Release 自包含检查也会逐项比对。
+
+核对历史基线时，用该版本发布包内的 `LauncherVI.Updates.dll` 调用 `UpdateRuntimeIdentity.Capture`，传入保留语言资源子目录的完整安装副本，再与签名更新清单的 `runtime` 比较。单拷 WinUI DLL 会漏掉 `.mui` 版本资源。v2.0.0.2 标签下的源码修复清单曾写 8.0.34，该文件未随正式包分发。实发版本及已签名的更新清单对应 8.0.31。增量更新不会替换运行时，切换补丁版本须另行安排完整安装包迁移。
+
+### 真实托盘与延迟退出
+
+在有 Explorer 通知区的 Windows 桌面会话中，使用独立的临时目录发布 Debug 测试版本。保持目录权限不变。以下命令需匹配的 .NET 运行时。
+
+```powershell
+$out = Join-Path ([IO.Path]::GetTempPath()) ("LauncherVI-Tray-" + [guid]::NewGuid())
+dotnet publish LauncherVI.csproj -c Debug -r win-x64 -p:LauncherSkipNativeBootstrap=true -p:LauncherModuleFaultTests=true -o $out
+if ($LASTEXITCODE) { throw "Publish failed" }
+& ./tests/module-isolation/verify-startup.ps1 -Bin $out -TrayExit -RequireTray
+```
+
+严格检查要求三次延迟退出均有托盘图标且窗口隐藏，恢复取消待退出状态，最后一个受控子进程退出后关闭窗口。若日志显示 Low 且注册错误为 5，单独运行不带 `-RequireTray` 的命令可验证任务栏回退。回退不计入真实托盘验收。完成后恢复普通 Debug 构建。
+
+### 桌面启动入口
+
+框架依赖 Debug 使用 `pwsh -NoProfile -File tests/module-isolation/verify-debug-hosts.ps1`，可用 `-Dotnet` 指定匹配的 dotnet.exe，分别验证 DLL 和 EXE。
+
+自包含 win-x64 发布后，使用 `pwsh -NoProfile -File tests/module-isolation/verify-debug-hosts.ps1 -Published -Bin $publishDir`。脚本检查运行时配置和原生探针回执，再启动发布包中的 LauncherVI.exe，验证窗口响应、退出码和日志。发布入口由原生宿主加载同目录运行时。此检查不覆盖系统 dotnet 直接加载发布 DLL 或游戏内读档。

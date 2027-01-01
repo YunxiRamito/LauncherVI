@@ -8,6 +8,8 @@
   </PropertyGroup>
   <Import Project="../EngineShared.projitems" />
   <ItemGroup>
+    <Compile Include="../../src/Launch/GameDirectorySelection.cs" />
+    <Compile Include="../../src/Engine/RepositoryExtras.Profile.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="PresetChecks.cs" />
     <Compile Include="PresetClientChecks.cs" />
@@ -24,6 +26,7 @@
     <Compile Include="../../src/Engine/LauncherPortOperation.cs" Link="LauncherPortOperation.cs" />
     <Compile Include="RequiredExtraChecks.cs" />
     <Compile Include="HostedDownloadChecks.cs" />
+    <Compile Include="../../src/Engine/ManagedExtraRequest.cs" />
     <Compile Include="../../src/Engine/ManagedExtraInstaller.cs" Link="ManagedExtraInstaller.cs" />
     <Compile Include="ManagedExtraChecks.cs" />
     <Compile Include="LaunchCheckTests.cs" />

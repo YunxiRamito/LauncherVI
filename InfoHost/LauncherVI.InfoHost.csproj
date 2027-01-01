@@ -18,10 +18,7 @@
     <RootNamespace>LauncherVI.InfoHost</RootNamespace>
     <DefineConstants>DISABLE_XAML_GENERATED_MAIN</DefineConstants>
   </PropertyGroup>
-  <ItemGroup>
-    <!-- 与主工程共用同一份 .NET 8.0.31 运行时，避免本机 SDK 升级后 Sync-InfoHostPayload 校验不一致。 -->
-    <FrameworkReference Update="Microsoft.NETCore.App" RuntimeFrameworkVersion="8.0.31" />
-  </ItemGroup>
+  <Import Project="../bootstrap/Runtime.props" />
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260710003" />
     <PackageReference Include="Markdig" Version="0.37.0" />

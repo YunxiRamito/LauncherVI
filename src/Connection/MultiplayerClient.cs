@@ -24,43 +24,24 @@ internal static class MultiplayerClient
         return MultiplayerListing.Read(await RequestAsync("", false, null, token));
     }
 
-    internal static async Task<byte[]> PreviewAsync(Uri uri, bool video, CancellationToken token)
-    {
-        if (!MultiplayerMedia.Trusted(uri)) throw new InvalidDataException();
-        // The public, cookie-free client disallows redirects. Never ask for a
-        // connection ticket, send account data, or hand a URL to a decoder.
-        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(video ? 15 : 6));
-        byte[] bytes = await LauncherData.RequestAsync(request, (video ? 48 : 6) * 1024 * 1024, timeout.Token);
-        token.ThrowIfCancellationRequested();
-        if (!ContainsPreview(bytes, video)) throw new InvalidDataException();
-        return bytes;
-    }
-
-    private static bool ContainsPreview(ReadOnlySpan<byte> bytes, bool video)
-    {
-        if (bytes.Length < 12) return false;
-        if (video) return bytes[4..8].SequenceEqual("ftyp"u8);
-        return bytes.StartsWith(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }) ||
-            bytes.StartsWith(new byte[] { 255, 216, 255 }) ||
-            (bytes.StartsWith("RIFF"u8) && bytes[8..12].SequenceEqual("WEBP"u8));
-    }
-
-    internal static async Task<MultiplayerServer> ConnectAsync(MultiplayerServer server, int build, CancellationToken token)
+    internal static async Task<MultiplayerServer> ConnectAsync(MultiplayerServer server, int build, CancellationToken token,
+        MultiplayerLogin? login = null)
     {
         if (server.Listing is not { } listing) return server;
-        if (!listing.Joinable || !listing.Supported) throw new InvalidDataException();
-        byte[] data = await RequestAsync($"/{listing.Id}/connect", listing.Access != "public", null, token);
+        if (!listing.Joinable || !listing.Supported || !listing.Accepts(build)) throw new InvalidDataException();
+        byte[] data = await RequestAsync($"/{listing.Id}/connect", listing.Access != "public", null, token, login);
         return listing.Resolve(server, data, build);
     }
 
     internal static async Task<MultiplayerApplication> ApplicationAsync(MultiplayerListing listing, string[]? answers,
-        string accountToken, CancellationToken token)
+        MultiplayerLogin login, CancellationToken token)
     {
+        if (listing.Access != "whitelist" || answers is not null && (!listing.AcceptApplications ||
+            answers.Length != (listing.Questions?.Length ?? 0) || answers.Any(answer =>
+                string.IsNullOrWhiteSpace(answer) || answer.Length > 1000))) throw new InvalidDataException();
         string route = $"/{listing.Id}/" + (answers is null ? "access" : "apply");
         var body = answers is null ? null : JsonSerializer.SerializeToUtf8Bytes(new { answers, acceptRules = true }, ApplicationJson);
-        var data = await RequestAsync(route, true, body, token, accountToken);
+        var data = await RequestAsync(route, true, body, token, login);
         var result = JsonSerializer.Deserialize<MultiplayerApplication>(data, MultiplayerListing.Json);
         if (result?.ServerId != listing.Id || result.Status is not
             ("none" or "pending" or "supplement" or "approved" or "rejected" or "revoked" or "banned" or "expired"))
@@ -68,23 +49,22 @@ internal static class MultiplayerClient
         return result;
     }
 
-    internal static string AccountToken() => LauncherAccountClient.CurrentAccessToken is { Length: > 0 } bearer &&
-        !(LauncherAccountClient.TokenRemaining <= TimeSpan.Zero) ? bearer :
-        throw new HttpRequestException("Authentication required", null, HttpStatusCode.Unauthorized);
-
     private static async Task<byte[]> RequestAsync(string path, bool authenticated, byte[]? body, CancellationToken token,
-        string? accountToken = null)
+        MultiplayerLogin? login = null)
     {
-        string? bearer = authenticated ? accountToken ?? AccountToken() : null;
+        token.ThrowIfCancellationRequested();
+        if (authenticated && login?.Current != true)
+            throw new HttpRequestException("Authentication required", null, HttpStatusCode.Unauthorized);
         IReadOnlyList<Uri> sites = authenticated ? [Primary] : LauncherSiteRoutes.OrderedWorkshopOrigins(Primary);
         foreach (var site in sites)
         {
-            if (site.Scheme != Uri.UriSchemeHttps || site.Host is not ("vi.ramirinko.top" or "vix.ramirinko.top" or "vi.ramirinko.cc"))
+            if (site.Scheme != Uri.UriSchemeHttps || !site.IsDefaultPort || site.UserInfo.Length != 0 ||
+                site.Host is not ("vi.ramirinko.top" or "vix.ramirinko.top" or "vi.ramirinko.cc"))
                 continue;
             using var request = new HttpRequestMessage(body is null ? HttpMethod.Get : HttpMethod.Post, new Uri(site, Route + path));
-            if (bearer is not null)
+            if (authenticated)
             {
-                if (site != Primary || bearer != AccountToken()) throw new OperationCanceledException();
+                if (site != Primary || login!.Bearer() is not { Length: > 0 } bearer) throw new OperationCanceledException();
                 request.Headers.Authorization = new("Bearer", bearer);
             }
             if (body is not null)
@@ -98,9 +78,10 @@ internal static class MultiplayerClient
             {
                 byte[] bytes = await LauncherData.RequestAsync(request, path.Length == 0 ? 4 * 1024 * 1024 : 65536, timeout.Token);
                 token.ThrowIfCancellationRequested();
-                if (bearer is not null && bearer != AccountToken()) throw new OperationCanceledException();
+                if (authenticated && !login!.Current) throw new OperationCanceledException();
                 return bytes;
             }
+            catch (Exception) when (authenticated && !login!.Current) { throw new OperationCanceledException(token); }
             // Never replay authenticated requests, application submissions or authoritative denials.
             catch (HttpRequestException ex) when (!authenticated && (ex.StatusCode is null or >= HttpStatusCode.InternalServerError)) { }
             catch (OperationCanceledException) when (!authenticated && !token.IsCancellationRequested) { }

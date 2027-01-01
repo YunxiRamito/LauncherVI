@@ -8,6 +8,7 @@
   </PropertyGroup>
   <Import Project="../EngineShared.projitems" />
   <ItemGroup>
+    <Compile Include="../../src/Engine/RepositoryExtras.Profile.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="EngineTestStubs.cs" />
     <Compile Include="../../src/Engine/LauncherHealthCheck.cs" Link="LauncherHealthCheck.cs" />

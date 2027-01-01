@@ -460,14 +460,14 @@ public sealed partial class MainWindow
                 ? TextLineBounds.TrimToBaseline : TextLineBounds.Full;
             RepositoryHeadline.Text = label;
             var info = new ToolTip { Content = label };
-            info.Opened += async (_, _) =>
+            info.Opened += (_, _) => _ = _modules.GameLaunch.RunAsync("reports.tooltip", async () =>
             {
                 string current = _homeRepository;
                 await EnsurePersonalReportsAsync();
                 if (_closed || current != _homeRepository || !info.IsOpen) return;
                 string lastPlay = LastPersonalRunText(current);
                 info.Content = lastPlay.Length == 0 ? label : $"{label}\n{lastPlay}";
-            };
+            });
             ToolTipService.SetToolTip(RepositoryHeadline, info);
         }
         if (_closed) return;

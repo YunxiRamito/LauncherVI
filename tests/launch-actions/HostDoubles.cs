@@ -24,7 +24,6 @@ namespace LauncherVI.Engine
     // cache operations run against real files under a new, isolated launcher root.
     internal sealed class AdapterLaunch;
     internal sealed class AdapterPreload;
-    internal static class RepositoryExtras { internal const string StateKeyPrefix = "extra."; }
     internal static class GithubApi { internal static bool IsValidRepo(string? repo) => repo?.Contains('/') == true; }
     internal static class LauncherLog { internal static void Write(string category, string message) { } }
     internal static class LauncherIntegrity { internal static bool IsLow => false; }

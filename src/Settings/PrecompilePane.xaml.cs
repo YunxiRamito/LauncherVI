@@ -21,14 +21,16 @@ public sealed partial class PrecompilePane : UserControl
     private Engine.LauncherUpdateCoordinator _transfers = null!;
     private GameDirectoryAccess _directoryAccess = null!;
     private RepositoryAccess _repos = null!;
+    private OperationReports _reports = null!;
     private WindowSettings _access = null!;
-    internal void AttachServices(Engine.LauncherJobManager jobManager, Engine.LauncherPortOperation deployment, Engine.LauncherUpdateCoordinator transfers, GameDirectoryAccess directoryAccess, RepositoryAccess repos, WindowSettings access)
+    internal void AttachServices(Engine.LauncherJobManager jobManager, Engine.LauncherPortOperation deployment, Engine.LauncherUpdateCoordinator transfers, GameDirectoryAccess directoryAccess, RepositoryAccess repos, WindowSettings access, OperationReports reports)
     {
         _jobManager = jobManager;
         _deployment = deployment;
         _transfers = transfers;
         _directoryAccess = directoryAccess;
         _repos = repos;
+        _reports = reports;
         _access = access;
     }
 
@@ -399,39 +401,42 @@ public sealed partial class PrecompilePane : UserControl
         RunButton.IsEnabled = _job is null && !CleaningShaders;
     }
 
+    private void EditPrecompile(Action<PrecompileSettings> edit, Action<PrecompileSettings> restore)
+    {
+        if (_access.Edit(settings => edit(settings.Precompile))) return;
+        _loading = true;
+        try { restore(_access.Current.Precompile); }
+        finally { _loading = false; }
+        SupportStatus.Style = (Style)Resources["PaneCautionStyle"];
+        SupportStatus.Text = _loc("updatePreferenceSaveFailed");
+    }
+
     private void OnLaunch_Toggled(object sender, RoutedEventArgs args)
     {
-        if (_loading)
-            return;
-        _access.Current.Precompile.OnLaunch = OnLaunchToggle.IsOn;
-        _access.Save();
+        if (_loading) return;
+        bool enabled = OnLaunchToggle.IsOn;
+        EditPrecompile(p => p.OnLaunch = enabled, p => OnLaunchToggle.IsOn = p.OnLaunch);
     }
 
     private void Mode_Changed(object sender, SelectionChangedEventArgs args)
     {
-        if (_loading)
-            return;
-        if (ModeSelector.SelectedItem is ComboBoxItem { Tag: string tag })
-            _access.Current.Precompile.Mode = tag;
-        _access.Save();
+        if (_loading || ModeSelector.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
+        EditPrecompile(p => p.Mode = tag, p => SelectByValue(ModeSelector, p.Mode));
     }
 
     private void Jobs_Changed(NumberBox sender, NumberBoxValueChangedEventArgs args)
     {
-        if (_loading || double.IsNaN(args.NewValue))
-            return;
-        _access.Current.Precompile.Jobs = (int)Math.Clamp(args.NewValue, 0, 128);
-        _access.Save();
+        if (_loading || double.IsNaN(args.NewValue)) return;
+        int jobs = (int)Math.Clamp(args.NewValue, 0, 128);
+        EditPrecompile(p => p.Jobs = jobs, p => JobsBox.Value = p.Jobs);
     }
 
     private void Args_LostFocus(object sender, RoutedEventArgs args)
     {
-        if (_loading)
-            return;
-        _access.Current.Precompile.ExtraArgs = (ArgsBox.Text ?? string.Empty)
-            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .ToList();
-        _access.Save();
+        if (_loading) return;
+        var values = (ArgsBox.Text ?? string.Empty)
+            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        EditPrecompile(p => p.ExtraArgs = [.. values], p => ArgsBox.Text = string.Join(Environment.NewLine, p.ExtraArgs));
     }
 
     private async void Run_Click(object sender, RoutedEventArgs args)
@@ -453,7 +458,7 @@ public sealed partial class PrecompilePane : UserControl
         // Manual compilation survives settings navigation. Keep the same exclusive
         // lease as a launch until the process and all cache bookkeeping have settled.
         using var operation = _deployment.TryEnter();
-        if (operation is null || GameSettingsSession.IsRunning)
+        if (operation is null || _access.Game.IsRunning)
         {
             RunStatus.Text = _loc("shaderCleanupBusy");
             return;
@@ -465,6 +470,7 @@ public sealed partial class PrecompilePane : UserControl
         if (installed is null)
             return;
 
+        var completion = new PrecompileCommit(_access, settings, installed);
         PrecompilePlan? contractPlan = null;
         string contractError = string.Empty;
         if (contractVersion is { ShaderCache: { Supported: true, Precompile: not null } })
@@ -480,7 +486,7 @@ public sealed partial class PrecompilePane : UserControl
         {
             if (contractError.Length > 0)
             {
-                OperationReports.ReportLaunchFailure("precompile", contractError, repo: repo, operation: "Manual");
+                _reports.ReportLaunchFailure("precompile", contractError, repo: repo, operation: "Manual");
                 RunStatus.Text = contractError;
             }
             return;
@@ -555,7 +561,7 @@ public sealed partial class PrecompilePane : UserControl
             if (!ok && !token.IsCancellationRequested && job.State != LauncherJobState.Cancelled && ReferenceEquals(_job, job))
             {
                 reported = true;
-                OperationReports.ReportLaunchFailure("precompile", error, error: precompileResult.Cause,
+                _reports.ReportLaunchFailure("precompile", error, error: precompileResult.Cause,
                     exitCode: precompileResult.ExitCode, repo: repo,
                     operation: "Manual",
                     elapsedSeconds: (DateTime.UtcNow - job.StartedAt).TotalSeconds);
@@ -567,11 +573,10 @@ public sealed partial class PrecompilePane : UserControl
             }
             if (ok)
             {
-                LauncherPrecompile.RecordCompletion(precompileResult, settings, installed,
+                completed = completion.CommitWithMarkers(draft => LauncherPrecompile.RecordCompletion(precompileResult, draft, installed,
                     cacheDir.Length > 0 ? cacheDir : targetCacheDir, stageStartedAt,
-                    (line, level) => job.Log(line, level), contractPlan);
-                _access.Save();
-                completed = true;
+                    (line, level) => job.Log(line, level), contractPlan));
+                if (!completed) RunStatus.Text = _loc("updatePreferenceSaveFailed");
             }
         }
         catch (OperationCanceledException)
@@ -582,7 +587,7 @@ public sealed partial class PrecompilePane : UserControl
                                           or ArgumentException or System.ComponentModel.Win32Exception or InvalidDataException)
         {
             if (!reported && !completed && ReferenceEquals(_job, job) && !token.IsCancellationRequested && job.State != LauncherJobState.Cancelled)
-                OperationReports.ReportLaunchFailure("precompile", error: error, repo: repo, operation: "Manual",
+                _reports.ReportLaunchFailure("precompile", error: error, repo: repo, operation: "Manual",
                     elapsedSeconds: (DateTime.UtcNow - job.StartedAt).TotalSeconds);
             if (ReferenceEquals(_job, job))
                 RunStatus.Text = error.Message;
@@ -718,6 +723,9 @@ public sealed partial class PrecompilePane : UserControl
             || string.IsNullOrWhiteSpace(_lastNvidiaExe))
             return;
 
+        var probe = _nvidiaProbeCts;
+        if (probe == null || probe.IsCancellationRequested) return;
+        var owner = _access.Current;
         _nvidiaApplying = true;
         NvidiaProfileApplyButton.IsEnabled = false;
         NvidiaProfileRecheckButton.IsEnabled = false;
@@ -728,14 +736,14 @@ public sealed partial class PrecompilePane : UserControl
                 _lastNvidiaRepo, _lastNvidiaExe, _lastNvidiaWorkdir,
                 _lastNvidiaProbe.Protocol, _lastNvidiaProbe.TargetMiB, CancellationToken.None)
                 .ConfigureAwait(true);
+            if (probe.IsCancellationRequested || probe != _nvidiaProbeCts || !ReferenceEquals(owner, _access.Current)) return;
             if (outcome.Applied)
             {
-                if (_access.Current.Launch.DismissNvidiaProfilePrompt)
-                {
-                    _access.Current.Launch.DismissNvidiaProfilePrompt = false;
-                    _access.Save();
-                }
-                SetNvidiaStatus(_loc("nvidiaProfileAppliedNotice"), "PaneSuccessStyle");
+                bool saved = !owner.Launch.DismissNvidiaProfilePrompt ||
+                    _access.Edit(settings => settings.Launch.DismissNvidiaProfilePrompt = false);
+                string message = _loc("nvidiaProfileAppliedNotice");
+                if (!saved) message += Environment.NewLine + _loc("updatePreferenceSaveFailed");
+                SetNvidiaStatus(message, saved ? "PaneSuccessStyle" : "PaneCautionStyle");
                 _lastNvidiaProbe = _lastNvidiaProbe with { Status = Engine.NvidiaProfileStatus.Applied };
             }
             else if (outcome.Canceled)

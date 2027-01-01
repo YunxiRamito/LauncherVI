@@ -9,20 +9,11 @@ public sealed partial class MainWindow
     /// The launch generation and consent epoch make an old run's callback harmless once
     /// consent changes or another launch has started.
     /// </summary>
-    private void ShowScoutCaptureFeedback(ScoutCaptureFeedback feedback, int launchGeneration, int scoutEpoch)
+    private void ShowScoutCaptureFeedback(ScoutCaptureFeedback feedback, int launchGeneration, RunConsent consent)
     {
         if (_closed || feedback == ScoutCaptureFeedback.None)
             return;
-        if (launchGeneration != Volatile.Read(ref _launchFlowGeneration) ||
-            scoutEpoch != Volatile.Read(ref _scoutEpoch))
-        {
-            return;
-        }
-        if (!string.Equals(_settingsSession.Current.Telemetry.ConsentState, "accepted",
-                StringComparison.OrdinalIgnoreCase))
-        {
-            return;
-        }
+        if (launchGeneration != _preparation.Generation || !consent.Current()) return;
         string key = ScoutCapture.FeedbackTextKey(feedback);
         if (key.Length == 0)
             return;

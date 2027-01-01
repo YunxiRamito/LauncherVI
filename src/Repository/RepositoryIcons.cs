@@ -2,10 +2,20 @@ namespace LauncherVI;
 
 // A view may stop waiting without cancelling the download another view needs.
 internal sealed class RepositoryIcons(
-    Func<string, string, CancellationToken, Task<string>> download, CancellationToken lifetime)
+    Func<string, string, CancellationToken, Task<string>> download, CancellationToken lifetime, Func<string, string>? resolve = null)
 {
     private readonly Dictionary<string, Task<string>> _pending = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _slots = new(6, 6);
+
+    internal async Task<string> SelectedAsync(string repo, string? logo, Func<bool> online, Func<bool> current)
+    {
+        string local = resolve == null ? "" : await Task.Run(() => resolve(repo), lifetime).WaitAsync(lifetime);
+        lifetime.ThrowIfCancellationRequested();
+        if (!current()) return "";
+        if (local.Length != 0 || logo == null || !online()) return local;
+        var downloaded = await LoadAsync(repo, logo, lifetime);
+        return !lifetime.IsCancellationRequested && current() ? downloaded : "";
+    }
 
     internal Task<string> LoadAsync(string repo, string logo, CancellationToken token)
     {
@@ -39,7 +49,44 @@ internal sealed class RepositoryIcons(
         finally { lock (_pending) _pending.Remove(repo); }
     }
 
-    internal Task PrefetchAsync(IEnumerable<(string Repo, string Logo)> projects, string selected,
+    private CancellationTokenSource? _prefetch;
+    private int _revision;
+
+    internal void Stop(ModuleLifetime owner)
+    {
+        ++_revision;
+        _ = owner.CancelOwnedAsync("icons.cancel", ref _prefetch);
+    }
+
+    internal async Task RefreshAsync(ModuleLifetime owner, IEnumerable<(string Repo, string Logo)> projects,
+        string selected, Action<Action> enqueue, Action<string> display, Action refreshed)
+    {
+        Stop(owner);
+        if (lifetime.IsCancellationRequested) return;
+        var revision = _revision;
+        var request = _prefetch = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
+        var token = request.Token;
+        bool Current() => !token.IsCancellationRequested && revision == _revision;
+        try
+        {
+            await PrefetchAsync(projects, selected, path => enqueue(() =>
+            {
+                if (Current()) display(path);
+            }), token);
+            if (Current()) refreshed();
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        finally
+        {
+            if (_prefetch == request)
+            {
+                _prefetch = null;
+                request.Dispose();
+            }
+        }
+    }
+
+    private Task PrefetchAsync(IEnumerable<(string Repo, string Logo)> projects, string selected,
         Action<string> show, CancellationToken token)
     {
         var ordered = projects.Where(p => !string.IsNullOrWhiteSpace(p.Repo))

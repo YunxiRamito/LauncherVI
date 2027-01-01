@@ -1,4 +1,3 @@
-using System.IO;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -9,11 +8,19 @@ namespace LauncherVI;
 public sealed partial class MainWindow
 {
     private CancellationTokenSource? _mpPreviewWork;
-    private MultiplayerPreview? _mpPreview;
+    private MultiplayerPreview? _mpPreview, _mpDismissingPreview;
     private MultiplayerServer? _mpPreviewServer;
     private bool _mpLoadingTrailer, _mpPreviewPending;
-    private bool MpMediaVisible => MpVisible && !_themeSurfaceSuspended && !_hiddenInTray &&
-        !GameSettingsSession.IsRunning && !_themePlaybackHidesCaption;
+    private bool MpMediaVisible => MpVisible && !_themeSurfaceSuspended && !_hiddenInTray && !_waitingForShellPaint &&
+        !_settingsSession.Game.IsRunning && !_themePlaybackHidesCaption && !_highContrast;
+    private bool MpPreviewVisible => MpMediaVisible && _mpView == MultiplayerView.Explore &&
+        !_mpPreviewPending && PosterMotionEnabled;
+
+    private void SyncMultiplayerPlayback()
+    {
+        _mpPreview?.SetPlayback(MpPreviewVisible);
+        _mpOfficialPlayer?.SetPlayerVisible(MpMediaVisible && _mpView == MultiplayerView.Official);
+    }
 
     private void MarkPreviewRows()
     {
@@ -23,8 +30,7 @@ public sealed partial class MainWindow
             bool selected = item == _mpPreviewServer;
             row.Background = new SolidColorBrush(selected ? Windows.UI.Color.FromArgb(39, 255, 222, 166)
                 : Microsoft.UI.Colors.Transparent);
-            AutomationProperties.SetItemStatus(row.Children[0],
-                selected || item.Key == _mpActiveKey ? MpText("selected") : "");
+            DescribeMultiplayerRow(row, item);
         }
     }
 
@@ -51,7 +57,8 @@ public sealed partial class MainWindow
 
     private void MpPreviewToggle_Click(object sender, RoutedEventArgs e)
     {
-        _mpPreview?.SetPlayback(MpMediaVisible, toggle: true);
+        if (!MpPreviewVisible || _mpPreview?.HasVideo != true) return;
+        _mpPreview.SetPlayback(true, toggle: true);
         UpdatePreviewControls();
     }
 
@@ -59,16 +66,16 @@ public sealed partial class MainWindow
     {
         var row = MpRows.Children.OfType<Grid>().FirstOrDefault(r => (MultiplayerServer)r.Tag == _mpPreviewServer);
         ClearMultiplayerPreview();
-        if (row?.Children[0] is Button name) name.Focus(FocusState.Programmatic);
+        if (row?.Children[0] is not Button { IsEnabled: true } name || !name.Focus(FocusState.Programmatic))
+            MpSearch.Focus(FocusState.Programmatic);
     }
 
     private void CancelPreviewWork()
     {
-        var work = _mpPreviewWork;
-        _mpPreviewWork = null;
+        _ = _modules.Theme.CancelOwnedAsync("multiplayer.preview.cancel", ref _mpPreviewWork);
         _mpLoadingTrailer = _mpPreviewPending = false;
-        work?.Cancel();
-        work?.Dispose();
+        _mpDismissingPreview?.Dispose();
+        _mpDismissingPreview = null;
     }
 
     private void ClearMultiplayerPreview(bool immediate = false)
@@ -77,32 +84,41 @@ public sealed partial class MainWindow
         _mpPreviewServer = null;
         var old = _mpPreview;
         _mpPreview = null;
-        old?.SetPlayback(false);
+        if (!immediate && PosterMotionEnabled && MpVisible && old is not null)
+        {
+            _mpDismissingPreview = old;
+            old.SetPlayback(false);
+            _ = _modules.Theme.CompleteAsync("multiplayer.preview.dismiss", async () =>
+            {
+                try { await Task.Delay(265, _modules.Theme.Token); }
+                finally
+                {
+                    old.Dispose();
+                    if (_mpDismissingPreview == old)
+                    {
+                        _mpDismissingPreview = null;
+                        if (!_closed) MpPreviewLayer.Visibility = Visibility.Collapsed;
+                    }
+                }
+            });
+            MpPreviewLayer.OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(245) };
+        }
+        else
+        {
+            old?.Dispose();
+            MpPreviewLayer.Visibility = Visibility.Collapsed;
+            MpPreviewLayer.OpacityTransition = null;
+        }
+        MpPreviewLayer.Opacity = 0;
         MpPreviewTools.Visibility = Visibility.Collapsed;
         MarkPreviewRows();
-        bool fade = !immediate && PosterMotionEnabled && MpVisible && old is not null;
-        MpPreviewLayer.OpacityTransition = fade ? new ScalarTransition { Duration = TimeSpan.FromMilliseconds(245) } : null;
-        MpPreviewLayer.Opacity = 0;
-        if (!fade)
-        {
-            MpPreviewLayer.Visibility = Visibility.Collapsed;
-            old?.Dispose();
-            return;
-        }
-        _ = _modules.Theme.RunAsync("multiplayer.preview.dismiss", async () =>
-        {
-            try { await Task.Delay(265, _modules.Theme.Token); }
-            finally
-            {
-                old?.Dispose();
-                if (!_closed && _mpPreviewServer is null) MpPreviewLayer.Visibility = Visibility.Collapsed;
-            }
-        });
     }
 
     private void PreviewServer(MultiplayerServer server, bool posterOnly = false)
     {
-        if (!MpVisible || _mpSession is null || _mpView != MultiplayerView.Explore || _highContrast) return;
+        var page = _multiplayer.PageToken;
+        if (!MpVisible || page.IsCancellationRequested || _mpView != MultiplayerView.Explore || _highContrast ||
+            !_multiplayer.Contains(server)) return;
         if (server.Listing?.Media is not { Available: true } media)
         {
             ClearMultiplayerPreview();
@@ -110,7 +126,8 @@ public sealed partial class MainWindow
         }
         if (server == _mpPreviewServer && !posterOnly) return;
         CancelPreviewWork();
-        var work = _mpPreviewWork = CancellationTokenSource.CreateLinkedTokenSource(_mpSession.Token);
+        var route = _network.NetworkToken;
+        var work = _mpPreviewWork = CancellationTokenSource.CreateLinkedTokenSource(page, _modules.Theme.Token, route);
         var token = work.Token;
         _mpPreviewServer = server;
         _mpPreviewPending = true;
@@ -119,31 +136,33 @@ public sealed partial class MainWindow
         UpdatePreviewControls();
         _ = _modules.Theme.RunAsync("multiplayer.preview", async () =>
         {
-            bool Current() => !token.IsCancellationRequested && work == _mpPreviewWork && MpVisible &&
-                _mpView == MultiplayerView.Explore && !_highContrast;
+            bool Current() => !token.IsCancellationRequested && work == _mpPreviewWork && _multiplayer.PageToken == page &&
+                _network.NetworkToken == route &&
+                _mpPreviewServer == server && MpVisible && _mpView == MultiplayerView.Explore && !_highContrast;
             async Task<bool> TryMedia(Uri? uri, bool video)
             {
-                if (!Current()) return false;
-                var next = new MultiplayerPreview(MpPreviewHost);
+                if (!Current() || uri is not null && _network.ManualOffline) return false;
+                var next = new MultiplayerPreview(MpPreviewHost, _modules.Theme);
                 bool handedOff = false;
                 _mpLoadingTrailer = video;
                 try
                 {
                     var bytes = uri is not null
-                        ? await MultiplayerClient.PreviewAsync(uri, video, token)
-                        : await File.ReadAllBytesAsync(Path.Combine(AppContext.BaseDirectory,
-                            "Resources", "Multiplayer", "Ursa.png"), token);
+                        ? await MultiplayerMediaClient.FetchAsync(uri, video, token)
+                        : await MultiplayerPreview.ReadBundledPosterAsync(token);
                     if (!Current()) return false;
                     if (video && !PosterMotionEnabled) return false;
                     if (video)
                         await next.TrailerAsync(bytes, () =>
                         {
-                            if (Current() && _mpPreview == next) PreviewServer(server, posterOnly: true);
+                            // The previous frame can fail while a new selection is loading.
+                            if (_mpPreview != next || _mpPreviewWork != work) return;
+                            if (Current() && _mpPreviewServer is { } row && _multiplayer.Contains(row))
+                                PreviewServer(row, posterOnly: true);
+                            else ClearMultiplayerPreview(immediate: true);
                         }, token);
                     else await next.PosterAsync(bytes, token);
                     if (!Current() || video && !PosterMotionEnabled) return false;
-                    _mpLoadingTrailer = _mpPreviewPending = false;
-
                     var previous = _mpPreview;
                     bool animate = PosterMotionEnabled;
                     MpPreviewLayer.Visibility = Visibility.Visible;
@@ -153,16 +172,17 @@ public sealed partial class MainWindow
                     next.Show(animate && previous is not null);
                     _mpPreview = next;
                     handedOff = true;
-                    UpdatePreviewControls();
-                    if (!MpMediaVisible) next.SetPlayback(false);
-                    if (previous is not null)
+                    _mpLoadingTrailer = _mpPreviewPending = false;
+                    try
                     {
-                        try { if (animate) await Task.Delay(350, token); }
-                        finally { previous.Dispose(); }
+                        UpdatePreviewControls();
+                        if (!MpPreviewVisible) next.SetPlayback(false);
+                        if (animate && previous is not null) await Task.Delay(350, token);
                     }
+                    finally { previous?.Dispose(); }
                     return true;
                 }
-                catch (Exception e) when (MultiplayerPreview.Recoverable(e)) { return false; }
+                catch (Exception e) when (!handedOff && MultiplayerPreview.Recoverable(e)) { return false; }
                 finally
                 {
                     // After the hand-off only the next transition owns this frame.
@@ -174,7 +194,8 @@ public sealed partial class MainWindow
             if (!posterOnly && PosterMotionEnabled && media.Trailer is { } movie && await TryMedia(movie, true)) return;
             if (media.Poster is { } poster && await TryMedia(poster, false)) return;
             if (media.Ursa && await TryMedia(null, false)) return;
-            if (Current()) ClearMultiplayerPreview();
+            // A route change cancels this work without selecting another row.
+            if (work == _mpPreviewWork) ClearMultiplayerPreview();
         });
     }
 }

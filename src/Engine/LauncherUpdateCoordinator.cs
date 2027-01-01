@@ -32,6 +32,9 @@ internal sealed record UpdateTaskSnapshot(
 /// </summary>
 internal sealed class LauncherUpdateCoordinator(Func<int> concurrencyLimit)
 {
+    internal LauncherDownloadGate Downloads { get; } = new();
+    internal int BandwidthLimit { get => LauncherDownloadGate.LimitMbps; set => LauncherDownloadGate.LimitMbps = value; }
+
     private readonly object _slotGate = new();
     private readonly Queue<SlotWaiter> _waiters = new();
     private int _activeSlots;
@@ -39,7 +42,6 @@ internal sealed class LauncherUpdateCoordinator(Func<int> concurrencyLimit)
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _repoWriteLocks = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, TaskEntry> _tasks = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, int> _activeRepos = new(StringComparer.OrdinalIgnoreCase);
-    private int _counter;
 
     // A progress subscriber may disappear with its window. Publish an immutable list at
     // subscription time so byte reports don't allocate or run callbacks under a lock.
@@ -125,8 +127,8 @@ internal sealed class LauncherUpdateCoordinator(Func<int> concurrencyLimit)
     internal UpdateTaskHandle Track(string kind, string title, string subtitle = "", string repo = "",
         bool isUpdate = true, bool canCancel = true, CancellationToken parent = default)
     {
-        int id = Interlocked.Increment(ref _counter);
-        string key = $"{kind}-{id}";
+        // The download gate spans windows, so task keys must also be unique across coordinators.
+        string key = $"{kind}-{Guid.NewGuid():N}";
         string repoKey = NormalizeRepoKey(repo);
         if (repoKey.Length > 0)
             _activeRepos.AddOrUpdate(repoKey, 1, (_, c) => c + 1);
@@ -191,10 +193,10 @@ internal sealed class LauncherUpdateCoordinator(Func<int> concurrencyLimit)
         if (removed) RaiseChanged();
     }
 
-    private void CompleteEntry(TaskEntry entry, bool ok, string? status, bool cancelled = false)
+    private bool CompleteEntry(TaskEntry entry, bool ok, string? status, bool cancelled = false, bool requirePending = false)
     {
-        if (!entry.TryComplete(ok, status, cancelled))
-            return;
+        if (!entry.TryComplete(ok, status, cancelled, requirePending))
+            return false;
         if (entry.RepoKey.Length > 0)
         {
             _activeRepos.AddOrUpdate(entry.RepoKey, 0, (_, c) => Math.Max(0, c - 1));
@@ -209,6 +211,13 @@ internal sealed class LauncherUpdateCoordinator(Func<int> concurrencyLimit)
                 _tasks.TryRemove(old.Id, out _);
         }
         RaiseChanged();
+        return true;
+    }
+
+    private static void Warn(string source, Exception error)
+    {
+        try { System.Diagnostics.Trace.TraceWarning("Task {0} failed: {1}", source, error.GetType().Name); }
+        catch (Exception failure) when (failure is not OutOfMemoryException) { }
     }
 
     private void RaiseChanged()
@@ -218,7 +227,7 @@ internal sealed class LauncherUpdateCoordinator(Func<int> concurrencyLimit)
             try { notify(); }
             catch (Exception error) when (error is not OutOfMemoryException)
             {
-                System.Diagnostics.Trace.TraceWarning("Task observer failed: {0}", error.GetType().Name);
+                Warn("observer", error);
             }
         }
     }
@@ -240,6 +249,7 @@ internal sealed class LauncherUpdateCoordinator(Func<int> concurrencyLimit)
         }
 
         internal string Id => _entry.Id;
+        internal IDisposable BindDownload() => _owner.Downloads.Bind(Id);
         internal CancellationToken Token => _entry.Token;
 
         internal void ReportQueued(string status)
@@ -272,6 +282,14 @@ internal sealed class LauncherUpdateCoordinator(Func<int> concurrencyLimit)
         {
             _entry.ReportStatus(status, percent);
             _owner.RaiseChanged();
+        }
+
+        // A verified download is still disposable until it wins the race with Cancel.
+        internal bool TryHandoff(string status)
+        {
+            if (!_owner.CompleteEntry(_entry, true, status, requirePending: true)) return false;
+            _disposed = true;
+            return true;
         }
 
         internal void Complete(bool ok = true, string? status = null)
@@ -336,13 +354,15 @@ internal sealed class LauncherUpdateCoordinator(Func<int> concurrencyLimit)
                 _isCancelling = true;
                 _speedBps = 0;
             }
-            try { _cancel.Cancel(); }
-            catch (ObjectDisposedException) { }
-            catch (AggregateException error)
-            {
-                System.Diagnostics.Trace.TraceWarning("Task cancellation callback failed: {0}", error.GetType().Name);
-            }
+            _ = CancelAsync();
             return true;
+        }
+
+        private async Task CancelAsync()
+        {
+            try { await _cancel.CancelAsync().ConfigureAwait(false); }
+            catch (ObjectDisposedException) { }
+            catch (AggregateException error) { Warn("cancellation callback", error); }
         }
 
         internal void ReportBytes(long received, long total, bool restart)
@@ -415,11 +435,11 @@ internal sealed class LauncherUpdateCoordinator(Func<int> concurrencyLimit)
             }
         }
 
-        internal bool TryComplete(bool ok, string? status, bool cancelled)
+        internal bool TryComplete(bool ok, string? status, bool cancelled, bool requirePending)
         {
             lock (_gate)
             {
-                if (!_isActive) return false;
+                if (!_isActive || (requirePending && _isCancelling)) return false;
                 _isActive = false;
                 _finishedAt = DateTime.UtcNow;
                 _cancelled = !ok && (cancelled || _isCancelling);

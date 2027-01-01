@@ -13,17 +13,20 @@ public sealed partial class MainWindow
     // precede the first directory response, so synchronise again on catalog updates.
     private void SyncOfficialMedia(MultiplayerListing? listing)
     {
-        if (_highContrast || _mpSession is null || _mpPoster is not { } poster ||
+        var page = _multiplayer.PageToken;
+        if (_highContrast || page.IsCancellationRequested || _mpPoster is not { } poster ||
             _mpView != MultiplayerView.Official || !MpVisible) return;
-        var sources = listing?.OfficialMedia ?? default;
-        if (sources == _mpOfficialSources) return;
+        var sources = _network.ManualOffline ? default : listing?.OfficialMedia ?? default;
+        if (sources == _mpOfficialSources && _mpOfficialWork?.IsCancellationRequested != true) return;
         ClearOfficialMedia();
         if (sources == default) return;
 
         _mpOfficialSources = sources;
-        var work = _mpOfficialWork = CancellationTokenSource.CreateLinkedTokenSource(_mpSession.Token);
+        var route = _network.NetworkToken;
+        var work = _mpOfficialWork = CancellationTokenSource.CreateLinkedTokenSource(page, _modules.Theme.Token, route);
         var token = work.Token;
         bool Current() => !token.IsCancellationRequested && _mpOfficialWork == work && _mpPoster == poster &&
+            _multiplayer.PageToken == page && _network.NetworkToken == route && !_network.ManualOffline &&
             MpVisible && !_highContrast && _mpView == MultiplayerView.Official;
 
         // The two requests are independent. In particular, a broken movie must
@@ -33,7 +36,7 @@ public sealed partial class MainWindow
             {
                 try
                 {
-                    var bytes = await MultiplayerClient.PreviewAsync(image, false, token);
+                    var bytes = await MultiplayerMediaClient.FetchAsync(image, false, token);
                     if (Current()) await poster.SetOfficialBackgroundAsync(bytes, PosterMotionEnabled, token);
                     if (Current() && !PosterMotionEnabled) poster.FinishBackgroundFade();
                 }
@@ -43,15 +46,16 @@ public sealed partial class MainWindow
         if (sources.Trailer is not { } movie) return;
         _ = _modules.Theme.RunAsync("multiplayer.official.trailer", async () =>
         {
-            var candidate = new MultiplayerPreview(MpOfficialFilmHost);
+            var candidate = new MultiplayerPreview(MpOfficialFilmHost, _modules.Theme);
             bool attached = false;
             try
             {
-                var bytes = await MultiplayerClient.PreviewAsync(movie, true, token);
+                var bytes = await MultiplayerMediaClient.FetchAsync(movie, true, token);
                 if (!Current()) return;
                 await candidate.TrailerAsync(bytes, () =>
                 {
-                    if (Current() && candidate == _mpOfficialPlayer) HideOfficialPlayer();
+                    // Route cancellation must not leave an already attached, failed player visible.
+                    if (candidate == _mpOfficialPlayer) HideOfficialPlayer();
                 }, token, MpText("trailerTesting"));
                 if (!Current()) return;
                 _mpOfficialPlayer = candidate;
@@ -70,34 +74,34 @@ public sealed partial class MainWindow
     private void RevealOfficialPlayer()
     {
         if (_mpOfficialPlayer is not { } player || MpOfficialFilm.Visibility == Visibility.Visible) return;
-        MpOfficialFilm.Visibility = Visibility.Visible;
-        MpOfficialFilm.OpacityTransition = PosterMotionEnabled
-            ? new ScalarTransition { Duration = TimeSpan.FromMilliseconds(280) } : null;
-        player.Show(false);
-        MpOfficialFilm.Opacity = 1;
-        MpOfficialFilm.IsHitTestVisible = true;
-        _spatialCentersValid = false;
+        if (!_modules.Theme.TryRun("multiplayer.official.reveal", () =>
+        {
+            player.Show(false, interactive: true);
+            MpOfficialFilm.OpacityTransition = PosterMotionEnabled
+                ? new ScalarTransition { Duration = TimeSpan.FromMilliseconds(280) } : null;
+            MpOfficialFilm.Visibility = Visibility.Visible;
+            MpOfficialFilm.Opacity = 1;
+            MpOfficialFilm.IsHitTestVisible = true;
+            _spatialCentersValid = false;
+        })) HideOfficialPlayer();
     }
 
     private void HideOfficialPlayer()
     {
         var player = _mpOfficialPlayer;
         _mpOfficialPlayer = null;
+        player?.Dispose();
         MpOfficialFilm.IsHitTestVisible = false;
         MpOfficialFilm.Visibility = Visibility.Collapsed;
         MpOfficialFilm.OpacityTransition = null;
         MpOfficialFilm.Opacity = 0;
-        player?.Dispose();
         _spatialCentersValid = false;
     }
 
     private void ClearOfficialMedia(bool returning = false)
     {
-        var work = _mpOfficialWork;
-        _mpOfficialWork = null;
+        _ = _modules.Theme.CancelOwnedAsync("multiplayer.official.cancel", ref _mpOfficialWork);
         _mpOfficialSources = default;
-        work?.Cancel();
-        work?.Dispose();
         HideOfficialPlayer();
         // The poster fades its image with the closing clip, then releases it.
         if (!returning || !PosterMotionEnabled || _mpFrame.Official == 0)

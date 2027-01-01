@@ -8,5 +8,6 @@
   <ItemGroup>
     <Compile Include="../../src/Theme/SkinMotionPolicy.cs" Link="SkinMotionPolicy.cs" />
     <Compile Include="../../src/Theme/MultiplayerTransition.cs" Link="MultiplayerTransition.cs" />
+    <Compile Include="../../src/Theme/MultiplayerPlayback.cs" Link="MultiplayerPlayback.cs" />
   </ItemGroup>
 </Project>

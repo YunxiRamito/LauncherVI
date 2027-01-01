@@ -99,14 +99,17 @@ public sealed partial class MainWindow
         };
         TitleBarRight.SizeChanged += (_, _) => ResizeShellBar(Root.ActualWidth);
         CaptionInset.RegisterPropertyChangedCallback(ColumnDefinition.WidthProperty, (_, _) => ResizeShellBar(Root.ActualWidth));
-        PreferencesPane.SectionChanged += page => SelectPageMark(page);
-        PreferencesPane.Dismissed += (_, _) =>
+        PreferencesPane.SectionChanged += SelectPageMark;
+        _modules.Core.OnClose("settings.SectionChanged", () => PreferencesPane.SectionChanged -= SelectPageMark);
+        PreferencesPane.ClosedNotifications.Subscribe(_modules.Core, "settings.navigation", _ =>
         {
             FinishPageMotion();
             SelectPageMark(_basePage);
-        };
+        });
         PreferencesPane.ShellBackRequested += ReturnToPreviousPage;
+        _modules.Core.OnClose("settings.ShellBackRequested", () => PreferencesPane.ShellBackRequested -= ReturnToPreviousPage);
         PreferencesPane.CommandPaletteRequested += OpenCommandPalette;
+        _modules.Core.OnClose("settings.CommandPaletteRequested", () => PreferencesPane.CommandPaletteRequested -= OpenCommandPalette);
         RepositoryPickerPanel.CatalogChanged += InvalidateShelf;
         RepositoryPickerPanel.BeforeShow += () =>
         {
@@ -283,8 +286,7 @@ public sealed partial class MainWindow
         };
     }
 
-    private bool _shellIconsOnly;
-
+    // Skip the surrounding ScrollViewer when entering from a keyboard or gamepad.
     private Button? MultiplayerEdgeButton() => _mpView switch
     {
         MultiplayerView.Choice => AvailableButton(MpOfficial) ?? AvailableButton(MpExplore),
@@ -292,6 +294,8 @@ public sealed partial class MainWindow
         MultiplayerView.Explore when BottomNavigationActive => AvailableButton(MpConnect) ?? AvailableButton(MpBack),
         _ => AvailableButton(MpBack)
     };
+
+    private bool _shellIconsOnly;
 
     private LauncherThemePack? _shellArtPack;
     private bool _shellArtVisible;
@@ -304,7 +308,7 @@ public sealed partial class MainWindow
         if (ReferenceEquals(_shellArtPack, pack) && _shellArtVisible == visible) return;
         _shellArtPack = pack;
         _shellArtVisible = visible;
-        SetShellLabels(SideNavigationActive, _shellIconsOnly);
+        SetShellLabels(SideNavigationActive);
     }
 
     private void SetShellLabels(bool vertical, bool iconsOnly = false)
@@ -317,11 +321,11 @@ public sealed partial class MainWindow
         {
             string label = _text.Get(titles[i]);
             var art = _shellArtVisible ? SkinSlotArt.Create(_shellArtPack, slots[i], glyphs[i], 27) : null;
-            if (art is not null && !iconsOnly)
+            if (art is not null)
             {
                 var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
                 row.Children.Add(art);
-                row.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center });
+                if (!iconsOnly) row.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center });
                 _links[i].Content = row;
             }
             else if (vertical || iconsOnly)
@@ -481,6 +485,8 @@ public sealed partial class MainWindow
         SyncServerPolling();
         SyncShellTitleSurface();
         HideFramePreview();
+        // Restore the old title scope before applying the destination's active tab.
+        SyncPosterTitle();
         for (int i = 0; i < _links.Length; i++)
         {
             var link = _links[i];
@@ -490,7 +496,6 @@ public sealed partial class MainWindow
             link.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
             AutomationProperties.SetItemStatus(link, selected ? _text.Get("shellActive") : string.Empty);
         }
-        SyncPosterTitle();
         // A same-page refresh rewrites the native foreground without remounting the layout.
         if (!move && _skinStyleScope is not null) RefreshSkinVisuals();
         PositionPageMark(move);
@@ -516,7 +521,10 @@ public sealed partial class MainWindow
         _navMotion.Begin();
     }
 
-    private async void ShellLink_Click(object sender, RoutedEventArgs args)
+    private void ShellLink_Click(object sender, RoutedEventArgs args) =>
+        _ = _modules.Core.RunAsync("ShellLink_Click", () => ShellLinkAsync(sender));
+
+    private async Task ShellLinkAsync(object sender)
     {
         if (sender is not Button target) return;
         int index = Array.IndexOf(_links, target);
@@ -550,7 +558,7 @@ public sealed partial class MainWindow
         // The full-bleed host lives outside ContentViewport. Arrange it invisibly
         // while the departing page is still live. Never wait for a directory request.
         bool enteringPoster = direction != 0 && page == ShellPage.Multiplayer && !_highContrast;
-        Task? firstPaint = enteringPoster ? MountPoster().FirstPaint : null;
+        Task? firstPaint = enteringPoster ? MountPoster()?.FirstPaint : null;
         var departing = direction != 0 && ShellMotion && PagePreset != SkinMotionPreset.None
             ? _pageCapture.CaptureAsync(ContentViewport) : null;
         if (firstPaint is { IsCompleted: false })
@@ -628,7 +636,7 @@ public sealed partial class MainWindow
                 MpArtHost.Opacity = 1;
                 blendPoster = animate && PosterMotionEnabled;
             }
-            else _ = RevealLatePosterAsync(poster);
+            else _ = _modules.Theme.RunAsync("multiplayer.poster.reveal", () => RevealLatePosterAsync(poster));
         }
         if (!animate) return;
         var spec = SkinMotionPolicy.Spec(preset);

@@ -1,26 +1,50 @@
 using System.IO;
+using System.Net.Http;
+using System.Text.Json;
 using LauncherVI.Engine;
 
 namespace LauncherVI;
 
-// Capture the user's selection before navigation or any async policy checks. A join
-// must never turn into an install, a different port, or a custom executable launch.
-internal sealed record MultiplayerLaunch(MultiplayerServer Server, string ExpectedExe,
-    string Repo, string Version, string PortDir)
+// Keep an unresolved directory entry while policy, save and plugin prompts are open.
+// Only the last handoff can obtain an endpoint. It never enters the launch plan.
+internal sealed class MultiplayerLaunch(MultiplayerServer server, LaunchTarget target, string executable,
+    int build, Func<bool> current, Func<CancellationToken, Task<MultiplayerServer>> connect, Func<Task> record)
 {
-    internal bool Matches(string? selectedRepo, string selectedVersion, InstalledPort? current) =>
-        Server.Compatible(Repo) && MultiplayerServer.IsValidAddress(Server.Address) &&
-        (!Server.IsOfficial || Server.Listing?.IsUrsa == true) &&
+    internal string Repo => target.Repo;
+    internal Task RecordAsync() => record();
+
+    internal bool Matches(string? selectedRepo, string selectedVersion, InstalledPort? installed) =>
+        current() && server.Compatible(Repo) && target.Matches(installed) &&
         string.Equals(selectedRepo, Repo, StringComparison.OrdinalIgnoreCase) &&
-        (selectedVersion.Length == 0 || LauncherRepositoryInstall.Same(selectedVersion, Version)) &&
-        current is not null && string.Equals(current.Repo, Repo, StringComparison.OrdinalIgnoreCase) &&
-        LauncherRepositoryInstall.Same(current.Version, Version) &&
-        string.Equals(current.PortDir, PortDir, StringComparison.OrdinalIgnoreCase);
+        (selectedVersion.Length == 0 || LauncherRepositoryInstall.Same(selectedVersion, target.Version)) &&
+        (server.Listing is { Joinable: true, Supported: true } listing ? listing.Accepts(build) :
+            server.Listing is null && !server.IsOfficial && MultiplayerServer.IsValidAddress(server.Address));
 
-    internal bool MatchesExecutable(string exe) =>
-        Path.IsPathFullyQualified(exe) && string.Equals(exe, ExpectedExe, StringComparison.OrdinalIgnoreCase);
+    internal bool MatchesExecutable(string exe) => Path.IsPathFullyQualified(exe) &&
+        string.Equals(exe, executable, StringComparison.OrdinalIgnoreCase);
 
-    internal Task<bool> CheckFilesAsync(string exe, CancellationToken token) =>
-        Task.Run(() => MatchesExecutable(exe) && MultiplayerEnvironment.Inspect(exe, Server.RequiresUrsa, token, Server.Listing?.Builds).IsReady,
-            token);
+    internal async Task<MultiplayerServer?> ResolveAsync(string exe, Func<bool> active, CancellationToken token)
+    {
+        bool Valid() => !token.IsCancellationRequested && active() && current();
+        if (!Valid() || !MatchesExecutable(exe)) return null;
+        var verified = await Task.Run(() => MultiplayerEnvironment.Inspect(exe, server.RequiresUrsa, token, [build]), token);
+        if (!Valid() || !verified.IsReady || verified.Build != build) return null;
+        try
+        {
+            var resolved = await connect(token);
+            return Valid() && resolved.Key == server.Key && resolved.Listing == server.Listing &&
+                MultiplayerServer.IsValidAddress(resolved.Address) && Fresh(resolved) ? resolved : null;
+        }
+        catch (Exception error) when (error is HttpRequestException or IOException or JsonException or
+            InvalidDataException or InvalidOperationException or OperationCanceledException)
+        {
+            // Do not pass HTTP details or response data to diagnostics.
+            token.ThrowIfCancellationRequested();
+            return null;
+        }
+    }
+
+    internal static bool Fresh(MultiplayerServer connection) =>
+        connection.ExpiresAt is long expiry ? expiry > DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() :
+            connection.Listing is null or { Access: "public" };
 }

@@ -11,6 +11,9 @@ internal sealed record MultiplayerServer(string Name, string Address, bool IsOff
 {
     internal static readonly MultiplayerServer Empty = new("", "", false);
     internal MultiplayerListing? Listing { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal long? ExpiresAt { get; init; }
+    public override string ToString() => nameof(MultiplayerServer);
     internal string Key => Listing is null ? Address : "@" + Listing.Id;
     internal bool RequiresUrsa => Listing?.RequiresUrsa == true;
     internal bool Compatible(string? repo) => SupportsRepository(repo) &&
