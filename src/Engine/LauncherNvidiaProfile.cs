@@ -59,6 +59,15 @@ internal static class LauncherNvidiaProfile
             || name.Equals("yukibare", StringComparison.OrdinalIgnoreCase);
     }
 
+    internal static bool CanProbeBeforeLaunch(string? repo, string exe, IReadOnlyList<string> args)
+    {
+        // Yukibare 0.0.4 and 0.0.6 use "play" as their launch verb.
+        bool play = args is ["play", ..]
+            && string.Equals(repo?.Trim(), "naixue2233/yukibare", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(Path.GetFileName(exe), "yukibare.exe", StringComparison.OrdinalIgnoreCase);
+        return (play || args.Contains("run", StringComparer.Ordinal)) && IsCandidatePort(repo, exe);
+    }
+
     internal static bool IsCandidatePort(string? repo, string? exe)
     {
         if (string.IsNullOrWhiteSpace(exe) || !File.Exists(exe))

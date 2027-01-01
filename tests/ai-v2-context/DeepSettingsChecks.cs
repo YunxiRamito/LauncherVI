@@ -136,6 +136,37 @@ internal static class DeepSettingsChecks
             check(Plan(profile).Env.GetValueOrDefault(env) == defaultValue, id + " disabled display restores launch default");
         }
 
+        var coroq = catalog["coroq"];
+        var discover = new Request("graphics", "", null, false);
+        check(Options(coroq, discover).Length == 6 && Options(coroq, discover with { Kind = "fps_display" }).Length == 0,
+            "Only the six supported Coroq graphics controls are offered");
+        check(Options(new PortLaunchProfile { Id = "other", Pages = coroq.Pages }, discover)
+            .All(o => !o.TargetKey.StartsWith("COROQ_", StringComparison.Ordinal)),
+            "A different profile cannot opt into Coroq variables by copying their names");
+        foreach (var (key, target, value, expected) in new[]
+        {
+            ("frame_rate", "COROQ_FRAME_RATE", "90", "90"),
+            ("upscaler", "COROQ_UPSCALER", "dlss", "dlss"),
+            ("upscaler_mode", "COROQ_UPSCALER_SCALE", "quality", "quality"),
+            ("texture_detail", "COROQ_TEXTURE_DETAIL", "full", "full"),
+            ("reflex", "COROQ_REFLEX", "boost", "boost"),
+            ("ray_reconstruction", "COROQ_DLSS_RR", "on", "1"),
+        })
+        {
+            var request = discover with { Key = key, Value = value };
+            var options = Options(coroq, request);
+            var before = Plan(coroq).Env.GetValueOrDefault(target);
+            var preview = Graphics(request, coroq, options, ReadValues(coroq), null, "en").Pending;
+            check(preview?.Key == key && Plan(coroq).Env.GetValueOrDefault(target) == before,
+                "Preview cannot change the Coroq launch environment " + key);
+            SaveValue(coroq, key, preview!.After);
+            check(Plan(coroq).Env.GetValueOrDefault(target) == expected, "Approved Coroq setting reaches " + target);
+            var reset = Graphics(request with { Value = preview.Before }, coroq, options, ReadValues(coroq), null, "en").Pending;
+            check(reset?.Remove == true, "Returning to the default removes the override " + key);
+            SaveValue(coroq, key, null);
+            check(Plan(coroq).Env.GetValueOrDefault(target) == before, "Restored Coroq environment " + key);
+        }
+
         var vodka = catalog["vodka"];
         var resolution = new Request("graphics", "resolution", "1920x1080", false);
         var resolutionChange = Graphics(resolution, vodka, Options(vodka, resolution), ReadValues(vodka), null, "en").Pending!;

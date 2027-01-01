@@ -28,37 +28,30 @@ internal sealed class AiDialogEvidence
     private AiDialogEvidence(string summary) => _summary = summary;
     internal string Summary() => _summary;
 
-    private static readonly HashSet<string> PortImagePrefixes = new(StringComparer.Ordinal)
-    {
-        "larp", "darner", "victory", "revictory", "leonida", "mandy",
-        "vodka", "vodka-continued", "tequila", "clancy", "beer",
-        "coroq-engine", "coroq", "yukibare", "enginehook", "nerr", "bogdy", "suspect",
-    };
-
-    private static readonly HashSet<string> SystemModules = new(StringComparer.Ordinal)
-    {
-        "ntdll.dll", "kernelbase.dll", "kernel32.dll", "dxgi.dll", "d3d12.dll",
-        "d3d12core.dll", "ucrtbase.dll", "vcruntime140.dll", "nvwgf2umx.dll", "amdxc64.dll",
-    };
+    // Keep public evidence independent of the installed ports and any downloaded catalog.
+    private static bool IsPortImagePrefix(ReadOnlySpan<char> name) => name is
+        "larp" or "darner" or "victory" or "revictory" or "leonida" or "mandy" or
+        "vodka" or "vodka-continued" or "tequila" or "clancy" or "beer" or
+        "coroq-engine" or "coroq" or "yukibare" or "enginehook" or "nerr" or "bogdy" or "suspect";
 
     private static bool IsAsciiHex(ReadOnlySpan<char> span)
     {
         if (span.Length is < 1 or > 16) return false;
         foreach (char c in span)
-        {
-            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
-                return false;
-        }
+            if (!char.IsAsciiHexDigit(c)) return false;
         return true;
     }
 
     private static bool IsAllowedModule(string module)
     {
-        if (SystemModules.Contains(module)) return true;
-        string stem = module.EndsWith(".dll", StringComparison.Ordinal) ? module[..^4] : module;
+        if (module is "ntdll.dll" or "kernelbase.dll" or "kernel32.dll" or "dxgi.dll" or "d3d12.dll"
+            or "d3d12core.dll" or "ucrtbase.dll" or "vcruntime140.dll" or "nvwgf2umx.dll" or "amdxc64.dll")
+            return true;
+        ReadOnlySpan<char> stem = module.AsSpan();
+        if (stem.EndsWith(".dll", StringComparison.Ordinal)) stem = stem[..^4];
         int idx = stem.IndexOf("-image", StringComparison.Ordinal);
-        if (idx <= 0 || !PortImagePrefixes.Contains(stem[..idx])) return false;
-        ReadOnlySpan<char> tail = stem.AsSpan(idx + 6);
+        if (idx <= 0 || !IsPortImagePrefix(stem[..idx])) return false;
+        var tail = stem[(idx + "-image".Length)..];
         return tail.IsEmpty || (tail[0] == '-' && IsAsciiHex(tail[1..]));
     }
 

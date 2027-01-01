@@ -127,6 +127,7 @@ if (args is ["--check-launch-contracts", var catalogPath])
 {
     try
     {
+        CheckNvidiaCandidatePorts();
         string document = File.ReadAllText(catalogPath);
         var parsed = RepositoryCatalog.Parse(document);
         var rows = JsonNode.Parse(document)!.AsArray();
@@ -5867,6 +5868,11 @@ async Task CheckRepositoryContractsAsync()
           && !mergedEnv.ContainsKey("--foo"),
         "ApplyEnvToPrecompile merges env profile options while ignoring CLI options and honoring protected keys");
 
+    CheckNvidiaCandidatePorts();
+}
+
+void CheckNvidiaCandidatePorts()
+{
     string nvTempDir = Path.Combine(Path.GetTempPath(), $"nv-candidate-{Guid.NewGuid():N}");
     Directory.CreateDirectory(nvTempDir);
     try
@@ -5874,9 +5880,20 @@ async Task CheckRepositoryContractsAsync()
         string nvDummyExe = Path.Combine(nvTempDir, "port.exe");
         string clancyExe = Path.Combine(nvTempDir, "clancy.exe");
         string coroqExe = Path.Combine(nvTempDir, "coroq-engine.exe");
+        string yukibareExe = Path.Combine(nvTempDir, "yukibare.exe");
         File.WriteAllText(nvDummyExe, "stub");
         File.WriteAllText(clancyExe, "stub");
         File.WriteAllText(coroqExe, "stub");
+        File.WriteAllText(yukibareExe, "stub");
+        const string yukibareRepo = "naixue2233/yukibare";
+        Check(LauncherNvidiaProfile.CanProbeBeforeLaunch(yukibareRepo, yukibareExe, ["play", "game.exe"])
+            && LauncherNvidiaProfile.CanProbeBeforeLaunch("gamingwithhomie/larp", nvDummyExe, ["--lang", "en", "run"])
+            && !LauncherNvidiaProfile.CanProbeBeforeLaunch(yukibareRepo, yukibareExe, ["compile", "play"])
+            && !LauncherNvidiaProfile.CanProbeBeforeLaunch(yukibareRepo, nvDummyExe, ["play"])
+            && !LauncherNvidiaProfile.CanProbeBeforeLaunch("other/port", yukibareExe, ["play"])
+            && !LauncherNvidiaProfile.CanProbeBeforeLaunch("EternalEXE/coroq", coroqExe, ["run"])
+            && !LauncherNvidiaProfile.CanProbeBeforeLaunch(yukibareRepo, yukibareExe, []),
+            "Only Yukibare launch commands extend NVIDIA preflight beyond the normal run verb");
         Check(LauncherNvidiaProfile.IsCandidatePort("gimzzy/GimzzyLarp", nvDummyExe)
               && LauncherNvidiaProfile.IsCandidatePort("larpcity/larpcity-neo", nvDummyExe)
               && LauncherNvidiaProfile.IsCandidatePort("ByBogdy/victory-bogdy", nvDummyExe)
