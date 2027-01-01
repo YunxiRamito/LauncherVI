@@ -16,6 +16,8 @@ internal static class PortWatchChecks
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
+            if (request.RequestUri!.PathAndQuery == "/api/stats/summary?view=widget")
+                return new() { Content = new StringContent("""{"totals":{"devices":17,"samples":99},"repos":[{"repo":"owner/project","topGpus":[{"gpu":"RTX 4070","avgFps":65,"fpsSamples":3,"fpsRange":[60,70]}]}]}""") };
             if (request.RequestUri!.AbsolutePath == "/data/community.json")
                 return new() { Content = new StringContent(json) };
             if (stall && request.RequestUri.AbsolutePath == "/api/lab/samples")
@@ -64,6 +66,11 @@ internal static class PortWatchChecks
             await oldLoop.WaitAsync(active.Token);
             check(stale == initialUpdates && ReferenceEquals(old.Current, initial), "closed window retains snapshot");
             check(File.ReadAllText(Path.Combine(dir, "community.json")) == expected, "cancelled batch overwrote peer cache");
+            check(peer.Current is { SiteStatsFromCache: false, SiteStats.TotalDevices: 17 } &&
+                peer.Current.SiteStats.Repos.Single().ByGpu.Single().Samples == 3,
+                "widget uses the compact summary and keeps same-GPU data");
+            check(File.ReadAllText(Path.Combine(dir, "site-stats.json")).Contains("\"fpsRange\":[60,70]"),
+                "MCP cache keeps the GPU quartiles");
             check(!Directory.EnumerateFiles(dir, "*.tmp").Any() && !peerLoop.IsCompleted, "peer polling and cache cleanup");
             active.Cancel();
             await peerLoop.WaitAsync(TimeSpan.FromSeconds(2));

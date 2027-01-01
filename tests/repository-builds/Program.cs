@@ -470,6 +470,65 @@ if (args is ["--catalog-routes"])
         Check(api.LoadListing() is null, "expired listing rejected");
         File.AppendAllText(file, " ");
         Check(api.LoadListing() is null, "corrupt listing rejected");
+
+        // Different downloader instances share only the wire body, not mutable deployment state.
+        int sent = 0;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var pooled = new CatalogHttpClient(new FixtureHttpHandler(async (request, token) =>
+        {
+            int n = Interlocked.Increment(ref sent);
+            if (n == 1)
+            {
+                entered.SetResult();
+                await releaseRead.Task.WaitAsync(token);
+            }
+            else
+            {
+                Check(request.Headers.IfNoneMatch.Single().Tag == "\"v1\"", "subsequent request revalidates the online body");
+                if (n == 2) return new HttpResponseMessage(HttpStatusCode.NotModified);
+            }
+            var ok = new HttpResponseMessage(HttpStatusCode.OK)
+                { Content = new StringContent(n == 1 ? body : body.Replace("nvidia", "intel")) };
+            ok.Headers.ETag = new(n == 1 ? "\"v1\"" : "\"v2\"");
+            return ok;
+        }));
+        Task<RepositoryCatalog> Read(bool browse = true, CancellationToken token = default) =>
+            new RepositoryDownloader(pooled).FetchCatalogAsync(token, allowOffline: browse);
+        var firstRead = Read();
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        var otherRead = Read();
+        using var abandon = new CancellationTokenSource();
+        var cancelledRead = Read(token: abandon.Token);
+        abandon.Cancel();
+        try { await cancelledRead; Check(false, "cancelled queue must not publish"); }
+        catch (OperationCanceledException) { Check(sent == 1, "queued browser cancels independently"); }
+        var deployRead = Read(browse: false);
+        releaseRead.SetResult();
+        var firstLive = await firstRead;
+        var otherLive = await otherRead;
+        var checkedLive = await deployRead;
+        Check(sent == 2 && !ReferenceEquals(firstLive, otherLive) &&
+              checkedLive.Find("owner/demo")?.RecommendedFor is ["nvidia"],
+              "coalesce concurrent reads but deployment still revalidates with a fresh HTTP request");
+        var updated = await Read(browse: false);
+        Check(sent == 3 && updated.Find("owner/demo")?.RecommendedFor is ["intel"],
+              "new online contract replaces response on next deployment");
+
+        int restarts = 0;
+        using var interrupted = new CatalogHttpClient(new FixtureHttpHandler(async (_, token) =>
+        {
+            if (Interlocked.Increment(ref restarts) == 1) await Task.Delay(Timeout.Infinite, token);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) };
+        }));
+        using var stopFirst = new CancellationTokenSource();
+        var interruptedRead = new RepositoryDownloader(interrupted).FetchCatalogAsync(stopFirst.Token);
+        var remaining = new RepositoryDownloader(interrupted).FetchCatalogAsync(default);
+        stopFirst.Cancel();
+        try { await interruptedRead; Check(false, "cancelled initiator must not publish"); }
+        catch (OperationCanceledException) { }
+        Check((await remaining.WaitAsync(TimeSpan.FromSeconds(3))).Find("owner/demo") is not null && restarts == 2,
+              "remaining browser can retry when the initiator cancels");
         Console.WriteLine($"Repository catalog routes: {passed} passed, {failures} failed");
         return failures == 0 ? 0 : 1;
     }

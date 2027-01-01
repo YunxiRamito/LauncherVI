@@ -1,6 +1,8 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -26,8 +28,9 @@ public sealed class UpdateRelease
     public string PackageFile { get; }
     public Uri FeedUri { get; }
 
-    /// <summary>本次测速后按延迟从低到高排出的候选源顺序（用于下载阶段优先从最快源拉包并依次回退）。</summary>
+    /// <summary>本次测速或手动指定的候选源顺序。</summary>
     public IReadOnlyList<Uri> RankedFeedUris { get; }
+    internal IReadOnlySet<Uri>? ReachableFeeds { get; init; }
 
     /// <summary>
     /// 这份包假设安装目录里有哪一套运行时（见 <see cref="UpdateRuntimeIdentity"/>）。
@@ -99,6 +102,17 @@ public sealed class UpdateFeedClient : IDisposable
 
     /// <summary>最近一次 <see cref="DownloadVerifiedAsync"/> 实际交付校验通过压缩包的源。</summary>
     public Uri? LastDownloadFeedUri { get; private set; }
+
+    /// <summary>仅同一网络会话内的自动下载使用近期实测结果。未指定时不共享记录。</summary>
+    public CancellationToken NetworkSession { get; init; }
+    public Action<string>? TransferLog { get; init; }
+
+    private static readonly ConcurrentDictionary<Uri, (CancellationToken Session, long At, long BytesPerSecond)> RecentTransfers = new();
+
+    private long TransferScore(Uri feed) =>
+        NetworkSession.CanBeCanceled && !NetworkSession.IsCancellationRequested &&
+        RecentTransfers.TryGetValue(feed, out var sample) && sample.Session == NetworkSession &&
+        Stopwatch.GetElapsedTime(sample.At) < TimeSpan.FromMinutes(10) ? sample.BytesPerSecond : 0;
 
     public UpdateFeedClient() : this(UpdateTrustConfiguration.Compiled, null) { }
 
@@ -199,7 +213,8 @@ public sealed class UpdateFeedClient : IDisposable
                 using HttpResponseMessage response = await GetAsync(manifestUri, deadline.Token).ConfigureAwait(false);
                 if (response.Content.Headers.ContentLength is > 262144) throw new InvalidDataException("Update manifest exceeds the size limit.");
                 byte[] envelopeBytes = await ReadBoundedAsync(response.Content, 262144, deadline.Token).ConfigureAwait(false);
-                UpdateRelease release = VerifyEnvelope(envelopeBytes, _trustedRsaPublicKeyPem, feedUri, rankedFeeds);
+                UpdateRelease release = VerifyEnvelope(envelopeBytes, _trustedRsaPublicKeyPem, feedUri, rankedFeeds,
+                    autoProbe ? LastProbeResults.Where(p => p.Reachable).Select(p => p.FeedUri).Append(feedUri).ToHashSet() : null);
                 if (!StringComparer.Ordinal.Equals(release.Channel, _expectedChannel))
                     throw new InvalidDataException("Update feed channel does not match the configured channel.");
                 if (v2 && (!UpdateVersion.IsValid(release.Version) ||
@@ -257,8 +272,10 @@ public sealed class UpdateFeedClient : IDisposable
     {
         EnsureConfigured();
         LastDownloadFeedUri = null;
+        var reachable = release.ReachableFeeds;
         IReadOnlyList<Uri> rankedOrder = release.RankedFeedUris;
         release = VerifyConfiguredEnvelope(release.Envelope, release.FeedUri);
+        cancellationToken.ThrowIfCancellationRequested();
         string staging = Path.GetFullPath(stagingDirectory);
         UpdateInstallTransaction.EnsureNoReparsePoints(staging);
         Directory.CreateDirectory(staging);
@@ -269,22 +286,47 @@ public sealed class UpdateFeedClient : IDisposable
             .Concat(_feedUris)
             .Where(feed => _feedUris.Contains(feed))
             .Distinct();
-        foreach (Uri feed in orderedFeeds)
+        // Sort stably within the trusted list. A failed package transfer is a
+        // stronger signal than a fast manifest HEAD. Never reorder fixed mode.
+        if (reachable is not null)
+            orderedFeeds = orderedFeeds.OrderByDescending(reachable.Contains).ThenByDescending(TransferScore);
+        string partial = destination + "." + Guid.NewGuid().ToString("N") + ".partial";
+        var target = new FileStream(partial, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
+            131072, FileOptions.Asynchronous | FileOptions.WriteThrough);
+        bool moved = false;
+        try
         {
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            deadline.CancelAfter(TimeSpan.FromMinutes(15));
-            try
+            foreach (Uri feed in orderedFeeds)
             {
-                string path = await DownloadFromAsync(release, ResolvePackageUri(feed, release.PackageFile), destination, deadline.Token, progress)
-                    .ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (target.Length >= release.SizeBytes) target.SetLength(0);
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                deadline.CancelAfter(TimeSpan.FromMinutes(15));
+                try
+                {
+                    await DownloadFromAsync(release, feed, target, deadline.Token, cancellationToken, progress).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { continue; }
+                catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException) { continue; }
+                cancellationToken.ThrowIfCancellationRequested();
+                await target.DisposeAsync().ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                File.Move(partial, destination);
+                moved = true;
                 LastDownloadFeedUri = feed;
-                return path;
+                return destination;
             }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { }
-            catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException) { }
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new IOException("No trusted node delivered the verified update package.");
         }
-        cancellationToken.ThrowIfCancellationRequested();
-        throw new IOException("No trusted node delivered the verified update package.");
+        finally
+        {
+            if (!moved)
+            {
+                try { await target.DisposeAsync().ConfigureAwait(false); }
+                finally { File.Delete(partial); }
+            }
+        }
     }
 
     public UpdateRelease VerifyConfiguredEnvelope(ReadOnlySpan<byte> envelope, Uri feedUri)
@@ -377,7 +419,7 @@ public sealed class UpdateFeedClient : IDisposable
     private Task<HttpResponseMessage> GetAsync(Uri uri, CancellationToken ct) =>
         SendAsync(HttpMethod.Get, uri, ct, acceptMethodNotAllowed: false);
 
-    private async Task<HttpResponseMessage> SendAsync(HttpMethod method, Uri uri, CancellationToken ct, bool acceptMethodNotAllowed)
+    private async Task<HttpResponseMessage> SendAsync(HttpMethod method, Uri uri, CancellationToken ct, bool acceptMethodNotAllowed, long offset = 0)
     {
         // GitHub 与 gh-proxy 独立测速；换源只由外层按可信列表执行。
         bool proxy = IsGitHubProxyReleaseUri(uri);
@@ -389,9 +431,11 @@ public sealed class UpdateFeedClient : IDisposable
         {
             using var request = new HttpRequestMessage(method, current);
             request.Headers.TryAddWithoutValidation("Accept-Encoding", "identity");
+            if (offset > 0) request.Headers.Range = new RangeHeaderValue(offset, null);
             HttpResponseMessage response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
 
-            if (response.StatusCode == HttpStatusCode.OK && response.Content.Headers.ContentEncoding.Count == 0)
+            if ((response.StatusCode == HttpStatusCode.OK || offset > 0 && response.StatusCode == HttpStatusCode.PartialContent)
+                && response.Content.Headers.ContentEncoding.Count == 0)
                 return response;
             if (acceptMethodNotAllowed && response.StatusCode == HttpStatusCode.MethodNotAllowed)
                 return response;
@@ -410,7 +454,7 @@ public sealed class UpdateFeedClient : IDisposable
             }
 
             response.Dispose();
-            throw new HttpRequestException("Expected HTTP 200 without redirect or content encoding.");
+            throw new HttpRequestException("Unexpected update response status or encoding.", null, response.StatusCode);
         }
 
         throw new HttpRequestException("Too many redirects while reading update source.");
@@ -420,52 +464,116 @@ public sealed class UpdateFeedClient : IDisposable
         status is HttpStatusCode.MovedPermanently or HttpStatusCode.Found or HttpStatusCode.SeeOther
             or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect;
 
-    private async Task<string> DownloadFromAsync(UpdateRelease release, Uri packageUri, string destination, CancellationToken cancellationToken,
-        Action<long, long>? progress)
+    private async Task DownloadFromAsync(UpdateRelease release, Uri feed, FileStream target,
+        CancellationToken deadline, CancellationToken caller, Action<long, long>? progress)
     {
-        string partial = destination + "." + Guid.NewGuid().ToString("N") + ".partial";
-        bool ownsPartial = false;
-        try
+        var uri = ResolvePackageUri(feed, release.PackageFile);
+        while (true)
         {
-            using HttpResponseMessage response = await GetAsync(packageUri, cancellationToken);
-            if (response.Content.Headers.ContentLength is long length && length != release.SizeBytes)
-                throw new InvalidDataException("Package length does not match the signed manifest.");
-            await using Stream source = await response.Content.ReadAsStreamAsync(cancellationToken);
-            await using var target = new FileStream(partial, FileMode.CreateNew, FileAccess.Write, FileShare.None, 131072, FileOptions.Asynchronous | FileOptions.WriteThrough);
-            ownsPartial = true;
-            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            byte[] buffer = new byte[131072];
-            long total = 0;
-            long lastReported = 0;
-            long reportStep = Math.Max(1, release.SizeBytes / 100);
-            int read;
-            progress?.Invoke(0, release.SizeBytes);
-            while ((read = await source.ReadAsync(buffer, cancellationToken)) != 0)
+            long offset = target.Length;
+            var started = Stopwatch.GetTimestamp();
+            string outcome = "interrupted";
+            try
             {
-                total += read;
-                if (total > release.SizeBytes) throw new InvalidDataException("Package exceeds the signed size.");
-                hash.AppendData(buffer, 0, read);
-                await target.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
-                if (total == release.SizeBytes || total - lastReported >= reportStep)
+                using var idle = CancellationTokenSource.CreateLinkedTokenSource(deadline);
+                idle.CancelAfter(TimeSpan.FromSeconds(45));
+                using var response = await SendAsync(HttpMethod.Get, uri, idle.Token, false, offset).ConfigureAwait(false);
+                var headers = response.Content.Headers;
+                bool resumed = response.StatusCode == HttpStatusCode.PartialContent;
+                long start = resumed ? offset : 0;
+                if (resumed)
                 {
-                    lastReported = total;
-                    progress?.Invoke(total, release.SizeBytes);
+                    var range = headers.ContentRange;
+                    if (range is null || !range.Unit.Equals("bytes", StringComparison.OrdinalIgnoreCase) ||
+                        range.From != offset || range.To != release.SizeBytes - 1 || range.Length != release.SizeBytes)
+                        throw new InvalidDataException("Invalid package range.");
+                }
+                else if (headers.Contains("Content-Range"))
+                    throw new InvalidDataException("Unexpected range on full package.");
+                if (headers.ContentLength is long length && length != release.SizeBytes - start)
+                    throw new InvalidDataException("Package length does not match the signed manifest.");
+
+                await using var source = await response.Content.ReadAsStreamAsync(idle.Token).ConfigureAwait(false);
+                // A server may ignore Range. Consume that same 200 as a fresh
+                // package and never append its bytes to the previous prefix.
+                if (!resumed && offset > 0) target.SetLength(0);
+                target.Position = start;
+                await CopyPackageAsync(source, target, release.SizeBytes, idle, deadline, progress).ConfigureAwait(false);
+                target.Position = 0;
+                byte[] digest = await SHA256.HashDataAsync(target, deadline).ConfigureAwait(false);
+                if (!CryptographicOperations.FixedTimeEquals(digest, Convert.FromHexString(release.Sha256)))
+                    throw new InvalidDataException("Package SHA-256 does not match the signed manifest.");
+                caller.ThrowIfCancellationRequested();
+                outcome = resumed ? "verified-resumed" : offset > 0 ? "verified-full-restart" : "verified";
+                if (NetworkSession.CanBeCanceled && !NetworkSession.IsCancellationRequested && release.SizeBytes - start >= 262144)
+                    RecentTransfers[feed] = (NetworkSession, Stopwatch.GetTimestamp(),
+                        (long)((release.SizeBytes - start) / Math.Max(.001, Stopwatch.GetElapsedTime(started).TotalSeconds)));
+                return;
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or HttpRequestException or IOException or InvalidDataException)
+            {
+                outcome = caller.IsCancellationRequested ? "cancelled" : ex switch
+                {
+                    OperationCanceledException => "timeout",
+                    HttpRequestException { StatusCode: { } code } => $"HTTP-{(int)code}",
+                    _ => ex.GetType().Name
+                };
+                caller.ThrowIfCancellationRequested();
+                // An invalid combined digest cannot identify the bad contributor.
+                // Give this source one standalone attempt, even on the last mirror.
+                if (offset > 0 && (ex is InvalidDataException ||
+                    ex is HttpRequestException { StatusCode: HttpStatusCode.RequestedRangeNotSatisfiable }))
+                {
+                    target.SetLength(0);
+                    outcome += "-restart";
+                    continue;
+                }
+                if (NetworkSession.CanBeCanceled && !NetworkSession.IsCancellationRequested)
+                    RecentTransfers[feed] = (NetworkSession, Stopwatch.GetTimestamp(), -1);
+                throw;
+            }
+            finally
+            {
+                if (TransferLog is not null)
+                {
+                    try
+                    {
+                        TransferLog($"source={FormatSourceLabel(feed)} result={outcome} requestedOffset={offset} " +
+                            $"staged={target.Length}/{release.SizeBytes} elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0}");
+                    }
+                    catch (Exception) { /* Diagnostics must not trigger a second download or suppress cancellation. */ }
                 }
             }
-            await target.FlushAsync(cancellationToken);
-            if (total != release.SizeBytes || !CryptographicOperations.FixedTimeEquals(hash.GetHashAndReset(), Convert.FromHexString(release.Sha256)))
-                throw new InvalidDataException("Package SHA-256 does not match the signed manifest.");
-            target.Close();
-            File.Move(partial, destination);
-            return destination;
-        }
-        finally
-        {
-            if (ownsPartial) File.Delete(partial);
         }
     }
 
-    private static UpdateRelease VerifyEnvelope(ReadOnlySpan<byte> envelopeBytes, string publicKeyPem, Uri feedUri, IReadOnlyList<Uri>? rankedFeedUris = null)
+    private static async Task CopyPackageAsync(Stream source, FileStream target, long signedSize,
+        CancellationTokenSource idle, CancellationToken deadline, Action<long, long>? progress)
+    {
+        byte[] buffer = new byte[131072];
+        long lastReported = target.Position;
+        long reportStep = Math.Max(1, signedSize / 100);
+        progress?.Invoke(lastReported, signedSize);
+        while (true)
+        {
+            idle.CancelAfter(TimeSpan.FromSeconds(45));
+            int read = await source.ReadAsync(buffer, idle.Token).ConfigureAwait(false);
+            idle.CancelAfter(Timeout.InfiniteTimeSpan);
+            if (read == 0) break;
+            if (target.Position + read > signedSize) throw new InvalidDataException("Package exceeds the signed size.");
+            await target.WriteAsync(buffer.AsMemory(0, read), deadline).ConfigureAwait(false);
+            if (target.Position == signedSize || target.Position - lastReported >= reportStep)
+            {
+                lastReported = target.Position;
+                progress?.Invoke(lastReported, signedSize);
+            }
+        }
+        if (target.Position != signedSize) throw new EndOfStreamException("Package ended before the signed size.");
+        await target.FlushAsync(deadline).ConfigureAwait(false);
+    }
+
+    private static UpdateRelease VerifyEnvelope(ReadOnlySpan<byte> envelopeBytes, string publicKeyPem, Uri feedUri,
+        IReadOnlyList<Uri>? rankedFeedUris = null, IReadOnlySet<Uri>? reachableFeeds = null)
     {
         if (envelopeBytes.Length > 262144) throw new InvalidDataException("Update manifest exceeds the size limit.");
         using JsonDocument envelope = JsonDocument.Parse(envelopeBytes.ToArray());
@@ -511,7 +619,8 @@ public sealed class UpdateFeedClient : IDisposable
             || !System.Text.RegularExpressions.Regex.IsMatch(hash, @"\A[a-f0-9]{64}\z") || size is < 1 or > 2147483648
             || published > now.AddMinutes(10) || published < now.AddDays(-90))
             throw new InvalidDataException("Signed manifest fields are invalid.");
-        return new UpdateRelease(version, comparableVersion, channel, packageFile, feedUri, runtime, hash, size, envelopeBytes.ToArray(), rankedFeedUris);
+        return new UpdateRelease(version, comparableVersion, channel, packageFile, feedUri, runtime, hash, size, envelopeBytes.ToArray(), rankedFeedUris)
+            { ReachableFeeds = reachableFeeds };
     }
 
     private static string ComparableVersionOf(string version)

@@ -1478,7 +1478,7 @@ internal sealed class RepositoryDownloader
     }
 
     private async Task<RepositoryCatalog> ReadOnlineAsync(RepositoryCatalog? current, TimeSpan timeout,
-        CancellationToken cancellation)
+        CancellationToken cancellation, bool sharePending = false)
     {
         using var online = new OnlineOperation(OnlineFeature.Repository, cancellation);
         var routes = LauncherCatalogRoutes.Repositories(_catalogUrl);
@@ -1513,38 +1513,37 @@ internal sealed class RepositoryDownloader
                 bool conditional = current?.EtagSource == route && !string.IsNullOrWhiteSpace(current.Etag);
                 if (conditional)
                     request.Headers.TryAddWithoutValidation("If-None-Match", current!.Etag);
-                using var response = await client.SendAsync(request, HttpCompletionOption.ResponseContentRead,
-                    attempt.Token).ConfigureAwait(false);
-                string? etag = response.Headers.ETag?.ToString();
-                if (response.StatusCode == HttpStatusCode.NotModified && conditional)
+                (RepositoryCatalog Catalog, string Hash) Parse(string json)
+                {
+                    string hash = HashCatalogBody(json);
+                    if (current is not null && current.ContentHash == hash) return (current, hash);
+                    try
+                    {
+                        var parsed = RepositoryCatalog.Parse(json);
+                        if (_catalogUrl == CatalogUrl && parsed.Repositories.Count == 0)
+                            throw new InvalidDataException("仓库目录没有可用仓库");
+                        return (parsed, hash);
+                    }
+                    catch (Exception error) when (error is JsonException or InvalidOperationException or ArgumentException)
+                    {
+                        throw new InvalidDataException("无效的仓库目录", error);
+                    }
+                }
+                var (result, body, etag) = await CatalogHttpClient.ReadAsync(client, request, Parse,
+                    sharePending, attempt.Token).ConfigureAwait(false);
+                cancellation.ThrowIfCancellationRequested();
+                if (body is null)
                 {
                     current!.Etag = etag ?? current.Etag;
                     online.Complete(true);
                     return current;
                 }
-                if (response.StatusCode != HttpStatusCode.OK)
-                    throw new HttpRequestException($"仓库目录不可用 HTTP {(int)response.StatusCode}", null, response.StatusCode);
-                string body = await response.Content.ReadAsStringAsync(attempt.Token).ConfigureAwait(false);
-                string hash = HashCatalogBody(body);
-                bool unchanged = current is not null && current.ContentHash == hash;
-                RepositoryCatalog live;
-                try
-                {
-                    live = unchanged ? current! : RepositoryCatalog.Parse(body);
-                }
-                catch (Exception error) when (error is JsonException or InvalidOperationException or ArgumentException)
-                {
-                    throw new InvalidDataException("无效的仓库目录", error);
-                }
-                if (_catalogUrl == CatalogUrl && live.Repositories.Count == 0)
-                    throw new InvalidDataException("仓库目录没有可用仓库");
-                cancellation.ThrowIfCancellationRequested();
                 if (_catalogUrl == CatalogUrl)
-                    SaveListing(body, hash);
-                var merged = unchanged ? live : LauncherRepositoryContractCache.Apply(live);
+                    SaveListing(body, result.Hash);
+                var merged = ReferenceEquals(current, result.Catalog) ? result.Catalog : LauncherRepositoryContractCache.Apply(result.Catalog);
                 merged.Etag = etag;
                 merged.EtagSource = route;
-                merged.ContentHash = hash;
+                merged.ContentHash = result.Hash;
                 online.Complete(true);
                 return merged;
             }
@@ -1566,7 +1565,8 @@ internal sealed class RepositoryDownloader
     {
         try
         {
-            return await ReadOnlineAsync(null, timeout ?? TimeSpan.FromSeconds(30), cancellation).ConfigureAwait(false);
+            return await ReadOnlineAsync(null, timeout ?? TimeSpan.FromSeconds(30), cancellation,
+                sharePending: allowOffline).ConfigureAwait(false);
         }
         catch (Exception error) when (allowOffline && !cancellation.IsCancellationRequested
                                       && (error is HttpRequestException or IOException or InvalidDataException

@@ -109,7 +109,7 @@ internal static class LauncherTelemetryClient
     private const string HardwareEndpoint = "https://vi.ramirinko.top/api/launcher/telemetry/hardware";
     private const string BenchmarkEndpoint = "https://vi.ramirinko.top/api/launcher/telemetry/benchmark";
     private const string ConsentEndpoint = "https://vi.ramirinko.top/api/launcher/telemetry/consent";
-    private const string StatsSummaryEndpoint = "https://vi.ramirinko.top/api/stats/summary";
+    private const string StatsSummaryEndpoint = "https://vi.ramirinko.top/api/stats/summary?view=totals";
     private const string Salt = "LauncherVI.Telemetry.v1:";
     private static readonly Lazy<string> s_machineHash = new(ComputeMachineHash);
     private static readonly JsonSerializerOptions s_jsonOptions = new(JsonSerializerDefaults.Web)
