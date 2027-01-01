@@ -448,8 +448,25 @@ public sealed partial class MainWindow
         _themeSoundPlayer.Select(_modules.Theme, current.Pack, current.Profile);
     }
 
+    // Playback cycles Tab within its own surface. The launch action lives above it
+    // so that it stays clickable even when the theme replaces the whole viewport.
+    private bool TryCycleShaderFocus()
+    {
+        if (!_launchLoadingScreenOpen || _preLaunchDialogDepth > 0 || !ThemePlayback.IsTabStop ||
+            ThemeSkipShaderButton is not { Visibility: Visibility.Visible, IsEnabled: true } ||
+            Root.XamlRoot is not { } root || HasOtherOpenContentDialog()) return false;
+        var focused = FocusManager.GetFocusedElement(root);
+        if (ReferenceEquals(focused, ThemePlayback)) return ThemeSkipShaderButton.Focus(FocusState.Keyboard);
+        return ReferenceEquals(focused, ThemeSkipShaderButton) && ThemePlayback.Focus(FocusState.Keyboard);
+    }
+
     private void InlineLaunch_PreviewKeyDown(object sender, KeyRoutedEventArgs args)
     {
+        if (!args.Handled && args.Key == VirtualKey.Tab && !args.KeyStatus.IsMenuKeyDown)
+        {
+            args.Handled = TryCycleShaderFocus();
+            return;
+        }
         // 装了主题时走的是主题加载页（_launchLoadingScreenOpen），Esc 也要能取消。
         if ((!_inlineLaunchLoading && !_launchLoadingScreenOpen) || args.Handled
             || args.Key is not (VirtualKey.Escape or VirtualKey.Back))

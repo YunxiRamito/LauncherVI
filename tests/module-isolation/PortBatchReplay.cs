@@ -691,6 +691,8 @@ public sealed partial class MainWindow
     private async Task ReplayWarmupAsync(CancellationToken token)
     {
         bool previousScreen = _launchLoadingScreenOpen;
+        var previousVisibility = ThemePlayback.Visibility;
+        bool previousTabStop = ThemePlayback.IsTabStop;
         try
         {
             foreach (bool theme in new[] { false, true })
@@ -703,15 +705,29 @@ public sealed partial class MainWindow
                 if (button.Visibility != Visibility.Visible || !button.IsEnabled ||
                     other.Visibility != Visibility.Collapsed)
                     throw new InvalidOperationException("Wrong precompile skip surface");
+                if (theme)
+                {
+                    ThemePlayback.Visibility = Visibility.Visible;
+                    ThemePlayback.IsTabStop = true;
+                    Root.UpdateLayout();
+                    if (!ThemePlayback.Focus(FocusState.Programmatic) || !TryCycleShaderFocus() ||
+                        button.FocusState == FocusState.Unfocused || !TryCycleShaderFocus() ||
+                        ThemePlayback.FocusState == FocusState.Unfocused)
+                        throw new InvalidOperationException("Skipped the theme button in keyboard navigation");
+                    using (EnterPreLaunchDialogScope())
+                        if (TryCycleShaderFocus()) throw new InvalidOperationException("Stole focus from a dialog");
+                }
                 SkipShader_Click(button, new RoutedEventArgs());
                 ShowShaderSkip(null);
-                if (!stage.CanContinue || button.Visibility != Visibility.Collapsed || _skipShader != null)
+                if (!stage.CanContinue || button.Visibility != Visibility.Collapsed || _skipShader != null || TryCycleShaderFocus())
                     throw new InvalidOperationException("Skip action outlived its compiler");
             }
         }
         finally
         {
             ShowShaderSkip(null);
+            ThemePlayback.IsTabStop = previousTabStop;
+            ThemePlayback.Visibility = previousVisibility;
             _launchLoadingScreenOpen = previousScreen;
         }
         const string repo = "fixture/darner";
@@ -743,6 +759,10 @@ public sealed partial class MainWindow
             !ShaderPreflight.AutoEnabled(settings, "other/port", "1", contract))
             throw new InvalidOperationException("Opt-out affected a required version or another port");
         settings.Precompile.SetSkipOnLaunch(repo, false);
+        settings.Precompile.OnLaunch = false;
+        if (updated.BeforeExtras(job, settings, port, null, access, refused) is { Auto: true } or { Pending: true })
+            throw new InvalidOperationException("Global opt-out started automatic precompilation");
+        settings.Precompile.OnLaunch = true;
         int writes = 0;
         bool allow = false;
         var probe = new ShaderPreflight((_, _) => null, (owner, id, version, path) =>
