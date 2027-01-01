@@ -241,6 +241,125 @@ try
     }
     if (args.Length == 0 || args is ["--inventory"])
     {
+        Check("Mod inventory bridge conflict, repair and stale file checks", () =>
+        {
+            using var stop = new CancellationTokenSource();
+            var work = new Queue<Action>();
+            int changes = 0;
+            string dir = Directory.CreateDirectory(Path.Combine(testRoot, "query")).FullName;
+            var build = new ModTargetBuild("repo", "v1", "b1", dir);
+            var record = new WorkshopInstalledRecord
+            {
+                Id = "sample", Kind = "mod", TargetRepo = "repo", TargetVersion = "v1",
+                TargetBuildId = "b1", InstalledPath = dir, Files = ["sample.asi"], Enabled = true
+            };
+            var query = new ModStatusQuery(() => [build, build with { Version = "v2" }],
+                () => [record], work.Enqueue, stop.Token, () => changes++);
+            LauncherVI.Plugins.ModBridgeSnapshot Read(string version = "v1") =>
+                query.Read("sample", "repo", version, false, false, _ => null);
+            Assert(Read("") is { HealthStatus: "conflict", CanRepair: false }, "ambiguous");
+            Assert(Read() is { HealthStatus: "missing", CanRepair: true }, "missing entry");
+            foreach (bool repair in new[] { true, false })
+            {
+                using var ended = new CancellationTokenSource();
+                using var caller = new CancellationTokenSource();
+                using var entered = new ManualResetEventSlim();
+                using var release = new ManualResetEventSlim();
+                using var done = new ManualResetEventSlim();
+                int count = 0;
+                var blocked = new ModStatusQuery(() => [build], () =>
+                {
+                    if (Interlocked.Increment(ref count) == 1)
+                    {
+                        entered.Set();
+                        release.Wait(TimeSpan.FromSeconds(10));
+                        done.Set();
+                    }
+                    return [record];
+                }, work.Enqueue, ended.Token, () => changes++);
+                Task Status() => blocked.ReadAsync("sample", () => ("repo", "v1", false, false, 1), (_, _) => null, caller.Token);
+                Task Repair() => blocked.RepairTargetAsync("sample", () => ("repo", "v1", false), caller.Token);
+                var pendingRead = repair ? Repair() : Status();
+                try
+                {
+                    Assert(entered.Wait(TimeSpan.FromSeconds(3)), "inventory entered");
+                    (repair ? Status() : Repair()).WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
+                    if (repair) ended.Cancel(); else caller.Cancel();
+                    try
+                    {
+                        pendingRead.WaitAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult();
+                        throw new Exception("blocked query escaped cancellation");
+                    }
+                    catch (OperationCanceledException) { Assert(!done.IsSet, "caller released before inventory"); }
+                }
+                finally { release.Set(); done.Wait(TimeSpan.FromSeconds(3)); }
+            }
+            int generation = 0;
+            var changedTarget = query.ReadAsync("sample", () => ("repo", "v1", false, false, ++generation),
+                (_, _) => null, default).GetAwaiter().GetResult();
+            Assert(changedTarget is { Busy: true, HealthStatus: "conflict" }, "late process snapshot discarded");
+            var expected = Read();
+            var target = query.RepairTargetAsync("sample", () => ("repo", "v1", false), stop.Token)
+                .GetAwaiter().GetResult();
+            Assert(ModStatusQuery.SameRepairTarget(expected, target), "stable target");
+            foreach (var scenario in new[] { "reject", "changed", "service", "cancel", "ok" })
+            {
+                int repairs = 0, notifications = 0;
+                using var caller = new CancellationTokenSource();
+                var repairQuery = new ModStatusQuery(() => [build], () => [record], work.Enqueue, stop.Token, () => notifications++);
+                bool replaced = false;
+                var result = repairQuery.RepairAsync("sample", () => ("repo", "v1", false),
+                    () => replaced ? null : (_, _) => { repairs++; return Task.FromResult((true, "done")); },
+                    _ =>
+                    {
+                        if (scenario == "changed") record.Version = "changed";
+                        if (scenario == "service") replaced = true;
+                        if (scenario == "cancel") caller.Cancel();
+                        return Task.FromResult(scenario != "reject");
+                    }, new(false, "stale"), new(false, "cancel"), new(false, "missing"), caller.Token)
+                    .GetAwaiter().GetResult();
+                record.Version = expected.InstalledVersion;
+                Assert(result.Message == (scenario switch { "ok" => "done", "reject" or "cancel" => "cancel", _ => "stale" })
+                    && repairs == (scenario == "ok" ? 1 : 0) && notifications == repairs, "repair confirmation " + scenario);
+            }
+            record.Version = "changed";
+            Assert(!ModStatusQuery.SameRepairTarget(expected, Read()), "different install version");
+            int reads = 0;
+            Assert(query.RepairTargetAsync("sample", () => ("repo", ++reads == 1 ? "v1" : "v2", false),
+                stop.Token).GetAwaiter().GetResult() is null, "selection changed");
+            reads = 0;
+            Assert(query.RepairTargetAsync("sample", () => ("repo", "v1", ++reads > 1),
+                stop.Token).GetAwaiter().GetResult() is null, "busy during read");
+            using var request = new CancellationTokenSource();
+            var cancelling = new ModStatusQuery(() => [build], () => { request.Cancel(); return [record]; },
+                work.Enqueue, stop.Token, () => changes++);
+            try
+            {
+                cancelling.RepairTargetAsync("sample", () => ("repo", "v1", false), request.Token)
+                    .GetAwaiter().GetResult();
+                throw new Exception("cancelled read returned a target");
+            }
+            catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+            var failed = new ModStatusQuery(() => [build], () => throw new IOException(),
+                work.Enqueue, stop.Token, () => changes++);
+            Assert(failed.Read("sample", "repo", "v1", false, false, _ => null)
+                is { Busy: true, HealthStatus: "conflict", CanRepair: false }, "unreadable");
+            string file = Path.Combine(dir, "sample.asi");
+            File.WriteAllText(file, "fixture");
+            record.FileHashes["sample.asi"] = new string('a', 64);
+            Assert(Read().HealthStatus == "ready", "pending");
+            var stale = work.Dequeue();
+            record.FileHashes["sample.asi"] = new string('b', 64);
+            Read();
+            work.Dequeue()();
+            using (File.Open(file, FileMode.Open, FileAccess.Read, FileShare.None)) stale();
+            Assert(changes == 1 && Read().HealthStatus == "missing" && work.Count == 0, "late failure");
+            record.FileHashes["sample.asi"] = new string('c', 64);
+            Read();
+            stop.Cancel();
+            work.Dequeue()();
+            Assert(changes == 1, "closed");
+        });
         Check("Mod inventory ownership, recovery, repair and batch removal", () => InventoryChecks.Run(testRoot));
     }
     if (args.Length == 0 || args is ["--package-metadata"])

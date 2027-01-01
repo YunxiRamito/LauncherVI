@@ -11,27 +11,12 @@ using LauncherVI.Engine;
 
 namespace LauncherVI;
 
-internal static partial class WorkshopCompatibility
-{
-    private static WorkshopCompatibilityStore? _store;
-
-    // Keep the signed revision floor out of the disposable package cache.
-    private static WorkshopCompatibilityStore Store => LazyInitializer.EnsureInitialized(ref _store,
-        () => new WorkshopCompatibilityStore(Path.Combine(LauncherPaths.DataDir, "workshop-compatibility-v1.json"),
-            WorkshopCompatibilityManifest.PublicKeyPem, TimeProvider.System));
-
-    internal static WorkshopCompatibilityEntry? Find(string id, string version, string sha256) =>
-        Store.Find(id, version, sha256);
-
-    internal static Task RefreshAsync(Func<TimeSpan, HttpClient> createClient, CancellationToken cancellation) =>
-        Store.RefreshAsync(createClient, cancellation);
-}
-
 internal sealed class WorkshopCompatibilityStore(string file, string publicKey, TimeProvider clock)
 {
     private static readonly Uri Endpoint = new("https://dl.ramirinko.top/workshop/compatibility/v1.json");
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(4);
-    private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly object _refreshLock = new();
+    private Task? _refresh;
     private readonly object _stateLock = new();
     private WorkshopCompatibilityManifest? _snapshot;
     private bool _loaded;
@@ -74,14 +59,29 @@ internal sealed class WorkshopCompatibilityStore(string file, string publicKey, 
 
     internal async Task RefreshAsync(Func<TimeSpan, HttpClient> createClient, CancellationToken cancellation)
     {
-        await _gate.WaitAsync(cancellation).ConfigureAwait(false);
+        cancellation.ThrowIfCancellationRequested();
+        Task refresh;
+        lock (_refreshLock)
+        {
+            if (_refresh is not { IsCompleted: false })
+            {
+                if (clock.GetUtcNow() < _nextRefresh) return;
+                // The signed cache owns the request. Closing one view only cancels its wait.
+                _refresh = Task.Run(() => FetchAsync(createClient));
+            }
+            refresh = _refresh;
+        }
+        try { await refresh.WaitAsync(RequestTimeout, cancellation).ConfigureAwait(false); }
+        catch (TimeoutException) { cancellation.ThrowIfCancellationRequested(); }
+    }
+
+    private async Task FetchAsync(Func<TimeSpan, HttpClient> createClient)
+    {
         try
         {
-            var now = clock.GetUtcNow();
-            if (now < _nextRefresh) return;
+            using var timeout = new CancellationTokenSource(RequestTimeout);
             LoadOnce();
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-            timeout.CancelAfter(RequestTimeout);
+            timeout.Token.ThrowIfCancellationRequested();
             using var client = createClient(RequestTimeout);
             using var response = await client.GetAsync(Endpoint, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
                 .ConfigureAwait(false);
@@ -101,14 +101,12 @@ internal sealed class WorkshopCompatibilityStore(string file, string publicKey, 
             _nextRefresh = clock.GetUtcNow().AddMinutes(15);
             if (_nextRefresh > next.ExpiresAt) _nextRefresh = next.ExpiresAt;
         }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { throw; }
-        catch (Exception ex) when (Recoverable(ex) || ex is HttpRequestException or OperationCanceledException)
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            cancellation.ThrowIfCancellationRequested();
             _nextRefresh = clock.GetUtcNow().AddMinutes(1);
-            LauncherLog.Write("workshop", $"Compatibility refresh unavailable ({ex.GetType().Name}).");
+            try { LauncherLog.Write("workshop", $"Compatibility refresh unavailable ({ex.GetType().Name})."); }
+            catch (Exception) { /* Logging cannot invalidate a successful catalog fetch. */ }
         }
-        finally { _gate.Release(); }
     }
 
     private void Publish(WorkshopCompatibilityManifest next, byte[] envelope)

@@ -106,16 +106,15 @@ public sealed partial class MainWindow
             string context = $"{workshop}  /  {item.DisplayAuthor}";
             string keywords = $"{kind} {id} {string.Join(' ', item.Tags)} {string.Join(' ', item.TargetRepos)}";
             index.Add(new(-1, workshop, item.LocalizedTitle(_text.Language), context, null, keywords),
-                () => NavigatePaletteAsync(ShellPage.Workshop, () => _ = FocusWorkshopItemSafeAsync(kind, id)));
+                () => NavigatePaletteAsync(ShellPage.Workshop, () => _ = _modules.Workshop.RunAsync("FocusWorkshopItemSafe", () => FocusWorkshopItemSafeAsync(kind, id))));
         }
     }
 
-    private async Task RevealPaletteGameDirectoryAsync()
-    {
-        string path = _settingsSession.Current.GameDir;
-        bool present = await Task.Run(() => System.IO.Directory.Exists(path));
-        if (_closed || !string.Equals(path, _settingsSession.Current.GameDir, StringComparison.Ordinal)) return;
-        if (present) LauncherPaths.RevealInExplorer(path);
-        else await NavigatePaletteAsync(ShellPage.Settings, PreferencesPane.SelectGameDirectoryCategory);
-    }
+    private readonly GameDirectoryCommand _directoryCommand = new();
+
+    private Task RevealPaletteGameDirectoryAsync() =>
+        _modules.GameLaunch.RunAsync("game.directory", () => _directoryCommand.RunAsync(
+            () => _settingsSession.Current.GameDir, LauncherPaths.RevealInExplorer,
+            () => NavigatePaletteAsync(ShellPage.Settings, PreferencesPane.SelectGameDirectoryCategory),
+            _modules.GameLaunch.Token));
 }

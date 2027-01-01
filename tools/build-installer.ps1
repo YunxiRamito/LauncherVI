@@ -62,6 +62,10 @@ if ($LASTEXITCODE -ne 0) { throw "启动器构建失败（退出码 $LASTEXITCOD
 $builtVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $appDir 'LauncherVI.exe')).FileVersion
 if ($builtVersion -cne $Version) { throw "构建产物版本 $builtVersion 与发布版本 $Version 不一致。" }
 
+# The installer skips the optional native host. Still check that every entry point
+# and the shipped .NET files agree with the repair catalog before packaging.
+& (Join-Path $root 'bootstrap/Publish-Host.ps1') -PublishDir $appDir -VerifyOnly
+
 # 先验产物再往里打：0.2.1.2 就是没验这一层发出去的 —— setup 与 zip 里只有 82 MB 的
 # 框架依赖输出，没装 Windows App Runtime 的机器一启动就弹「无法加载 Windows App Runtime 1.8」。
 $requiredRuntime = 'hostfxr.dll', 'coreclr.dll', 'hostpolicy.dll',

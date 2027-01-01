@@ -14,6 +14,7 @@ namespace LauncherVI;
 public sealed partial class MainWindow
 {
     private LauncherWidgetSettings _frameSettings = new();
+    private string _previewGpu => FrameProjection.SelectGpu(_localGpu, _frameSettings.GpuOverride);
     private string _localGpu = "";
     private DispatcherQueueTimer? _frameDelay;
     private Control? _frameAnchor;
@@ -21,8 +22,9 @@ public sealed partial class MainWindow
 
     private async Task CacheFrameGpuAsync()
     {
-        string local = await Task.Run(PortWatchParser.DetectLocalGpu);
-        if (_closed) return;
+        var token = _modules.Widgets.Token;
+        string local = await FrameProjection.DetectGpuAsync(token);
+        if (_closed || token.IsCancellationRequested) return;
         _localGpu = local;
         // Hardware detection can finish after the first database render.
         if (OnLaunchPage && _scoutSection == ScoutSection.Overview && _scoutData is not null)
@@ -55,14 +57,18 @@ public sealed partial class MainWindow
         }
         string name = RepositoryPickerPanel.SelectedVersion;
         if (name.Length == 0) name = _settingsSession.Current.FindInstalled(repo)?.Version ?? "";
-        string gpu = string.IsNullOrWhiteSpace(_frameSettings.GpuOverride) ? _localGpu : _frameSettings.GpuOverride.Trim();
-        var snapshot = _portWatchClient?.Current;
-        var (version, device) = PortWatchParser.ForPreview(snapshot, repo, name, gpu);
-        var project = snapshot?.SiteStats?.Repos.FirstOrDefault(row => SameId(row.Repo, repo));
-        double? estimate = version?.Estimate(gpu);
-        double? rate = estimate ?? version?.Average ?? device?.AvgFps ?? project?.AvgFps;
-        string kind = rate is not > 0 ? "dockEmpty" : estimate.HasValue ? "dockEstimate"
-            : version != null ? "frameAverage" : device != null ? "dockDevice" : "dockRepo";
+        string gpu = _previewGpu;
+        var preview = FrameProjection.From(_portWatchClient?.Current, repo, name, gpu);
+        var version = preview.Version;
+        var rate = preview.Rate;
+        string kind = preview.Source switch
+        {
+            FrameRateSource.Estimate => "dockEstimate",
+            FrameRateSource.Version => "frameAverage",
+            FrameRateSource.Device => "dockDevice",
+            FrameRateSource.Repository => "dockRepo",
+            _ => "dockEmpty"
+        };
         string source = kind switch
         {
             "dockEstimate" or "dockDevice" => gpu,
@@ -71,9 +77,9 @@ public sealed partial class MainWindow
             _ => ""
         };
         SelectedKind.Text = _text.Get(kind);
-        if (rate > 0 && snapshot?.PreviewFromCache(repo, kind == "dockDevice" ? device : null) == true)
+        if (preview.SummaryCached)
             SelectedKind.Text += " · " + _text.Get("frameCached");
-        SelectedRate.Text = rate > 0 ? $"{(estimate.HasValue ? "≈ " : "")}{rate:0.#} FPS" : "";
+        SelectedRate.Text = rate > 0 ? $"{(preview.Estimate.HasValue ? "≈ " : "")}{rate:0.#} FPS" : "";
         SelectedSource.Text = source;
         _compactFps = $"{SelectedRate.Text}  {SelectedKind.Text}".Trim();
         AutomationProperties.SetName(SelectedFps, $"{repo} {name} {_compactFps} {source}");
@@ -377,22 +383,23 @@ public sealed partial class MainWindow
 
     private void RenderFrameStats(BuildTarget target, PortWatchSnapshot? snapshot)
     {
-        string gpu = string.IsNullOrWhiteSpace(_frameSettings.GpuOverride) ? _localGpu : _frameSettings.GpuOverride.Trim();
-        var (version, reference) = PortWatchParser.ForPreview(snapshot, target.Repo, target.Name, gpu);
+        string gpu = _previewGpu;
+        var preview = FrameProjection.From(snapshot, target.Repo, target.Name, gpu);
+        var version = preview.Version;
+        var reference = preview.Device;
         ApplyPreviewStyle(target.Repo, FrameRate);
         FrameVersion.Text = $"{target.Repo}  ·  {target.Name}";
         FrameKind.Text = _text.Get(version is null ? "frameNoSamples" : "frameAverage");
-        if (version is null && reference is null && snapshot?.SiteStats?.Repos
-            .FirstOrDefault(row => SameId(row.Repo, target.Repo))?.AvgFps is double average && average > 0)
+        if (preview.Source == FrameRateSource.Repository && preview.Rate is double average)
             FrameKind.Text += $"\n{_text.Get("dockRepo")}  ·  {average:0.#} FPS";
-        if (snapshot?.PreviewFromCache(target.Repo, reference) == true)
+        if (preview.DetailsCached)
             FrameKind.Text += "  ·  " + _text.Get("frameCached");
         FrameNumbers.Visibility = FrameStats.Visibility = version is not null ? Visibility.Visible : Visibility.Collapsed;
         FrameRate.Text = version is null ? string.Empty : $"{version.Average:0.#} FPS";
         FrameLow.Text = version?.Low1 is double low ? $"1% Low  {low:0.#}" : "";
         FrameStats.Text = version is null ? "" : string.Format(_text.Get("frameSamples"), version.Samples);
         if (version is { Machines: > 0 }) FrameStats.Text += "  ·  " + string.Format(_text.Get("frameDevices"), version.Machines);
-        double? estimate = version?.Estimate(gpu);
+        double? estimate = preview.Estimate;
         bool hasDevice = estimate is not null || reference is not null;
         FrameGpu.Visibility = hasDevice ? Visibility.Visible : Visibility.Collapsed;
         FrameDevice.Text = hasDevice ? gpu : "";

@@ -15,7 +15,12 @@
     <Compile Include="../../src/Widgets/ScoutRecommendations.cs" Link="ScoutRecommendations.cs" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="../../src/Core/PublishedSnapshot.cs" />
+    <Compile Include="../../src/Repository/CustomRepositoryLookup.cs" />
     <Compile Include="Program.cs" />
+    <Compile Include="GraphicsReviewChecks.cs" />
+    <Compile Include="../../src/Launch/GraphicsReview.cs" />
+    <Compile Include="../../src/Engine/LauncherPortOperation.cs" />
     <Compile Include="NerrNativeChecks.cs" />
     <Compile Include="EngineHookChecks.cs" />
     <Compile Include="../../src/Engine/LauncherNerrNative.cs" Link="LauncherNerrNative.cs" />

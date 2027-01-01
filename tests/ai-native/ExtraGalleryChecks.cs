@@ -230,8 +230,12 @@ public sealed partial class RepositoryManagePane
         var other = Register("2.4.0", "two");
         settings.Installed[repo] = new InstalledPort { Repo = repo, Version = active.Name, Exe = "dummy.exe",
             PortDir = settings.RepoDirFor(repo, active.Name, "test") };
-        var access = new WindowSettings(() => settings, () => false, () => settings, (_, _) => false, (_, _) => false, () => null);
-        var repositories = new RepositoryAccess(runtime.Repositories, () => runtime.Catalog, runtime.AdapterFor,
+        var access = new WindowSettings(() => settings, () => settings, (_, _) => false, (_, _) => false, () => null);
+        var repositories = new RepositoryAccess(runtime.Repositories,
+            new(() => true, _ => Task.FromResult(runtime.Repositories.Current),
+                (_, _) => throw new InvalidOperationException("No cloud requests in this fixture.")),
+            _ => throw new InvalidOperationException("No remote catalog in this fixture."),
+            () => runtime.Catalog, runtime.AdapterFor,
             runtime.RegisterInstalledPort, _ => throw new InvalidOperationException(), new(runtime.UpdateCoordinator.AcquireRepoWriteLockAsync,
                 access.Read, () => [], access.TryCommit, runtime.AdapterFor, runtime.RegisterInstalledPort));
         repositories.Current = new RepositoryCatalog { Repositories = [new RepositoryRecord { Repo = repo, Versions = [active, other] }] };

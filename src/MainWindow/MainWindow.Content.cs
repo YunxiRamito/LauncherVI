@@ -1,6 +1,4 @@
 using System.IO;
-using System.Net.Http;
-using System.Text.Json;
 using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -92,7 +90,7 @@ public sealed partial class MainWindow
     }
 
     private bool _repositoryRefreshPending;
-    private int _configurationGeneration;
+    private readonly RepositoryConfigurationRefresh _configurationRefresh;
 
     // Both sources can finish during a selection. Coalesce their list rebuilds until
     // the panel actually closes, including Escape or closing without changing a build.
@@ -107,55 +105,35 @@ public sealed partial class MainWindow
     {
         try
         {
-            var result = await _repositories.Local().RefreshAsync(force, _modules.Token);
+            var result = await _repositories.Local().RefreshAsync(force, _modules.Repository.Token);
             if (_closed || !result.Ok || result.Cached) return;
             _repositoryRefreshPending = true;
             ApplyPendingRepositoryRefresh();
         }
-        catch (OperationCanceledException) when (_modules.Token.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (_modules.Repository.Token.IsCancellationRequested) { }
         catch (Exception error)
         {
             LauncherLog.Write("catalog", $"刷新云档案失败：{error.Message}");
         }
     }
 
-    private async Task RefreshConfigurationAsync(CancellationToken cancellation)
-    {
-        int generation = ++_configurationGeneration;
-        try
-        {
-            var config = await LauncherConfiguration.FetchAsync(cancellation);
-            if (config is null || _closed || generation != _configurationGeneration) return;
-
-            if (config.Background.ImageUrl != _configuration.Background.ImageUrl)
-                BackdropImage.Source = null;
-            _configuration = config;
-            _repositoryRefreshPending = true;
-            ApplyPendingRepositoryRefresh();
-            ApplyStageAppearance();
-
-            if (Uri.TryCreate(config.Background.ImageUrl, UriKind.Absolute, out var uri) &&
-                uri.Scheme == Uri.UriSchemeHttps && string.IsNullOrEmpty(uri.UserInfo))
+    private Task RefreshConfigurationAsync() =>
+        _configurationRefresh.RunAsync(
+            () => !_closed, config =>
             {
-                using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-                attempt.CancelAfter(TimeSpan.FromSeconds(8));
-                var data = await LauncherData.GetAsync(uri, 8 * 1024 * 1024, attempt.Token);
-                if (_closed || generation != _configurationGeneration) return;
-                var image = await DecodeImageAsync(data, 1440);
-                if (!_closed && generation == _configurationGeneration && image is not null)
-                {
-                    BackdropImage.Source = image;
-                    ApplyStageAppearance();
-                    if (!_reduceMotion && BackdropLayer.Visibility == Visibility.Visible)
-                        AnimateEntrance(BackdropLayer, TimeSpan.Zero);
-                }
-            }
-        }
-        catch (Exception error) when (error is HttpRequestException or IOException or JsonException or OperationCanceledException)
-        {
-            // The built-in configuration keeps the window useful while the console is offline.
-        }
-    }
+                if (config.Background.ImageUrl != _configuration.Background.ImageUrl)
+                    BackdropImage.Source = null;
+                _configuration = config;
+                _repositoryRefreshPending = true;
+                ApplyPendingRepositoryRefresh();
+                ApplyStageAppearance();
+            }, bytes => DecodeImageAsync(bytes, 1440), image =>
+            {
+                BackdropImage.Source = image;
+                ApplyStageAppearance();
+                if (!_reduceMotion && BackdropLayer.Visibility == Visibility.Visible)
+                    AnimateEntrance(BackdropLayer, TimeSpan.Zero);
+            }, _modules.Repository.Token);
 
     // Plugin snapshots still provide the localized time-of-day greeting on demand.
     private string PluginGreeting() => _text.Get(DateTime.Now.Hour switch

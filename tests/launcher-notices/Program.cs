@@ -3,12 +3,52 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using LauncherVI.Engine;
+using LauncherVI.Updates;
 
 int checks = 0;
 void Check(bool condition, string description)
 {
     if (!condition) throw new InvalidOperationException(description);
     checks++;
+}
+
+{
+    string path = Path.GetTempFileName();
+    try
+    {
+        File.WriteAllLines(path, Enumerable.Range(0, 129).Select(i => $"id{i}").Append("invalid id"));
+        int errors = 0, writes = 0;
+        using var gate = new ManualResetEventSlim(false);
+        var history = new LauncherVI.Updates.NoticeHistory(path, (file, contents) =>
+        {
+            if (Interlocked.Increment(ref writes) == 1)
+            {
+                if (!gate.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException();
+                throw new IOException();
+            }
+            File.WriteAllText(file, contents);
+        }, _ => Interlocked.Increment(ref errors));
+        await history.LoadAsync(default);
+        Check(history.Loaded && !history.Contains("id0") && history.Contains("id1") && !history.Contains("invalid id"), "bounded history");
+        var first = history.AcknowledgeAsync("first", default);
+        var second = history.AcknowledgeAsync("second", default);
+        Check(history.Contains("first") && !history.Contains("id1") && !second.IsCompleted, "independent UI while writing");
+        gate.Set();
+        await Task.WhenAll(first, second);
+        await history.AcknowledgeAsync("second", default);
+        await history.AcknowledgeAsync("invalid id", default);
+        Check(errors == 1 && writes == 2 && File.ReadAllLines(path) is { Length: 128 } lines &&
+            lines[^2] == "first" && lines[^1] == "second", "later write retains acknowledgments");
+        using var stop = new CancellationTokenSource();
+        stop.Cancel();
+        await history.AcknowledgeAsync("late", stop.Token);
+        Check(!history.Contains("late"), "close rejects new acknowledgments");
+        File.WriteAllText(path, "id1\n" + new string('x', 16384));
+        var large = new LauncherVI.Updates.NoticeHistory(path, File.WriteAllText, _ => { });
+        await large.LoadAsync(default);
+        Check(large.Loaded && !large.Contains("id1"), "oversize notice history ignored");
+    }
+    finally { File.Delete(path); }
 }
 
 JsonObject Source() => JsonNode.Parse("""
@@ -122,6 +162,78 @@ foreach (var fixture in new[] { new Fixture(HttpStatusCode.Found, "{}"), new Fix
     catch (Exception error) when (error is InvalidDataException or HttpRequestException)
     { Check(fixture.Calls == 1, "invalid response never redirects or retries"); }
 }
+{
+    var session = new NoticeSession("1.2", new NoticeClock(time));
+    bool online = true;
+    int changes = 0, failures = 0, checksRun = 0;
+    Task<bool> Read(Func<CancellationToken, Task<LauncherNotices>> fetch) =>
+        session.ReadAsync(fetch, () => online, (required, _) => { if (required) changes++; }, _ => failures++, default);
+    Task<bool>? nestedRead = null;
+    var outerRead = Read(_ =>
+    {
+        nestedRead = Read(_ => Task.FromResult(feed));
+        return Task.FromResult(new LauncherNotices(null, null));
+    });
+    Check(ReferenceEquals(outerRead, nestedRead) && await outerRead && changes == 0, "synchronous fetch joins owner");
+    Task? nestedCheck = null;
+    var outerCheck = session.CheckAsync(true, () =>
+    {
+        nestedCheck = Policy(false);
+        return Task.FromResult(false);
+    }, () => default, () => { }, Verify, default);
+    await outerCheck;
+    Check(ReferenceEquals(outerCheck, nestedCheck), "synchronous policy joins owner");
+    var source = new TaskCompletionSource<LauncherNotices>();
+    var first = Read(_ => source.Task);
+    Check(ReferenceEquals(first, Read(_ => throw new Exception())), "shared fetch");
+    source.SetResult(feed);
+    Check(await first && changes == 1 && !session.RefreshDue(false) && session.Blocking("1.10", false), "gate admitted");
+    Check(!await Read(_ => throw new IOException()) && failures == 1 && session.Blocking("1.10", false),
+        "failed refresh keeps gate");
+    Check(!await Read(_ => { online = false; return Task.FromResult(new LauncherNotices(null, null)); })
+        && changes == 1 && session.Blocking("1.10", false), "offline ignores late result");
+    online = true;
+    Task Verify() { checksRun++; return Task.CompletedTask; }
+    Task Policy(bool automatic, CancellationToken token = default) => session.CheckAsync(false,
+        () => throw new Exception(), () => new(online, false, automatic, false), () => throw new Exception(), Verify, token);
+    var waiting = Policy(true);
+    Check(ReferenceEquals(waiting, Policy(false)), "launch joins automatic check");
+    online = false;
+    await waiting;
+    Check(checksRun == 0, "offline during coordinator wait");
+    online = true;
+    using var stop = new CancellationTokenSource();
+    var canceled = Policy(true, stop.Token);
+    stop.Cancel();
+    try { await canceled; } catch (OperationCanceledException) { }
+    Check(canceled.IsCanceled && checksRun == 0, "shutdown interrupts wait");
+    await Policy(false);
+    await Policy(false);
+    Check(checksRun == 1, "verification throttled");
+    await Read(_ => Task.FromResult(feed with { RequiredUpdate = update with { Id = "replacement" } }));
+    await Policy(false);
+    Check(changes == 2 && checksRun == 2, "replacement requires verification");
+
+    int presented = 0;
+    Task Tick(bool playing, bool hidden, Func<bool, Task> check, CancellationToken token = default) =>
+        session.TickAsync(false, playing, hidden, false, _ => false, check, () => presented++, token);
+    await Tick(false, true, _ => throw new Exception());
+    session.RefreshDue(true);
+    await Tick(true, false, _ => throw new Exception());
+    Check(presented == 0, "hidden idle and active game skip policy");
+    using var closing = new CancellationTokenSource();
+    await Tick(false, true, async refresh =>
+    {
+        Check(refresh, "hidden refresh when due");
+        await Tick(false, false, _ => throw new Exception());
+        closing.Cancel();
+    }, closing.Token);
+    Check(presented == 0, "shutdown suppresses late presentation and nested tick");
+    try { await Tick(false, false, _ => throw new IOException()); }
+    catch (IOException) { }
+    await Tick(false, false, _ => Task.CompletedTask);
+    Check(presented == 1, "retry after policy failure");
+}
 Console.WriteLine($"Launcher notice checks passed: {checks}.");
 
 sealed class Fixture(HttpStatusCode status, string content, string type = "application/json") : HttpMessageHandler
@@ -138,4 +250,9 @@ sealed class Fixture(HttpStatusCode status, string content, string type = "appli
         if (status == HttpStatusCode.Found) response.Headers.Location = new Uri("https://other.invalid/");
         return Task.FromResult(response);
     }
+}
+
+sealed class NoticeClock(DateTimeOffset now) : TimeProvider
+{
+    public override DateTimeOffset GetUtcNow() => now;
 }

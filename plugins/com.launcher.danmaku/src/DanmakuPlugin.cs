@@ -17,10 +17,45 @@ namespace LauncherV.Danmaku;
 public sealed class DanmakuPlugin : ILauncherPlugin, IOverlaySurfaceProvider, IPluginSettingsObserver
 {
     private IPluginHost? _host;
-    private IDanmakuNotifications? _notice;
-    private CancellationTokenSource? _mentionLifetime;
+    private DanmakuSession? _session;
     private readonly HashSet<string> _seenMentions = new();
     private readonly Queue<string> _mentionOrder = new();
+
+    private bool Remember(string id, CancellationToken token)
+    {
+        lock (_seenMentions)
+        {
+            if (token.IsCancellationRequested || !_seenMentions.Add(id)) return false;
+            _mentionOrder.Enqueue(id);
+            if (_mentionOrder.Count > 2048) _seenMentions.Remove(_mentionOrder.Dequeue());
+            return true;
+        }
+    }
+
+    public void Initialize(IPluginHost host) => _host = host;
+    public void OnSettingsChanged() => _session?.OnSettingsChanged();
+    public void Shutdown() => Interlocked.Exchange(ref _session, null)?.Shutdown();
+
+    public FrameworkElement? CreateOverlay(IOverlayContext context)
+    {
+        if (_host is null)
+        {
+            context.Log.Warn("宿主还没就绪，跳过浮层");
+            return null;
+        }
+        Shutdown();
+        var session = _session = new DanmakuSession(_host, Remember);
+        var root = session.CreateOverlay(context);
+        if (root is null) Interlocked.CompareExchange(ref _session, null, session);
+        return root;
+    }
+}
+
+internal sealed class DanmakuSession(IPluginHost host, Func<string, CancellationToken, bool> remember)
+{
+    private readonly IPluginHost _host = host;
+    private IDanmakuNotifications? _notice;
+    private CancellationTokenSource? _mentionLifetime;
     private DateTimeOffset _connectedAt;
     private volatile bool _minimized;
     private DanmakuSettings? _settings;
@@ -33,9 +68,7 @@ public sealed class DanmakuPlugin : ILauncherPlugin, IOverlaySurfaceProvider, IP
     private IPluginLog? _log;
     private EventHandler<bool>? _minimizedHandler;
 
-    public void Initialize(IPluginHost host) => _host = host;
-
-    public void OnSettingsChanged()
+    internal void OnSettingsChanged()
     {
         try
         {
@@ -55,14 +88,6 @@ public sealed class DanmakuPlugin : ILauncherPlugin, IOverlaySurfaceProvider, IP
     {
         try
         {
-            if (_host is null)
-            {
-                context.Log.Warn("宿主还没就绪，跳过浮层");
-                return null;
-            }
-            if (_stream is not null || _overlay is not null || _canvas is not null)
-                Shutdown();
-
             var settings = new DanmakuSettings(context.Settings);
             settings.EnsureDefaultsWritten();
             _settings = settings;
@@ -75,12 +100,13 @@ public sealed class DanmakuPlugin : ILauncherPlugin, IOverlaySurfaceProvider, IP
             _stream = new DanmakuStream(context.Log, _host.Http,
                 () => _settings?.StreamUrl ?? DanmakuSettings.DefaultStreamUrl);
             _actions = new DanmakuActions(context.Log, _host.Http, context.Settings,
-                () => _stream?.ActiveStreamUrl ?? _settings?.StreamUrl ?? DanmakuSettings.DefaultStreamUrl, _host.Account);
+                () => _stream?.ActiveStreamUrl ?? _settings?.StreamUrl ?? DanmakuSettings.DefaultStreamUrl, _stream.Mutes, _host.Account);
 
             _notice = _host.Services.TryGet<IDanmakuNotifications>();
             _overlay = new DanmakuOverlay(context, _theme, _canvas, _actions, _host.Badges,
                 () => _notice?.CurrentUid ?? 0, _host.RequestRefresh);
             _mentionLifetime = new CancellationTokenSource();
+            var token = _mentionLifetime.Token;
             _connectedAt = DateTimeOffset.UtcNow;
             _stream.ThinkingChanged += t =>
             {
@@ -105,7 +131,7 @@ public sealed class DanmakuPlugin : ILauncherPlugin, IOverlaySurfaceProvider, IP
                 _overlay?.ApplyAvailability(active);
             };
             _stream.ConnectionChanged += connected => _overlay?.ApplyStreamConnection(connected);
-            _stream.Received += OnMessage;
+            _stream.Received += message => OnMessage(message, token);
 
             _window = context.Window;
             _minimizedHandler = (_, _) => ApplyPause();
@@ -123,10 +149,11 @@ public sealed class DanmakuPlugin : ILauncherPlugin, IOverlaySurfaceProvider, IP
         }
     }
 
-    private void OnMessage(DanmakuMessage message)
+    private void OnMessage(DanmakuMessage message, CancellationToken token)
     {
-        if ((message.MentionAll || message.Mentions.Count > 0) && _mentionLifetime is { } lifetime)
-            _ = NotifyMentionAsync(message, lifetime.Token);
+        if (token.IsCancellationRequested) return;
+        if (message.MentionAll || message.Mentions.Count > 0)
+            _ = NotifyMentionAsync(message, token);
         if (_minimized) return;
         _canvas?.Submit(message);
         _overlay?.OnLiveMessage(message);
@@ -149,12 +176,7 @@ public sealed class DanmakuPlugin : ILauncherPlugin, IOverlaySurfaceProvider, IP
                 sent < DateTimeOffset.UtcNow.AddMinutes(-2)) return;
             long uid = notices.CurrentUid;
             if (!message.MentionAll && (uid <= 0 || !message.Mentions.Any(id => id == uid))) return;
-            lock (_seenMentions)
-            {
-                if (!_seenMentions.Add(message.Id)) return;
-                _mentionOrder.Enqueue(message.Id);
-                if (_mentionOrder.Count > 2048) _seenMentions.Remove(_mentionOrder.Dequeue());
-            }
+            if (!remember(message.Id, token)) return;
             bool deferred = notices.IsDeferred(message.MentionAll);
             if (message.MentionAll && await actions.ReceiptAsync(message.Id, deferred, token).ConfigureAwait(false)) return;
             if (token.IsCancellationRequested || uid != notices.CurrentUid) return;
@@ -184,9 +206,8 @@ public sealed class DanmakuPlugin : ILauncherPlugin, IOverlaySurfaceProvider, IP
 
     public void Shutdown()
     {
-        _mentionLifetime?.Cancel();
-        _mentionLifetime?.Dispose();
-        _mentionLifetime = null;
+        if (Interlocked.Exchange(ref _mentionLifetime, null) is { } mentions)
+            _ = DanmakuCancellation.StopAsync(mentions);
         _notice = null;
         var stream = _stream;
         var canvas = _canvas;

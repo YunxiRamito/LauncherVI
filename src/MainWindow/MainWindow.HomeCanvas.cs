@@ -1,4 +1,3 @@
-using System.IO;
 using LauncherVI.Engine;
 using LauncherVI.Plugins;
 using Microsoft.UI.Xaml;
@@ -21,10 +20,11 @@ public sealed partial class MainWindow
     private LauncherPluginHost? _pluginHost;
     private LauncherPluginServices? _pluginServices;
     private FrameworkElement? _pluginSurfaceElement;
+    private ISurfaceProvider? _mountedSurfaceProvider;
+    private SurfaceShellBinding? _surfaceShell;
     private PortWatchClient? _portWatchClient;
     private LauncherWidgetsSurface? _widgetsSurface;
-    private FileSystemWatcher? _workshopRegistryWatcher;
-    private int _modBridgeNotifyQueued;
+    private ModChangeQueue? _modChanges;
     private bool _homeCanvasInitialized;
 
     // Stage geometry handed to the surface so it can lay itself out.
@@ -36,15 +36,15 @@ public sealed partial class MainWindow
     /// <summary>
     /// Repaints once for any number of plugin brush changes, always on a later dispatcher turn.
     /// </summary>
-    private void QueuePluginRepaint()
+    private void QueuePluginRepaint(LauncherPluginHost host)
     {
         if (_closed || Interlocked.Exchange(ref _pluginRepaintQueued, 1) != 0)
             return;
         if (!DispatcherQueue.TryEnqueue(() =>
             {
                 Volatile.Write(ref _pluginRepaintQueued, 0);
-                if (!_closed)
-                    ApplyAppearance();
+                if (!_closed && _pluginHost == host)
+                    _modules.Theme.TryRun("plugin.repaint", () => ApplyAppearance());
             }))
         {
             Volatile.Write(ref _pluginRepaintQueued, 0);
@@ -56,72 +56,106 @@ public sealed partial class MainWindow
 
     private void InitializeHomeCanvas()
     {
-        _pluginServices = new LauncherPluginServices(() => _text.Language, PluginGreeting, _settingsSession.Read, _repositories.Local, _jobs);
-        _pluginServices.AttachLoadSampler(SampleMachineLoad);
+        _modules.Plugin.Start("home.plugins", StartHomePlugins);
+        _modules.Widgets.Start("home.widgets", StartHomeWidgets);
+        _modules.Mod.Start("home.mod", StartHomeModBridge);
+        _ = _modules.Workshop.RunAsync("registry.watch", () =>
+            WorkshopRegistryWatch.StartAsync(_modules.Workshop, _dataDirectory(), QueueModBridgeChanged));
+
+        _modules.Widgets.OnClose("surface.detach", DetachSurface);
+        _modules.Widgets.Start("home.overlays", InitializePluginOverlays);
+        if (_pluginHost != null)
+        {
+            _modules.Plugin.TryRun("home.surface", ApplyPluginSurface);
+            _modules.Plugin.TryRun("home.overlays.apply", ApplyPluginOverlays);
+            _modules.Plugin.TryRun("home.rescan", BindHomePlugins);
+        }
+        _modules.Widgets.TryRun("home.shell", ApplySurfaceShell);
+        _modules.Core.Start("InitializeHomeCanvas", FinishHomeCanvas);
+    }
+
+    private void FinishHomeCanvas()
+    {
+        _homeCanvasInitialized = true;
+        TransitionHomeWidgets(!_startupHomePending && !_themePlaybackHidesCaption);
+        SyncDashboardCardsWithSurface();
+    }
+
+    private void StartHomePlugins()
+    {
+        var services = new LauncherPluginServices(() => _text.Language, PluginGreeting, _settingsSession.Read, _repositories.Local, _jobs);
+        services.AttachLoadSampler(SampleMachineLoad);
         // Plugins get the window's own view of the theme, window state and machine load.
-        _pluginServices.Bridge = this;
+        services.Bridge = this;
 
         // 插件网络走连接设置里的代理，窗口状态走同一套最小化判定：两者都是「能力」，
         // 在 Start() 之前就要挂上，否则插件在 Initialize 里读到的是空壳。
-        _pluginHost = new LauncherPluginHost(_pluginServices)
+        var host = new LauncherPluginHost(services)
         {
+            DanmakuNotifications = _infoWindowClient,
+            NotificationCatalog = new(_infoWindowClient.Enqueue),
             Http = new PluginHttpAccess(),
             Window = _hostWindowState,
         };
-        // 账号能力要在 Start() 之前挂上：插件在 Initialize 里就会读 IPluginHost.Account。
-        // 这里只给「账号现在在哪」，登录 / 登出由 UpdateAccountDisplay 推一次变化通知。
-        _pluginHost.AttachAccount(() => _account, HandlePluginAuthRejectedAsync);
-        _pluginHost.AccountPreferencesUpdated += (_, _) =>
-        {
-            DispatcherQueue.TryEnqueue(() =>
+        var dispatcher = DispatcherQueue;
+        var stop = host.StartBound(() => _account, HandlePluginAuthRejectedAsync,
+            () => QueuePluginRepaint(host),
+            (_, _) => dispatcher.TryEnqueue(() =>
             {
-                if (!_closed)
-                    RefreshAccountPreferences(force: true);
-            });
-        };
-
-        // A theme plugin that restyles a brush asks for a repaint; ApplyAppearance rewrites
-        // every palette brush, so the override reaches the shell without a restart.
-        // Queued instead of called inline: a plugin may restyle a brush from any thread
-        // (ApplyAppearance on a worker thread throws RPC_E_WRONG_THREAD), and a plugin that
-        // restyles from inside a theme notification would otherwise re-enter ApplyAppearance
-        // while the window is still laying out.
-        _pluginHost.ThemeOverridesChanged = QueuePluginRepaint;
-        _pluginHost.WidgetRefreshRequested += (_, pluginId) =>
-        {
-            if (pluginId == PluginStartupPolicy.DanmakuId)
+                if (!_closed && _pluginHost == host)
+                    _modules.Account.TryRun("plugin.preferences", () => RefreshAccountPreferences(force: true));
+            }),
+            (_, id) => dispatcher.TryEnqueue(() =>
             {
-                DispatcherQueue.TryEnqueue(() =>
-                {
-                    if (_closed) return;
-                    RefreshNicknameRankBadges();
-                    PreferencesPane.RefreshRankStyles();
-                });
-                return;
-            }
-            DispatcherQueue.TryEnqueue(RefreshPluginSurfaceWidgets);
-        };
-        _pluginHost.CleanupRemoved();
-        _pluginHost.Start();
-        PreferencesPane.AttachPluginHost(_pluginHost);
-        // Account restoration can finish before the widget settings are available.
-        if (_account != null) RefreshNicknameRankBadges();
+                if (!_closed && _pluginHost == host) RefreshHomePlugin(host, id);
+            }));
+        _modules.Plugin.OnClose("plugins.shutdown", stop);
+        if (_closed || _modules.Stopping) return;
+        _pluginServices = services;
+        _pluginHost = host;
+        _modules.Plugin.TryRun("host.settings", () => PreferencesPane.AttachPluginHost(host));
+        if (_account != null) _modules.Account.TryRun("host.badges", () => RefreshNicknameRankBadges());
+    }
 
-        _frameSettings = LauncherWidgetSettingsStore.Load();
+    private void RefreshHomePlugin(LauncherPluginHost host, string id)
+    {
+        _modules.Widgets.TryRun("plugin.overlay", () =>
+        {
+            var provider = host.OverlayPlugins().FirstOrDefault(p => p.Manifest.Id == id);
+            var mounted = _overlayMounts.FirstOrDefault(m => m.Plugin.Manifest.Id == id);
+            if (!ReferenceEquals(provider, mounted?.Plugin)) ApplyPluginOverlays();
+        });
+        if (id == PluginStartupPolicy.DanmakuId)
+        {
+            _modules.Account.TryRun("plugin.badges", () => RefreshNicknameRankBadges());
+            _modules.Widgets.TryRun("plugin.rankStyles", () => PreferencesPane.RefreshRankStyles());
+            return;
+        }
+        _modules.Plugin.TryRun("plugin.surface", () =>
+        {
+            var surface = host.SurfacePlugins().FirstOrDefault();
+            if (!ReferenceEquals(_mountedSurfaceProvider, surface?.SurfaceProvider)) ApplyPluginSurface();
+            else if (surface?.Manifest.Id != id || surface.Worker == null) RefreshPluginSurfaceWidgets();
+        });
+    }
+
+    private void StartHomeWidgets()
+    {
+        _frameSettings = _widgetPreferences.Read();
         RefreshSelectedFps();
-        _ = CacheFrameGpuAsync();
+        _ = _modules.Widgets.RunAsync("CacheFrameGpu", CacheFrameGpuAsync);
         var widgetDispatcher = DispatcherQueue;
         _portWatchClient = new PortWatchClient(
-            refreshInterval: () => TimeSpan.FromMinutes(Math.Clamp(LauncherWidgetSettingsStore.Load().RefreshMinutes, 2, 60)),
+            refreshInterval: _widgetPreferences.Interval,
             onUpdated: () => widgetDispatcher.TryEnqueue(() =>
             {
                 if (_closed) return;
                 _widgetsSurface?.RefreshPortWatch();
                 RefreshVisiblePreview();
             }));
-        _portWatchClient.SetPollingPaused(GameSettingsSession.IsRunning && (_hiddenInTray || _themeSurfaceSuspended));
-        if (!LauncherSingleInstance.NotificationProbe)
-            _portWatchClient.Start();
+        _portWatchClient.SetPollingPaused(_settingsSession.Game.IsRunning && (_hiddenInTray || _themeSurfaceSuspended));
+        if (!_listener.NotificationProbe)
+            _ = _modules.Widgets.RunAsync("widgets.portwatch", () => _portWatchClient.StartAsync(_modules.Widgets.Token));
 #if DEBUG
         else if (Environment.GetEnvironmentVariable("LAUNCHER_VI_PORTWATCH_PROBE") is { Length: > 0 } sample)
         {
@@ -133,64 +167,70 @@ public sealed partial class MainWindow
         }
 #endif
 
-        PreferencesPane.WidgetsSettingsChanged += (_, _) =>
+        PreferencesPane.WidgetsSettingsChanged.Subscribe(_modules.Widgets, "widgets.SettingsChanged", args =>
         {
-            _frameSettings = LauncherWidgetSettingsStore.Load();
+            _frameSettings = _widgetPreferences.Read();
             HideFramePreview();
             if (OnLaunchPage) RenderBuildChoices(force: true);
             else RefreshSelectedFps();
             _widgetsSurface?.ReloadSettings();
             SyncOverlayGeometry();
-        };
-        PreferencesPane.WidgetsResetRequested += (_, _) =>
+        });
+        PreferencesPane.WidgetsResetRequested.Subscribe(_modules.Widgets, "widgets.ResetRequested", args =>
         {
             if (_widgetsSurface is not null)
                 _widgetsSurface.ResetLayout();
-            else
-            {
-                var settings = LauncherWidgetSettingsStore.Load();
-                settings.Positions.Clear();
-                LauncherWidgetSettingsStore.Save(settings);
+            else if (_widgetPreferences.ResetLayout())
                 SyncOverlayGeometry();
-            }
-        };
+        });
 
         // A plugin can be enabled, disabled, installed or removed from settings; any of
         // those can change which surface is on screen.
-        PreferencesPane.PluginsChanged.Subscribe(_modules.Plugin, "plugins.home-surface", _ => ApplyPluginSurface());
-        PreferencesPane.PluginsChanged.Subscribe(_modules.Widgets, "plugins.home-shell", _ => ApplySurfaceShell());
-        PreferencesPane.PluginsChanged.Subscribe(_modules.Plugin, "plugins.overlays", _ => ApplyPluginOverlays());
+#if MODULE_FAULT_TESTS
+        LauncherLog.Write("modules", "home widgets ready");
+#endif
+    }
+
+    private void StartHomeModBridge()
+    {
         PreferencesPane.PluginsChanged.Subscribe(_modules.Mod, "plugins.mod-bridge", _ => QueueModBridgeChanged());
-        PreferencesPane.RepositoryStateChanged += (_, _) => QueueModBridgeChanged();
+        PreferencesPane.RepositoryStateChanged.Subscribe(_modules.Mod, "settings.repository", _ => QueueModBridgeChanged());
         PreferencesPane.WorkshopTransferChanged.Subscribe(_modules.Mod, "workshop.inventory", activity =>
         {
             if (activity is null)
                 QueueModBridgeChanged();
         });
-        PreferencesPane.Dismissed += (_, _) => QueueModBridgeChanged();
-        StartWorkshopRegistryWatcher();
+        PreferencesPane.ClosedNotifications.Subscribe(_modules.Mod, "settings.bridge", _ => QueueModBridgeChanged());
+        var dispatcher = DispatcherQueue;
+        _modChanges = new(_modules.Mod, action => dispatcher.TryEnqueue(action.Invoke),
+            () => _pluginHost?.NotifyModBridgeChanged());
+    }
 
-        InitializePluginOverlays();
-        ApplyPluginSurface();
-        ApplyPluginOverlays();
-        ApplySurfaceShell();
-        _homeCanvasInitialized = true;
-        // The ordinary startup cover releases widgets and shell together.
-        TransitionHomeWidgets(!_startupHomePending && !_themePlaybackHidesCaption);
-        SyncDashboardCardsWithSurface();
-
+    private void BindHomePlugins()
+    {
+        PreferencesPane.PluginsChanged.Subscribe(_modules.Plugin, "plugins.home-surface", _ => ApplyPluginSurface());
+        PreferencesPane.PluginsChanged.Subscribe(_modules.Widgets, "plugins.home-shell", _ => ApplySurfaceShell());
+        PreferencesPane.PluginsChanged.Subscribe(_modules.Widgets, "plugins.overlays", _ => ApplyPluginOverlays());
         LogPluginSummary();
+#if MODULE_FAULT_TESTS
+        LauncherLog.Write("modules", $"plugin host ready count={_pluginHost!.Plugins.Count}");
+#endif
 
         // Dropping a plugin folder next to the exe is enough: re-scan whenever the window
         // comes back to the foreground, then mount whatever is new.
-        Activated += (_, args) =>
+        void Rescan(object sender, WindowActivatedEventArgs args)
         {
             if (args.WindowActivationState != WindowActivationState.Deactivated)
                 DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
                 {
-                    if (!_closed && !IsWindowMinimized()) RescanPlugins();
+                    if (!_closed) _modules.Plugin.TryRun("home.activate", () =>
+                    {
+                        if (!IsWindowMinimized()) RescanPlugins();
+                    });
                 });
-        };
+        }
+        Activated += Rescan;
+        _modules.Plugin.OnClose("host.rescan", () => Activated -= Rescan);
     }
 
     /// <summary>
@@ -199,17 +239,15 @@ public sealed partial class MainWindow
     /// </summary>
     private void RescanPlugins()
     {
-        if (_pluginHost is null)
-            return;
-
-        var added = _pluginHost.ScanForNew();
-        if (added.Count == 0)
-            return;
-
-        LauncherLog.Write("plugins", $"热加载 {added.Count} 个插件");
-        ApplyPluginSurface();
-        ApplyPluginOverlays();
-        LogPluginSummary();
+        if (_pluginHost is not { } host) return;
+        PluginRescan.Run(_modules, () => host.ScanForNew().Count, ApplyPluginSurface, ApplyPluginOverlays, added =>
+        {
+            LauncherLog.Write("plugins", $"热加载 {added} 个插件");
+            LogPluginSummary();
+#if MODULE_FAULT_TESTS
+            LauncherLog.Write("modules", $"plugin host ready count={host.Plugins.Count}");
+#endif
+        });
     }
 
     /// <summary>
@@ -224,27 +262,15 @@ public sealed partial class MainWindow
             return;
 
         var provider = _pluginHost.SurfacePlugins().FirstOrDefault();
+        if (!ReferenceEquals(_mountedSurfaceProvider, provider?.SurfaceProvider))
+            DetachSurface();
         if (provider?.SurfaceProvider is null)
         {
-            if (_widgetsSurface is null)
-            {
-                _widgetsSurface = CreateBuiltInWidgetsSurface();
-                ApplyWidgetSkin();
-                _widgetsSurface.LayoutReset += SyncOverlayGeometry;
-                _widgetsSurface.CardBoundsChanged += QueueSyncOverlayGeometry;
-                _widgetsSurface.SkinWidgetPositionChanged += SkinWidgetPositionChanged;
-            }
-            _pluginSurfaceElement = _widgetsSurface;
-            MountHomeSurface(_widgetsSurface);
-            PluginSurfaceHost.Visibility = Visibility.Visible;
-            _widgetsSurface.SetLanguage(_text.Language);
-            _widgetsSurface.RefreshContent();
-            SyncCornerRadii(_widgetsSurface);
-            SyncDashboardCardsWithSurface();
+            MountDefaultSurface();
             return;
         }
 
-        if (_pluginSurfaceElement is not null &&
+        if (ReferenceEquals(_mountedSurfaceProvider, provider.SurfaceProvider) && _pluginSurfaceElement is not null &&
             !ReferenceEquals(_pluginSurfaceElement, _widgetsSurface) &&
             ReferenceEquals(PluginSurfaceHost.Content, _pluginSurfaceElement))
         {
@@ -259,6 +285,8 @@ public sealed partial class MainWindow
             var services = _pluginServices ??= new LauncherPluginServices(() => _text.Language, PluginGreeting, _settingsSession.Read, _repositories.Local, _jobs);
             services.AttachLoadSampler(SampleMachineLoad);
             services.Bridge = this;
+            DetachSurface();
+            var shell = _surfaceShell = new SurfaceShellBinding(ControlPanel, GreetingProfileRow, AiTitleButton);
             var context = new PluginSurfaceContext(
                 key => (Brush)ResolvePaletteBrush(key),
                 _text.Get,
@@ -266,18 +294,24 @@ public sealed partial class MainWindow
                 services.Snapshot(),
                 _pluginHost.SettingsFor(provider.Manifest.Id),
                 new PluginLogger(provider.Manifest.Id),
-                LauncherPaths.DataDir,
+                _dataDirectory(),
                 CanvasStageWidth,
                 CanvasStageHeight,
                 () => CollectWidgetContributions(builtIn: false),
-                CollectMovables)
+                () => shell.Movables)
             {
                 // The surface can lock the shell while it is being edited.
-                ShellInteractive = SetShellControlsEnabled,
+                ShellInteractive = shell.SetInteractive,
             };
 
+            _mountedSurfaceProvider = provider.SurfaceProvider;
             _pluginSurfaceElement = _pluginHost.Guard(provider,
                 () => provider.SurfaceProvider!.CreateSurface(context));
+            if (_pluginSurfaceElement == null)
+            {
+                MountDefaultSurface();
+                return;
+            }
             MountHomeSurface(_pluginSurfaceElement);
             PluginSurfaceHost.Visibility = _pluginSurfaceElement is null
                 ? Visibility.Collapsed
@@ -293,11 +327,36 @@ public sealed partial class MainWindow
         {
             // A surface that throws must not take the home screen with it.
             LauncherLog.Write("plugins", $"{provider.Manifest.Id} 界面构建失败：{error}");
-            _pluginSurfaceElement = null;
-            MountHomeSurface(null);
-            PluginSurfaceHost.Visibility = Visibility.Collapsed;
-            SyncDashboardCardsWithSurface();
+            MountDefaultSurface();
         }
+    }
+
+    private void DetachSurface()
+    {
+        _surfaceShell?.Dispose();
+        _surfaceShell = null;
+        PluginWorker.DetachSurface(_mountedSurfaceProvider);
+        _mountedSurfaceProvider = null;
+    }
+
+    private void MountDefaultSurface()
+    {
+        DetachSurface();
+        if (_widgetsSurface is null)
+        {
+            _widgetsSurface = CreateBuiltInWidgetsSurface();
+            ApplyWidgetSkin();
+            _widgetsSurface.LayoutReset += SyncOverlayGeometry;
+            _widgetsSurface.CardBoundsChanged += QueueSyncOverlayGeometry;
+            _widgetsSurface.SkinWidgetPositionChanged += SkinWidgetPositionChanged;
+        }
+        _pluginSurfaceElement = _widgetsSurface;
+        MountHomeSurface(_widgetsSurface);
+        PluginSurfaceHost.Visibility = Visibility.Visible;
+        _widgetsSurface.SetLanguage(_text.Language);
+        _widgetsSurface.RefreshContent();
+        SyncCornerRadii(_widgetsSurface);
+        SyncDashboardCardsWithSurface();
     }
 
     private void MountHomeSurface(FrameworkElement? surface)
@@ -344,32 +403,6 @@ public sealed partial class MainWindow
         return new MachineLoad(load.Cpu, load.Gpu, load.Memory);
     }
 
-    /// <summary>
-    /// Enable or disable every interactive control in the shell.
-    ///
-    /// Disabling (rather than swallowing pointer events) keeps a drag that starts on the
-    /// launch button from firing it, while the elements themselves stay draggable.
-    /// </summary>
-    private void SetShellControlsEnabled(bool enabled)
-    {
-        SetControlsEnabled(ControlPanel, enabled);
-        SetControlsEnabled(GreetingProfileRow, enabled);
-        if (AiTitleButton is not null)
-            AiTitleButton.IsEnabled = enabled;
-    }
-
-    private static void SetControlsEnabled(DependencyObject root, bool enabled)
-    {
-        int count = VisualTreeHelper.GetChildrenCount(root);
-        for (int i = 0; i < count; i++)
-        {
-            var child = VisualTreeHelper.GetChild(root, i);
-            if (child is Control control && child is not Panel)
-                control.IsEnabled = enabled;
-            SetControlsEnabled(child, enabled);
-        }
-    }
-
     /// <summary>Widgets other plugins contribute, handed to the surface plugin.</summary>
     private IReadOnlyList<HostWidgetContribution> CollectWidgetContributions(bool builtIn)
     {
@@ -381,11 +414,11 @@ public sealed partial class MainWindow
         {
             if (!builtIn && descriptor.BuiltInSurfaceOnly)
                 continue;
-            string capturedPluginId = plugin.Manifest.Id;
+            var execute = _pluginHost.BindWidgetCommand(plugin, false);
             string localizedTitle = PluginSettingText.Pick(descriptor.Titles, descriptor.Title, _text.Language);
             result.Add(new HostWidgetContribution
             {
-                PluginId = capturedPluginId,
+                PluginId = plugin.Manifest.Id,
                 PluginDirectory = plugin.Folder,
                 WidgetId = descriptor.Id,
                 Title = localizedTitle.Length > 0 ? localizedTitle : descriptor.Id,
@@ -396,12 +429,8 @@ public sealed partial class MainWindow
                 Body = descriptor.Body,
                 Render = descriptor.Render,
                 CreateView = builtIn && descriptor.HideHeader ? descriptor.CreateView : null,
-                ExecuteCommand = cmd => { if (plugin.Enabled) _pluginHost?.ExecuteCommand(capturedPluginId, cmd); },
-                ExecuteCommandWithArgument = (cmd, arg) =>
-                {
-                    if (plugin.Enabled)
-                        _pluginHost?.ExecuteCommand(capturedPluginId, cmd, arg);
-                },
+                ExecuteCommand = cmd => execute(cmd, null),
+                ExecuteCommandWithArgument = _pluginHost.BindWidgetCommand(plugin, true),
             });
         }
         return result;
@@ -478,64 +507,11 @@ public sealed partial class MainWindow
         SyncOpenPopupCornerRadii(theme.Rounded);
     }
 
-    private void StartWorkshopRegistryWatcher()
-    {
-        try
-        {
-            string dataDir = LauncherPaths.DataDir;
-            if (string.IsNullOrWhiteSpace(dataDir) || !Directory.Exists(dataDir))
-                return;
-
-            var watcher = new FileSystemWatcher(dataDir, "workshop-installed.json")
-            {
-                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.CreationTime,
-                IncludeSubdirectories = false,
-                EnableRaisingEvents = true,
-            };
-            watcher.Changed += (_, _) => QueueModBridgeChanged();
-            watcher.Created += (_, _) => QueueModBridgeChanged();
-            watcher.Deleted += (_, _) => QueueModBridgeChanged();
-            watcher.Renamed += (_, _) => QueueModBridgeChanged();
-            _workshopRegistryWatcher = watcher;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            // Direct settings/launch/repo events still notify subscribers.
-        }
-    }
-
-    private void QueueModBridgeChanged()
-    {
-        if (_closed || _pluginHost is null)
-            return;
-        if (Interlocked.Exchange(ref _modBridgeNotifyQueued, 1) != 0)
-            return;
-        if (!DispatcherQueue.TryEnqueue(async () =>
-            {
-                try
-                {
-                    await Task.Delay(80).ConfigureAwait(true);
-                }
-                catch { }
-                Volatile.Write(ref _modBridgeNotifyQueued, 0);
-                if (!_closed)
-                    NotifyModBridgeChanged();
-            }))
-        {
-            Volatile.Write(ref _modBridgeNotifyQueued, 0);
-        }
-    }
+    private void QueueModBridgeChanged() => _modChanges?.Signal();
 
     private void DisposeHomeCanvas()
     {
-        try
-        {
-            _workshopRegistryWatcher?.Dispose();
-        }
-        catch { }
-        _workshopRegistryWatcher = null;
-        _portWatchClient?.Dispose();
-        _portWatchClient = null;
+        Interlocked.Exchange(ref _portWatchClient, null);
     }
 
     private void RefreshPluginSurfaceWidgets()
@@ -553,23 +529,6 @@ public sealed partial class MainWindow
             LauncherLog.Write("plugins", $"刷新画布小组件失败：{error.Message}");
         }
     }
-
-    /// <summary>Shell elements the surface plugin may reposition.</summary>
-    private IReadOnlyList<HostMovableElement> CollectMovables() =>
-    [
-        new HostMovableElement
-        {
-            Id = "account",
-            Element = GreetingProfileRow,
-            Move = (x, y) => GreetingProfileRow.RenderTransform = new TranslateTransform { X = x, Y = y },
-        },
-        new HostMovableElement
-        {
-            Id = "dock",
-            Element = ControlPanel,
-            Move = (x, y) => ControlPanel.RenderTransform = new TranslateTransform { X = x, Y = y },
-        },
-    ];
 
     private void LogPluginSummary()
     {

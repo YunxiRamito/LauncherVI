@@ -130,6 +130,22 @@ internal static class PackageCleanupChecks
         Check(!loadedMissing && missingReason == "missing-package", $"Expected missing-package, got {missingReason}");
         Check(!File.Exists(metaPath), "Missing package staged metadata should be cleared");
 
+        string older = Path.Combine(staging, $"{Guid.NewGuid():N}-LauncherVI-1.0.4.0.zip");
+        string newer = Path.Combine(staging, $"{Guid.NewGuid():N}-LauncherVI-1.0.5.0.zip");
+        File.WriteAllText(older, "old");
+        File.WriteAllText(newer, "new");
+        var current = missingPkgRecord with { PackagePath = newer };
+        var published = System.Text.Json.JsonSerializer.Serialize(current);
+        File.WriteAllText(metaPath, published);
+        StagedUpdateStore.Clear(staging, older);
+        Check(File.Exists(metaPath) && File.ReadAllText(metaPath) == published && File.Exists(newer),
+            "old cleanup removed newer staged metadata");
+        var previousRelease = new UpdateRelease("1.0.4.0", "1.0.4.0", "stable", current.PackageFile,
+            new Uri(current.FeedUri), "test", current.Sha256, current.SizeBytes, []);
+        StagedUpdateStore.ClearVerified(staging, new(previousRelease, newer));
+        Check(File.Exists(metaPath) && File.Exists(newer), "same path with changed release must survive");
+        StagedUpdateStore.Clear(staging, newer);
+        Check(!File.Exists(metaPath) && !File.Exists(newer), "current owner clears staged metadata and package");
         Console.WriteLine("PASS: background update snapshot, helper Relaunch protocol, and staged metadata cleanup");
     }
 

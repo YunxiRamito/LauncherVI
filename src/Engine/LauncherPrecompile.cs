@@ -836,18 +836,8 @@ internal static partial class LauncherPrecompile
         return settings.PipelineWarmupDir(repo, cacheDir);
     }
 
-    internal readonly record struct PrecompileCompletionResult(
-        bool PipelineWarmed,
-        int Attempt,
-        string Evidence,
-        string CacheDir);
-
-    /// <summary>
-    /// 统一收口一次成功完成的预编译（启动前自动预编译与设置页手动预编译共用）：
-    /// 清除未完成标记、登记着色器已编译、按真实磁盘产物核验管线预热状态（不把 VODKA
-    /// <c>prepare-shaders</c> 的占位驱动校验误标为管线已预热），并为非 larp 端口写入预热标记。
-    /// </summary>
-    internal static PrecompileCompletionResult RecordCompletion(
+    // Stage only the settings here. The caller runs the file changes after persistence succeeds.
+    internal static Action RecordCompletion(
         PrecompileRunResult run, LauncherSettings settings,
         InstalledPort installed,
         string cacheDir,
@@ -860,7 +850,7 @@ internal static partial class LauncherPrecompile
             ? cacheDir
             : PortCacheDir(settings, repo);
 
-        LauncherPipelineWarmup.ClearIncomplete(effectiveCacheDir);
+        void ClearIncomplete() => LauncherPipelineWarmup.ClearIncomplete(effectiveCacheDir);
         settings.MarkShaderCompiled(repo, installed.Version);
         settings.Stats.LastPrecompileAt = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture);
 
@@ -869,13 +859,13 @@ internal static partial class LauncherPrecompile
         if (LauncherPortRegistry.IsNerrNative(repo, installed.Version) && LauncherNerrNative.IsPreparation(plan))
         {
             settings.MarkPipelineWarmed(repo, installed.Version, pipelineDir);
-            return new PrecompileCompletionResult(true, attempt, "Nerr.exe --prepare", effectiveCacheDir);
+            return ClearIncomplete;
         }
         if (LauncherPortRegistry.IsEngineHook(repo) && LauncherEngineHook.IsPreparation(plan))
         {
             settings.MarkPipelineWarmed(repo, installed.Version, pipelineDir);
             log?.Invoke("EngineHook 预编译已完成（资产转换、着色器翻译与管线预热均已就绪）", "info");
-            return new PrecompileCompletionResult(true, attempt, "enginehook.exe prewarm", effectiveCacheDir);
+            return ClearIncomplete;
         }
         bool isLarpRepo = LauncherPipelineWarmup.IsLarpRepo(repo);
         var produced = LauncherPipelineWarmup.Output([pipelineDir], stageStartedAt, isLarpRepo);
@@ -917,10 +907,11 @@ internal static partial class LauncherPrecompile
                 "warn");
         }
 
-        if (!isLarpRepo)
-            WriteWarmupMarker(installed);
-
-        return new PrecompileCompletionResult(produced.Produced, attempt, produced.Evidence, effectiveCacheDir);
+        return () =>
+        {
+            ClearIncomplete();
+            if (!isLarpRepo) WriteWarmupMarker(installed);
+        };
     }
 
     /// <summary>

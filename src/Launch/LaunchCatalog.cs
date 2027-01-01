@@ -2,19 +2,21 @@ using LauncherVI.Engine;
 
 namespace LauncherVI;
 
-internal static class LaunchCatalog
+internal sealed class LaunchCatalog(Func<bool> offline, Func<CancellationToken, Task<RepositoryCatalog?>> disk,
+    Func<RepositoryCatalog?, CancellationToken, Task<(CatalogRefreshResult, PortProfileCatalogRefreshResult)>> cloud)
 {
     /// <summary>每次启动前并发轻量对比云端仓库目录与端口专项配置档：有变更就刷新本地快照，304 零开销复用，404/断网沿用本地。</summary>
-    internal static async Task RefreshAsync(PublishedSnapshot<RepositoryCatalog> catalog,
+    internal async Task RefreshAsync(PublishedSnapshot<RepositoryCatalog> catalog,
         LauncherJob job, CancellationToken token, bool alreadyInstalled)
     {
+        token.ThrowIfCancellationRequested();
         var current = catalog.Current;
 
         // Only an installed, selected version can skip the two cloud probes. Reuse
         // the normal fallback and keep the compatibility and ownership checks below.
-        if (alreadyInstalled && LauncherOnlineStatus.Current.Mode == OnlineMode.Offline)
+        if (alreadyInstalled && offline())
         {
-            current ??= await Task.Run(() => LauncherRepositoryContractCache.LoadOffline(), token);
+            current ??= await disk(token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             // The engine reads the shared catalog directly. A concurrent online
             // refresh always wins over an older disk snapshot.
@@ -22,16 +24,7 @@ internal static class LaunchCatalog
             return;
         }
 
-        var downloader = new RepositoryDownloader(LauncherHttpAccess.Client);
-        Task<CatalogRefreshResult> repoTask = downloader.RefreshCatalogIfChangedAsync(
-            current, token, RepositoryDownloader.DefaultLaunchRefreshTimeout);
-        Task<PortProfileCatalogRefreshResult> profileTask = LauncherPortProfiles.RefreshCloudCatalogIfChangedAsync(
-            LauncherHttpAccess.Client, token, LauncherPortProfiles.DefaultCloudRefreshTimeout, markAutoRefresh: true);
-        await Task.WhenAll(repoTask, profileTask).ConfigureAwait(false);
-
-        CatalogRefreshResult result = await repoTask.ConfigureAwait(false);
-        PortProfileCatalogRefreshResult profileResult = await profileTask.ConfigureAwait(false);
-
+        var (result, profileResult) = await cloud(current, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         if (result.Catalog is not null && !catalog.TryPublish(current, result.Catalog))
             job.Log("仓库目录已更新，保留较新的目录");
@@ -45,5 +38,20 @@ internal static class LaunchCatalog
 
         if (profileResult.Updated)
             job.Log($"检测到云端端口专项配置档更新，已同步 {profileResult.ProfileCount} 套配置");
+    }
+
+    internal static async Task<(CatalogRefreshResult, PortProfileCatalogRefreshResult)> FetchAsync(
+        System.Net.Http.HttpClient client, RepositoryCatalog? current, CancellationToken token)
+    {
+        var downloader = new RepositoryDownloader(client);
+        Task<CatalogRefreshResult> repoTask = downloader.RefreshCatalogIfChangedAsync(
+            current, token, RepositoryDownloader.DefaultLaunchRefreshTimeout);
+        Task<PortProfileCatalogRefreshResult> profileTask = LauncherPortProfiles.RefreshCloudCatalogIfChangedAsync(
+            client, token, LauncherPortProfiles.DefaultCloudRefreshTimeout, markAutoRefresh: true);
+        await Task.WhenAll(repoTask, profileTask).ConfigureAwait(false);
+
+        CatalogRefreshResult result = await repoTask.ConfigureAwait(false);
+        PortProfileCatalogRefreshResult profileResult = await profileTask.ConfigureAwait(false);
+        return (result, profileResult);
     }
 }

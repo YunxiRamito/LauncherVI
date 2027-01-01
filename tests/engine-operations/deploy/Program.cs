@@ -17,6 +17,46 @@ void Check(bool condition, string message)
 
 const string repo = "owner/port";
 await MemoryCleanupChecks.RunAsync(Check);
+await CheckCloneImportAsync();
+
+async Task CheckCloneImportAsync()
+{
+    const string name = "loopersalty/anyxboxx";
+    const string marker = "third_party/victory/Cargo.toml";
+    string Package(string label, string entry)
+    {
+        string file = Path.Combine(root, label + ".zip");
+        using var zip = ZipFile.Open(file, ZipArchiveMode.Create);
+        using var writer = new StreamWriter(zip.CreateEntry(entry).Open());
+        writer.Write(label);
+        return file;
+    }
+    var valid = Package("valid", "wrapper/" + marker);
+    var imported = await LauncherClones.ExtractCloneAsync(name, valid, null, default);
+    Check(imported.Ok && File.ReadAllText(Path.Combine(imported.Dir, marker)) == "valid", "import wrapped clone");
+    Check(LauncherClones.RememberClone(name, imported.Dir, (_, _) => false) == "", "clone rejected write");
+    var settings = new LauncherSettings();
+    Check(LauncherClones.RememberClone(name, imported.Dir, (key, item) =>
+    {
+        settings.Clones[key] = item!;
+        return true;
+    }) == imported.Dir && LauncherClones.FindClone(settings, name, null, "").Source == "settings", "clone registered");
+    Check(!LauncherClones.ForgetClone(name, (_, _) => false) && settings.Clones.ContainsKey(name), "clone refused forget");
+    var missing = Package("missing", "wrapper/extra.txt");
+    var failed = await LauncherClones.ExtractCloneAsync(name, missing, null, default);
+    Check(!failed.Ok && !File.Exists(Path.Combine(imported.Dir, "extra.txt")), "invalid archive cannot reuse an existing marker");
+    var cancelled = await LauncherClones.ExtractCloneAsync(name, valid, null, new CancellationToken(true));
+    Check(!cancelled.Ok && File.ReadAllText(Path.Combine(imported.Dir, marker)) == "valid", "cancelled clone leaves old files");
+    string external = Path.Combine(LauncherClones.ClonesDir, marker);
+    Directory.CreateDirectory(Path.GetDirectoryName(external)!);
+    File.WriteAllText(external, "outside");
+    var replaced = await LauncherClones.ExtractCloneAsync(name, Package("second", marker), null, default);
+    Check(replaced.Ok && File.ReadAllText(Path.Combine(replaced.Dir, marker)) == "second" &&
+        File.ReadAllText(Path.Combine(replaced.BackupDir!, "wrapper", marker)) == "valid", "clone replacement preserves old checkout");
+    Check(!Directory.EnumerateDirectories(LauncherClones.ClonesDir, ".import-*").Any(), "staging directories released");
+    Check(!(await LauncherClones.ExtractCloneAsync(name, missing, null, default)).Ok, "clone ignores parent marker");
+}
+
 Check(LauncherPipelineWarmup.IsLarpRepo("VGLALALA/vodka-rdna")
     && LauncherPipelineWarmup.IsLarpRepo("ClemEsBot1/vodka-continued")
     && LauncherPipelineWarmup.IsLarpRepo("skuza-oss/vodka")

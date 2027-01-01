@@ -16,8 +16,6 @@ public sealed partial class MainWindow
 {
     private readonly Dictionary<string, LauncherThemeCatalogEntry> _welcomeThemeChoices = new(StringComparer.Ordinal);
     private readonly HashSet<string> _welcomeThemeSelected = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, byte[]> _welcomeThemePreviewCache = new(StringComparer.Ordinal);
-    private readonly SemaphoreSlim _welcomeThemePreviewSlots = new(3);
     private CancellationTokenSource? _welcomeThemePickerCancellation;
     private string? _welcomeApplyThemeId;
     private bool _welcomeUseThemeSounds;
@@ -32,10 +30,7 @@ public sealed partial class MainWindow
     private void StopWelcomeThemePicker()
     {
         _welcomeThemePickerGeneration++;
-        _welcomeThemePickerCancellation?.Cancel();
-        _welcomeThemePickerCancellation?.Dispose();
-        _welcomeThemePickerCancellation = null;
-        _welcomeThemePreviewCache.Clear();
+        _ = _modules.Theme.CancelOwnedAsync("welcome.preview.stop", ref _welcomeThemePickerCancellation);
     }
 
     private FrameworkElement CreateWelcomeThemePicker(LauncherDialogTheme theme)
@@ -45,7 +40,8 @@ public sealed partial class MainWindow
         _welcomeThemeSelected.Clear();
         _welcomeApplyThemeId = null;
         _welcomeUseThemeSounds = _appearance.SoundMode == "theme" && LauncherThemeDefaults.HasBuiltInSounds();
-        _welcomeThemePickerCancellation = CancellationTokenSource.CreateLinkedTokenSource(_modules.Token);
+        _welcomeThemePickerCancellation = CancellationTokenSource.CreateLinkedTokenSource(_modules.Theme.Token);
+        var previews = _welcomeSource.Previews();
         var cancellation = _welcomeThemePickerCancellation.Token;
         int generation = _welcomeThemePickerGeneration;
         bool Current() => !_closed && !cancellation.IsCancellationRequested && generation == _welcomeThemePickerGeneration;
@@ -223,7 +219,7 @@ public sealed partial class MainWindow
                 PlayThemeSound("toggle"); UpdateSelection(); WelcomeThemeFade(card);
             };
             if (preview.Visibility == Visibility.Visible)
-                _ = WelcomeThemePreviewAsync(entry, image, placeholder, cancellation, Current);
+                _ = _modules.Theme.RunAsync("WelcomeThemePreview", () => WelcomeThemePreviewAsync(previews, entry, image, placeholder, cancellation, Current));
         }
 
         all.Click += (_, _) =>
@@ -249,7 +245,7 @@ public sealed partial class MainWindow
             status.Text = _text.Get("welcomeThemeLoading");
             try
             {
-                var client = new LauncherThemeCatalogClient(LauncherHttpAccess.Client);
+                var client = _welcomeSource.Catalog();
                 var catalog = await client.FetchAsync(cancellation);
                 if (!Current()) return;
                 loaded = true;
@@ -271,9 +267,9 @@ public sealed partial class MainWindow
             }
             finally { loading = false; if (Current()) { retry.IsEnabled = true; UpdateSelection(); LauncherCornerStyle.Sweep(body); } }
         }
-        retry.Click += (_, _) => { PlayThemeSound("selected"); _ = Load(); };
+        retry.Click += (_, _) => { PlayThemeSound("selected"); _ = _modules.Theme.RunAsync("welcome.catalog", Load); };
         AddInstalled(); LayoutCards(WelcomeHost.ActualWidth); UpdateSelection();
-        body.Loaded += (_, _) => { if (Current() && !loaded && !loading && retry.Visibility != Visibility.Visible) _ = Load(); };
+        body.Loaded += (_, _) => { if (Current() && !loaded && !loading && retry.Visibility != Visibility.Visible) _ = _modules.Theme.RunAsync("welcome.catalog", Load); };
         LauncherCornerStyle.Sweep(body);
         return body;
     }
@@ -293,47 +289,15 @@ public sealed partial class MainWindow
         var storyboard = new Storyboard(); storyboard.Children.Add(animation); storyboard.Begin();
     }
 
-    private async Task WelcomeThemePreviewAsync(LauncherThemeCatalogEntry entry, Image image, TextBlock placeholder,
+    private async Task WelcomeThemePreviewAsync(WelcomeThemePreviews previews, LauncherThemeCatalogEntry entry, Image image, TextBlock placeholder,
         CancellationToken cancellation, Func<bool> current)
     {
-        bool entered = false;
         try
         {
-            await _welcomeThemePreviewSlots.WaitAsync(cancellation); entered = true;
-            if (!current()) return;
-            using var cover = LauncherThemePreview.Open(entry.Id, entry.Version);
-            if (cover is not null)
-            {
-                await ShowCoverAsync(cover);
-                return;
-            }
-            if (entry.PreviewImage is not { } address) return;
-            if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps || uri.UserInfo.Length != 0) return;
-            if (!_welcomeThemePreviewCache.TryGetValue(address, out var bytes))
-            {
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-                timeout.CancelAfter(TimeSpan.FromSeconds(12));
-                using var response = await LauncherHttpAccess.Client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
-                response.EnsureSuccessStatusCode();
-                var final = response.RequestMessage?.RequestUri;
-                if (final is null || final.Scheme != uri.Scheme || final.Authority != uri.Authority || response.Content.Headers.ContentLength > 2 * 1024 * 1024) return;
-                using var input = await response.Content.ReadAsStreamAsync(timeout.Token);
-                using var buffer = new MemoryStream();
-                var chunk = new byte[16384];
-                int read;
-                while ((read = await input.ReadAsync(chunk.AsMemory(), timeout.Token)) != 0)
-                { if (buffer.Length + read > 2 * 1024 * 1024) return; buffer.Write(chunk, 0, read); }
-                bytes = buffer.ToArray();
-                if (_welcomeThemePreviewCache.Values.Sum(value => (long)value.Length) + bytes.Length <= 8 * 1024 * 1024)
-                    _welcomeThemePreviewCache[address] = bytes;
-            }
-            if (!current()) return;
-            using var stream = new MemoryStream(bytes, writable: false);
-            await ShowCoverAsync(stream);
+            await previews.ShowAsync(entry.Id, entry.Version, entry.PreviewImage, ShowCoverAsync, cancellation);
         }
         catch (Exception error) when (error is OperationCanceledException or HttpRequestException or IOException or ArgumentException or System.Runtime.InteropServices.COMException or InvalidOperationException)
         { /* Artwork is cosmetic; catalogue selection remains usable. */ }
-        finally { if (entered) _welcomeThemePreviewSlots.Release(); }
 
         async Task ShowCoverAsync(Stream stream)
         {

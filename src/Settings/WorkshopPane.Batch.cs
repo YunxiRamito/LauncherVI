@@ -59,7 +59,7 @@ internal static class WorkshopBatch
         {
             var (item, itemIndex, title, rootTask, _) = entry;
             using var rootScope = rootTask;
-            using var downloadScope = LauncherDownloadGate.Bind(rootTask.Id);
+            using var downloadScope = rootTask.BindDownload();
             using var itemCts = CancellationTokenSource.CreateLinkedTokenSource(token, rootTask.Token);
             IDisposable? slot = null;
             try
@@ -130,18 +130,18 @@ internal static class WorkshopBatch
                     status(label);
                     var progress = handle == rootTask ? onStep?.Invoke(label, itemIndex) : null;
                     handle.ReportStatus(source);
-                    using var byteScope = LauncherWorkshopStore.PushByteProgress((r, t) => handle.ReportBytes(r, t));
+                    var meter = new LauncherWorkshopStore.TransferProgress(progress, handle.ReportBytes);
                     bool installed;
                     if (step.Pack != null)
                     {
                         var result = await LauncherWorkshopStore.InstallDeploymentPackUnderOperationAsync(
-                            step, target, components, language, stepToken);
+                            step, target, components, language, stepToken, handle.ReportBytes);
                         if (!result.Ok) return result.Message;
                         installed = result.DownloadedComponentCount > 0;
                     }
                     else
                     {
-                        var result = await LauncherWorkshopStore.SyncModUnderOperationAsync(step, [target], [], progress, stepToken,
+                        var result = await LauncherWorkshopStore.SyncModUnderOperationAsync(step, [target], [], meter, stepToken,
                             language: language, dependencyCatalog: catalog);
                         if (!result.Ok) return result.Summary;
                         installed = result.InstalledCount > 0;
@@ -155,7 +155,7 @@ internal static class WorkshopBatch
                 {
                     using var handle = coordinator.Track("mod", step.LocalizedTitle(language), target.Repo, target.Repo,
                         isUpdate: false, parent: token);
-                    using var scope = LauncherDownloadGate.Bind(handle.Id);
+                    using var scope = handle.BindDownload();
                     using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, handle.Token);
                     try
                     {
@@ -445,13 +445,13 @@ public sealed partial class WorkshopPane
                                 var stepProgress = transfer.StartStep(stepLabel, offset, count);
                                 using var pluginTask = _updateTracker.Track("plugin", compTitle,
                                     T("workshopCompanionHeading", "配套启动器插件"), isUpdate: false);
-                                using var scope = LauncherDownloadGate.Bind(pluginTask.Id);
-                                using var bytes = LauncherWorkshopStore.PushByteProgress(pluginTask.ReportBytes);
+                                using var scope = pluginTask.BindDownload();
+                                var meter = new LauncherWorkshopStore.TransferProgress(stepProgress, pluginTask.ReportBytes);
                                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(transfer.Token, pluginTask.Token);
                                 WorkshopOperationResult compRes;
                                 try
                                 {
-                                    compRes = await InstallOrUpdatePluginWithHostAsync(companion, stepProgress, linked.Token)
+                                    compRes = await InstallOrUpdatePluginWithHostAsync(companion, meter, linked.Token)
                                         .ConfigureAwait(true);
                                     pluginTask.Complete(compRes.Ok, compRes.Message);
                                 }

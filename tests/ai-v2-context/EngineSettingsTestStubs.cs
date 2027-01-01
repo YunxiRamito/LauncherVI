@@ -10,6 +10,7 @@ internal static class LauncherHttpAccess
 
 internal static class LauncherLog
 {
+    internal static void Warn(string category, string message) => Write(category, message);
     internal static void Write(string category, string message) => Console.WriteLine($"[{category}] {message}");
 }
 

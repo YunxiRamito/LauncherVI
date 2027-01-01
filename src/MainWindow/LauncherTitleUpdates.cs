@@ -7,8 +7,6 @@ using Microsoft.UI.Xaml.Media;
 
 namespace LauncherVI;
 
-internal enum TitleUpdateKind { Launcher, Repositories, Mods, Plugins, Settings }
-
 /// <summary>
 /// The title bar and Settings share this task flyout. Only immutable snapshots cross into the
 /// presentation layer. No operation is owned by the flyout or stopped on light dismiss.
@@ -189,8 +187,11 @@ internal sealed class LauncherTitleUpdates
         _flyout.ShowAt(anchor);
     }
 
-    internal void ApplyAppearance(LauncherPalette palette, bool highContrast, bool rounded)
+    private double? _skinRadius;
+
+    internal void ApplyAppearance(LauncherPalette palette, bool highContrast, bool rounded, double? skinRadius = null)
     {
+        _skinRadius = skinRadius;
         _theme = LauncherDialogTheme.FromPalette(palette, rounded);
         _highContrast = highContrast;
         _fill.Color = highContrast ? _theme.Surface : LauncherControlFill.Rest(_theme.IsDark);
@@ -224,7 +225,7 @@ internal sealed class LauncherTitleUpdates
                 {
                     new Setter { Property = Control.PaddingProperty, Value = new Thickness(0) },
                     new Setter { Property = Control.BackgroundProperty, Value = surface },
-                    new Setter { Property = Control.CornerRadiusProperty, Value = new CornerRadius(_theme.Rounded ? LauncherCornerStyle.ThemeRadius ?? 12 : 0) },
+                    new Setter { Property = Control.CornerRadiusProperty, Value = new CornerRadius(_theme.Rounded ? _skinRadius ?? 12 : 0) },
                 },
             };
         }

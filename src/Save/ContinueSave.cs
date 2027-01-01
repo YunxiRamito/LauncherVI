@@ -5,13 +5,15 @@ namespace LauncherVI;
 
 internal sealed class ContinueSave
 {
-    private sealed record Context(string Repo, string GameDir, string? PortDir, string? Version,
+    private sealed record Context(LauncherSettings Owner, string Repo, string GameDir, string? PortDir, string? Version,
+        string? Executable, string? DeployedAt, string? Commit,
         int Profile, string Configured, string Active, string Pending)
     {
         internal static Context Capture(LauncherSettings settings, string repo)
         {
             var installed = settings.FindInstalled(repo);
-            return new(repo, settings.GameDir, installed?.PortDir, installed?.Version,
+            return new(settings, repo, settings.GameDir, installed?.PortDir, installed?.Version,
+                installed?.Exe, installed?.DeployedAt, installed?.BuildCommit,
                 settings.Saves.Profile, settings.Saves.Dir, LauncherSaves.ActiveSlotFor(settings, repo),
                 LauncherSaves.PendingSlotSourceFor(settings, repo));
         }
@@ -32,7 +34,9 @@ internal sealed class ContinueSave
     {
         if (token.IsCancellationRequested) return;
         int generation = ++_generation;
+        bool Superseded() => token.IsCancellationRequested || generation != _generation;
         var context = selected() is { Length: > 0 } repo ? Context.Capture(access.Current, repo) : null;
+        if (Superseded()) return;
         if (context is null || context != _context)
         {
             Options = [];
@@ -40,11 +44,12 @@ internal sealed class ContinueSave
             _context = context;
             clear();
         }
-        if (context is null) return;
+        if (context is null || Superseded()) return;
         string name = label(context.Profile);
+        if (Superseded()) return;
         var slots = await Task.Run(() => Scan(context, name, resolveRuntime), token);
-        if (token.IsCancellationRequested || generation != _generation || selected() != context.Repo ||
-            Context.Capture(access.Current, context.Repo) != context) return;
+        if (Superseded() || selected() != context.Repo ||
+            Context.Capture(access.Current, context.Repo) != context || Superseded()) return;
         RouteAvailable = slots is not null;
         Options = slots ?? [];
         changed();
@@ -56,6 +61,7 @@ internal sealed class ContinueSave
         var settings = access.Current;
         if (_context != Context.Capture(settings, repo) ||
             !Options.Contains(option) || !LauncherSaves.IsCurrentChoice(option)) return Selection.Stale;
+        if (HasPending && option.IsActive) return Selection.Ready;
         // An old ActiveSlots entry is not a pending activation. Explicit reselection
         // must queue a fresh request even if the same slot was prepared last time.
         return LauncherSaves.TryMarkActiveSlot(settings, repo, option.RootDir, option.Slot.Id,

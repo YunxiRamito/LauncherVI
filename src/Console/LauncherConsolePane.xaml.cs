@@ -219,7 +219,7 @@ public sealed partial class LauncherConsolePane : UserControl
         _levelDebug = LauncherPalette.Mix(logColor, ((SolidColorBrush)logSurface).Color, 0.35);
 
         AskAiConsoleButton.ApplyPalette(LauncherDialogTheme.FromBrushes(surface, line, title, text, muted,
-            accent, LauncherCornerStyle.Rounded), highContrast);
+            accent, LauncherCornerStyle.RoundedFor(this)), highContrast);
         PaneSurface.BorderBrush = lineBrush;
         Color elevatedColor = ((SolidColorBrush)surfaceBrush).Color;
         Color backdropBase = (backdrop as SolidColorBrush)?.Color ?? elevatedColor;

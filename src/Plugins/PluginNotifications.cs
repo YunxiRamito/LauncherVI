@@ -2,18 +2,60 @@ using LauncherVI.Plugins;
 
 namespace LauncherVI;
 
-internal sealed class PluginNotifications(PluginManifest manifest) : IPluginNotifications
+internal sealed class PluginNotificationCatalog(Action<string, string, string>? enqueue = null)
 {
     internal sealed record Entry(string Group, string Id, string Name, string Description, bool Enabled,
         IReadOnlyDictionary<string, string>? Names, IReadOnlyDictionary<string, string>? Descriptions);
-    private static readonly Dictionary<string, Entry> Entries = new();
-    internal static event Action? Changed;
-    private static void Notify() => PluginCallbacks.Publish(Changed, handler => handler(),
+    private readonly Dictionary<string, (PluginNotifications Owner, Entry Item)> _entries = new();
+    internal event Action? Changed;
+    private void Notify() => PluginCallbacks.Publish(Changed, handler => handler(),
         error => Engine.LauncherLog.Write("plugins", $"通知处理失败：{error.Message}"));
-    internal static KeyValuePair<string, Entry>[] Snapshot()
+
+    internal KeyValuePair<string, Entry>[] Snapshot()
     {
-        lock (Entries) return Entries.ToArray();
+        lock (_entries) return _entries.Select(p => KeyValuePair.Create(p.Key, p.Value.Item)).ToArray();
     }
+
+    internal bool DefaultFor(string key)
+    {
+        lock (_entries) return _entries.TryGetValue(key, out var entry) && entry.Item.Enabled;
+    }
+
+    internal void Register(PluginNotifications owner, string key, Entry item)
+    {
+        lock (_entries)
+        {
+            if (owner.Closed) return;
+            _entries[key] = (owner, item);
+        }
+        Notify();
+    }
+
+    internal bool Owns(PluginNotifications owner, string key)
+    {
+        lock (_entries) return _entries.TryGetValue(key, out var entry) && entry.Owner == owner;
+    }
+
+    internal void Show(PluginNotifications owner, string key, string title, string detail)
+    {
+        if (Owns(owner, key)) enqueue?.Invoke(key, title, detail);
+    }
+
+    internal void Remove(PluginNotifications owner)
+    {
+        bool changed = false;
+        lock (_entries)
+            foreach (var pair in _entries)
+                if (pair.Value.Owner == owner) changed |= _entries.Remove(pair.Key);
+        if (changed) Notify();
+    }
+}
+
+internal sealed class PluginNotifications(PluginManifest manifest, PluginNotificationCatalog catalog)
+    : IPluginNotifications, IDisposable
+{
+    private int _closed;
+    internal bool Closed => Volatile.Read(ref _closed) != 0;
 
     private string Key(string id) => $"plugin:{manifest.Id}.{id}";
 
@@ -22,29 +64,20 @@ internal sealed class PluginNotifications(PluginManifest manifest) : IPluginNoti
     {
         if (string.IsNullOrWhiteSpace(id) || id.Length > 72 || id.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-' && c != '_'))
             throw new ArgumentException("Invalid plugin notification ID", nameof(id));
-        var item = new Entry(manifest.Name, id, name, description, defaultEnabled,
+        var item = new PluginNotificationCatalog.Entry(manifest.Name, id, name, description, defaultEnabled,
             names?.ToDictionary(x => x.Key, x => x.Value), descriptions?.ToDictionary(x => x.Key, x => x.Value));
-        lock (Entries) Entries[Key(id)] = item;
-        Notify();
+        catalog.Register(this, Key(id), item);
     }
 
     public void Show(string id, string title, string detail)
     {
-        if (!Contains(Key(id)) && id == "general") Register("general", "");
-        if (Contains(Key(id))) LauncherInfoWindowClient.Current?.Enqueue(Key(id), title, detail);
+        if (Closed) return;
+        if (id == "general" && !catalog.Owns(this, Key(id))) Register("general", "");
+        catalog.Show(this, Key(id), title, detail);
     }
 
-    private static bool Contains(string key) { lock (Entries) return Entries.ContainsKey(key); }
-    internal static bool DefaultFor(string key)
+    public void Dispose()
     {
-        lock (Entries) return Entries.TryGetValue(key, out var entry) && entry.Enabled;
-    }
-
-    internal static void Unregister(string pluginId)
-    {
-        lock (Entries)
-            foreach (string key in Entries.Keys.Where(k => k.StartsWith("plugin:" + pluginId + ".", StringComparison.Ordinal)
-                && k.LastIndexOf('.') == pluginId.Length + 7).ToArray()) Entries.Remove(key);
-        Notify();
+        if (Interlocked.Exchange(ref _closed, 1) == 0) catalog.Remove(this);
     }
 }

@@ -166,7 +166,7 @@ public sealed partial class RepositoryManagePane : UserControl
         AddHandler(KeyDownEvent, new KeyEventHandler(Pane_KeyDown), true);
         SizeChanged += (_, _) => UpdateSplitLayout();
         DetailCard.SizeChanged += (_, _) => UpdateDetailResponsiveLayout();
-        ApplyCornerStyle(LauncherDialogTheme.RoundedFromResources());
+        ApplyCornerStyle(LauncherCornerStyle.RoundedFor(this));
     }
 
     // ---------------------------------------------------------------- 外壳契约
@@ -307,7 +307,7 @@ public sealed partial class RepositoryManagePane : UserControl
         _catalog = _repos.Current ?? _catalog;
         _active = true;
         _reduceMotion = reduceMotion;
-        ApplyCornerStyle(LauncherDialogTheme.RoundedFromResources(), rebuild: false);
+        ApplyCornerStyle(LauncherCornerStyle.RoundedFor(this), rebuild: false);
         if (_activeTarget != null) return;
         Reload();
         AnimateEntrance(reduceMotion);

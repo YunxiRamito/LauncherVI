@@ -57,6 +57,7 @@ internal sealed class CloneExtractResult
     internal bool Ok { get; init; }
     internal string Error { get; init; } = string.Empty;
     internal string Dir { get; init; } = string.Empty;
+    internal string? BackupDir { get; init; }
     internal string ExtractedTo { get; init; } = string.Empty;
 }
 
@@ -183,6 +184,19 @@ internal static class LauncherClones
         return string.Empty;
     }
 
+    private static string ManagedRoot(string dir, string marker)
+    {
+        if (!Directory.Exists(dir) || LauncherPaths.HasReparsePoint(ClonesDir, dir)) return string.Empty;
+        if (LauncherPaths.TryResolveFileInside(dir, marker, out _)) return dir;
+        try
+        {
+            foreach (string child in Directory.EnumerateDirectories(dir))
+                if (LauncherPaths.TryResolveFileInside(child, marker, out _)) return child;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        return string.Empty;
+    }
+
     /// <summary>Where launcher-managed checkouts live.</summary>
     internal static string ClonesDir => Path.Combine(LauncherPaths.DataDir, "clones");
 
@@ -214,7 +228,7 @@ internal static class LauncherClones
         }
 
         string managed = Path.Combine(ClonesDir, LauncherPaths.Slugify(repo));
-        string managedRoot = ResolveRoot(managed, requirement.Marker);
+        string managedRoot = LauncherPaths.Slugify(repo).TrimEnd('.').Length == 0 ? string.Empty : ManagedRoot(managed, requirement.Marker);
         if (managedRoot.Length > 0)
             return new CloneLocation { Ok = true, Dir = managedRoot, Marker = requirement.Marker, Env = requirement.Env, Source = "managed", Requirement = requirement };
 
@@ -263,28 +277,42 @@ internal static class LauncherClones
         if (!archive.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
             return new CloneExtractResult { Error = "目前只支持 zip 压缩包，请手动解压后选择文件夹" };
 
-        string target = Path.Combine(ClonesDir, LauncherPaths.Slugify(repo));
-        LauncherPaths.EnsureDir(target);
+        string slug = LauncherPaths.Slugify(repo);
+        if (slug.TrimEnd('.').Length == 0 || !LauncherPaths.TryResolveInside(ClonesDir, slug, out var target) ||
+            LauncherPaths.HasReparsePoint(ClonesDir, target))
+            return new CloneExtractResult { Error = "无效的 clone 目录" };
+
+        string stage = Path.Combine(ClonesDir, $".import-{Guid.NewGuid():N}");
+        string? backup = null;
         try
         {
-            await LauncherArchive.ExtractAsync(archive, target, null, cancellation).ConfigureAwait(false);
-        }
-        catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException
-                                          or NotSupportedException or OperationCanceledException)
-        {
-            return new CloneExtractResult { Error = $"解压失败：{error.Message}" };
-        }
-
-        string root = ResolveRoot(target, requirement.Marker);
-        if (root.Length == 0)
-        {
-            return new CloneExtractResult
+            cancellation.ThrowIfCancellationRequested();
+            await LauncherArchive.ExtractAsync(archive, stage, null, cancellation).ConfigureAwait(false);
+            string root = ManagedRoot(stage, requirement.Marker);
+            if (root.Length == 0)
+                return new CloneExtractResult { Error = $"解压完成，但目录里没有 {requirement.Marker}，这不是 {requirement.Label}" };
+            string published = root == stage ? target : Path.Combine(target, Path.GetFileName(root));
+            cancellation.ThrowIfCancellationRequested();
+            if (Directory.Exists(target))
             {
-                Error = $"解压完成，但目录里没有 {requirement.Marker}，这不是 {requirement.Label}",
-                Dir = target,
-            };
+                string previous = $"{target}.previous-{Guid.NewGuid():N}";
+                Directory.Move(target, previous);
+                backup = previous;
+            }
+            try { Directory.Move(stage, target); }
+            catch
+            {
+                if (backup != null && !Directory.Exists(target)) Directory.Move(backup, target);
+                throw;
+            }
+            return new CloneExtractResult { Ok = true, Dir = published, ExtractedTo = target, BackupDir = backup };
         }
-        return new CloneExtractResult { Ok = true, Dir = root, ExtractedTo = target };
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException
+                                          or InvalidOperationException or NotSupportedException or OperationCanceledException)
+        {
+            return new CloneExtractResult { Error = $"解压失败：{error.Message}", BackupDir = Directory.Exists(backup) ? backup : null };
+        }
+        finally { LauncherPaths.DeleteTree(stage); }
     }
 
     /// <summary>

@@ -22,14 +22,18 @@ namespace LauncherVI;
 public sealed partial class ModsPane : UserControl
 {
     private Engine.LauncherPortOperation _deployment = null!;
+    private readonly GameSettingsSession.Subscription _gameSubscription = new();
+    private CancellationTokenSource? _rollback;
     private WindowSettings _access = null!;
     private Engine.LauncherUpdateCoordinator _updateTracker = null!;
     internal void AttachServices(Engine.LauncherUpdateCoordinator updates, Engine.LauncherPortOperation deployment, WindowSettings access)
     {
         _configLifetime++;
+        _rollback?.Cancel();
         _deployment = deployment;
         _updateTracker = updates;
         _access = access;
+        if (IsLoaded) _gameSubscription.Bind(access.Game, ShowSessionMode);
     }
 
     private readonly List<Button> _dynamicButtons = [];
@@ -61,11 +65,12 @@ public sealed partial class ModsPane : UserControl
     public ModsPane()
     {
         InitializeComponent();
-        Loaded += (_, _) => { GameSettingsSession.Changed += ShowSessionMode; ShowSessionMode(); };
+        Loaded += (_, _) => { _gameSubscription.Bind(_access?.Game, ShowSessionMode); if (_access != null) ShowSessionMode(); };
         Unloaded += (_, _) =>
         {
             _configLifetime++;
-            GameSettingsSession.Changed -= ShowSessionMode;
+            _rollback?.Cancel();
+            _gameSubscription.Clear();
             _refreshGeneration++;
             InventoryProgress.Visibility = Visibility.Collapsed;
             _filesGeneration++;
@@ -94,9 +99,9 @@ public sealed partial class ModsPane : UserControl
 
     private void ShowSessionMode()
     {
-        SafeModeNote.Visibility = GameSettingsSession.SafeMode ? Visibility.Visible : Visibility.Collapsed;
-        SafeModeNote.Text = GameSettingsSession.SafeMode
-            ? GameSettingsSession.Repo + " · " + T("gamePinSafe", "") : "";
+        SafeModeNote.Visibility = _access.Game.SafeMode ? Visibility.Visible : Visibility.Collapsed;
+        SafeModeNote.Text = _access.Game.SafeMode
+            ? _access.Game.Repo + " · " + T("gamePinSafe", "") : "";
     }
 
     internal void ApplyLocalization(LauncherText text)
@@ -356,29 +361,20 @@ public sealed partial class ModsPane : UserControl
             row.Children.Add(name);
 
             var restore = CreateActionButton(T("modsExtrasRestore", "恢复询问"), "ModsExtrasRestore_" + repo);
-            restore.Click += (_, _) => RestoreExtraPrompt(repo);
+            var reset = _access.CaptureExtraReset(settings, repo);
+            int page = _configLifetime;
+            restore.Click += (_, _) =>
+            {
+                if (page != _configLifetime || !IsLoaded) return;
+                if (reset()) SoundRequested?.Invoke(this, "click");
+                else StatusText.Text = T("updatePreferenceSaveFailed", "无法保存设置，请重试。");
+                RenderResults();
+            };
             Grid.SetColumn(restore, 1);
             row.Children.Add(restore);
 
             ExtrasHost.Children.Add(row);
         }
-    }
-
-    private void RestoreExtraPrompt(string repo)
-    {
-        if (repo.Length == 0)
-            return;
-
-        if (!_access.TryCommit(draft =>
-        {
-            var kept = draft.LaunchProfileFor(repo).Where(entry => !RepositoryExtras.IsExtraPreferenceKey(entry.Key) ||
-                    entry.Key.EndsWith("." + RepositoryExtras.ModsKey, StringComparison.OrdinalIgnoreCase))
-                .ToDictionary(entry => entry.Key, entry => entry.Value, StringComparer.OrdinalIgnoreCase);
-            draft.SaveLaunchProfile(repo, kept);
-            return true;
-        }, (live, draft) => live.SaveLaunchProfile(repo, draft.LaunchProfileFor(repo)))) return;
-        SoundRequested?.Invoke(this, "click");
-        RenderResults();
     }
 
     private string T(string key, string fallback)

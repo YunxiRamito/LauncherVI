@@ -15,6 +15,112 @@ void Check(bool condition, string reason)
     checks++;
 }
 
+{
+    foreach (string failure in new[] { "exit-notice", "observation", "shaders", "dumps", "deferred-exit", "availability", "stop-button", "close" })
+    {
+        var faults = new List<string>();
+        var calls = new List<string>();
+        using var modules = new ModuleManager(fault => faults.Add(fault.Operation));
+        bool closed = false;
+        void Step(string name)
+        {
+            calls.Add(name);
+            if (failure == "close" && name == "shaders") closed = true;
+            if (name == failure) throw new InvalidOperationException(name);
+        }
+        var releaseSessions = new LaunchSessions(TimeProvider.System, _ => { }, _ => { }, _ => Step("exit-notice"),
+            change => { if (change.Stage == LauncherVI.Plugins.GameProcessStage.Exited) Step("observation"); });
+        var pendingExit = new GameSettingsSession.DeferredExit(releaseSessions.Game);
+        var active = releaseSessions.Begin(new() { RepositoryId = "release" });
+        active.AttachGame(new Process(), 17);
+        Check(pendingExit.Request(), "hold launcher exit until game release");
+        void Complete() => GameRelease.Complete(active, 0, 1, modules.GameLaunch, pendingExit,
+            () => closed, () => false, () => Step("shaders"), () => Step("dumps"),
+            () => Step("deferred-exit"), () => Step("availability"), () => Step("stop-button"));
+        Complete();
+        Check(!releaseSessions.Game.IsRunning && releaseSessions.Active == null, "session released after " + failure);
+        if (failure == "close")
+            Check(calls.SequenceEqual(["exit-notice", "observation", "shaders"]), "no work after close");
+        else
+            Check(calls.SequenceEqual(["exit-notice", "observation", "shaders", "dumps", "deferred-exit", "availability", "stop-button"])
+                && faults.SequenceEqual(["game." + failure]), "independent release after " + failure);
+        closed = true;
+        Complete();
+        Check(calls.Count == (failure == "close" ? 3 : 7), "repeat release after " + failure);
+    }
+    foreach (var point in new[] { "closing", "opening", "cancel" })
+    {
+        List<string> notices = [];
+        List<string> stages = [];
+        LaunchSessions? reentrant = null;
+        reentrant = new LaunchSessions(TimeProvider.System,
+            info => notices.Add("begin " + info.RepositoryId), _ => { }, info =>
+            {
+                notices.Add("end " + info.RepositoryId);
+                if (point == "closing" && info.RepositoryId == "old")
+                    reentrant!.Begin(new() { RepositoryId = "new" });
+            }, change =>
+            {
+                stages.Add($"{change.RepositoryId} {change.Stage}");
+                if (change is { RepositoryId: "outer", Stage: LauncherVI.Plugins.GameProcessStage.Launching })
+                {
+                    if (point == "opening") reentrant!.Begin(new() { RepositoryId = "new" });
+                    if (point == "cancel") reentrant!.ClosePlugin();
+                }
+            });
+        reentrant.Begin(new() { RepositoryId = "old" });
+        var stale = reentrant.Begin(new() { RepositoryId = "outer" });
+        Check(!stale.IsVisible && reentrant.Plugin?.RepositoryId == (point == "cancel" ? null : "new"),
+            "latest session owns synchronous reentry " + point);
+        reentrant.ClosePlugin();
+        reentrant.ClosePlugin();
+        Check(notices.SequenceEqual(point == "cancel" ? ["begin old", "end old"] :
+            new[] { "begin old", "end old", "begin new", "end new" }), "paired legacy notifications " + point);
+        Check(stages.Count == (point == "opening" ? 6 : 4) && stages.Distinct().Count() == stages.Count &&
+            stages.Count(x => x.EndsWith("Aborted")) == stages.Count / 2, "paired process stages " + point);
+    }
+    var launches = new LaunchSessions(TimeProvider.System, _ => { }, _ => { }, _ => { }, _ => { });
+    using var child = new Process();
+    var first = launches.Begin(new() { RepositoryId = "original", Executable = "game.exe" });
+    first.AttachGame(child, 17, deferStarted: true);
+    Check(launches.VisibleGame is null, "unreported process");
+    first.ReportStarted(17);
+    first.Info.RepositoryId = "edited";
+    first.Info.ProcessId = 19;
+    Check(launches.VisibleGame is { Session.RepositoryId: "original", Session.ProcessId: 17 } pair &&
+        ReferenceEquals(pair.Process, child), "immutable process target");
+    var retry = launches.Begin(new() { RepositoryId = "retry" });
+    Check(launches.VisibleGame is null, "previous game cannot be a retry target");
+    retry.AbortPreparation();
+    launches.EndObservation();
+    Check(launches.VisibleGame is null, "closed target");
+    first.Finish(0);
+}
+
+foreach (string scenario in new[] { "stale", "failure", "record" })
+{
+    var sessions = new LaunchSessions(TimeProvider.System, _ => { }, _ => { }, _ => { }, _ => { });
+    var faults = new List<string>();
+    using var modules = new ModuleManager(fault => faults.Add(fault.Operation));
+    bool current = true, watched = false, reported = false;
+    int cleanup = 0;
+    bool started = await GameExitRetry.RunAsync(modules.GameLaunch,
+        () =>
+        {
+            current = scenario != "stale";
+            return Task.FromResult(sessions.Begin(new() { RepositoryId = "retry" }));
+        },
+        () => current,
+        _ => scenario == "record" ? Process.GetCurrentProcess() : throw new IOException(),
+        () => { },
+        a => { watched = true; a.Finish(0); return Task.CompletedTask; },
+        () => throw new IOException(), _ => reported = true,
+        a => { cleanup++; a?.AbortPreparation(); });
+    Check(cleanup == 1 && started == (scenario == "record") && watched == started &&
+        reported == (scenario == "failure") && faults.Contains("game.series-s-record") == started,
+        $"retry lifecycle {scenario}");
+}
+
 var crash = new GameExitResult(new GameExitObservation(1, DateTime.UnixEpoch, null, 1, 123, "probe.exe"),
     Forced: false, StartupFailure: true, Retried: false);
 var original = new LaunchPlan
@@ -57,7 +163,17 @@ try
     var recovery = GameExitRetry.Select(crash, larp, output, gpu, true, new());
     Check(recovery is { Kind: GameRetryKind.Larp } && recovery.Plan.Args.Contains("1600")
         && recovery.Plan.Args.TakeLast(2).SequenceEqual(["--", "game-arg"]), "actual Larp limits and passthrough preserved");
-    recovery!.Plan.Notes.Clear();
+    var cloud = new CloudBackupSession();
+    int records = 0, reports = 0;
+    var lower = recovery!.Prepare(gpu, cloud, () => records++, _ => reports++);
+    var fallback = series.Prepare(gpu, cloud, () => records++, _ => reports++);
+    Check(lower.Output != null && lower.Output != output && lower.Gpu == gpu && lower.Record == null &&
+        lower.Hint == "launchLarpRecovery" && lower.Cloud == cloud, "Larp has fresh output and carries backup");
+    fallback.Record?.Invoke();
+    fallback.Failure(new InvalidOperationException());
+    Check(fallback.Output == null && fallback.Gpu == null && fallback.Cloud == cloud &&
+        fallback.Hint == "launchSeriesSRetry" && records == 1 && reports == 1, "Series S records and carries backup");
+    recovery.Plan.Notes.Clear();
     recovery.Plan.Env.Clear();
     Check(larp.Notes.Count == 1 && larp.Env["LARP_FRAME_GENERATION"] == "1" && larp.Args.Count == 3,
         "Larp contributions cannot modify original evidence");
@@ -92,14 +208,19 @@ foreach (bool sent in new[] { true, false })
     using var run = new Replay(1);
     var process = run.Attempt.Process!;
     using var other = new Process();
-    Check(!run.Sessions.RequestClose(other, _ => throw new Exception("wrong process"), 1)
+    Check(!await run.Sessions.RequestCloseAsync(other, default, _ => throw new Exception("wrong process"))
         && !run.Attempt.CloseRequested, "a stale stop button cannot suppress a different game's recovery");
-    bool posted = run.Sessions.RequestClose(process, target =>
-    {
-        Check(target == process && run.Attempt.CloseRequested, "intent is visible even if the game exits during WM_CLOSE");
-        return sent;
-    }, 100);
-    Check(posted == sent && run.Sessions.Stops.ActionFor(process, 101) ==
+    using var gate = new ManualResetEventSlim();
+    var pending = run.Sessions.RequestCloseAsync(process, default, target =>
+        target == process && gate.Wait(TimeSpan.FromSeconds(5)) && sent);
+    Check(!pending.IsCompleted && run.Attempt.CloseRequested &&
+        run.Sessions.Stops.ActionFor(process, long.MaxValue) == GameSettingsSession.StopAction.Wait,
+        "even a slow close cannot escalate during dispatch");
+    Check(!await run.Sessions.RequestCloseAsync(process, default, _ => throw new Exception("duplicate")),
+        "stop reentry ignored");
+    gate.Set();
+    bool posted = await pending;
+    Check(posted == sent && run.Sessions.Stops.ActionFor(process, Environment.TickCount64) ==
         (sent ? GameSettingsSession.StopAction.Wait : GameSettingsSession.StopAction.Force),
         "only a delivered close request needs the double-click grace period");
     var result = await run.ObserveAsync();
@@ -114,16 +235,66 @@ foreach (bool sent in new[] { true, false })
 
 {
     var sessions = new LaunchSessions(TimeProvider.System, _ => { }, _ => { }, _ => { }, _ => { });
+    LaunchSessions.StopPlan? Plan(bool pending = false, int generation = 1, bool closing = false) =>
+        sessions.PlanStop(closing, pending, false, generation, _ => true, 100);
+    Check(Plan() is null && Plan(true, closing: true) is null, "ignore idle and closing stop clicks");
+    Check(Plan(true) is { Target: null, Pending: true } && Plan(true) != Plan(true, 2), "cancel only the same deployment");
+    var first = sessions.Begin(new() { RepositoryId = "earlier" });
+    var earlier = new Process();
+    first.AttachGame(earlier, 21);
+    var originalStop = new LaunchSessions.TrayCommand(Plan(), true);
+    var preview = new LaunchSessions.TrayCommand(Plan(pending: true, closing: true), true);
+    Check(preview.Action == LaunchSessions.TrayAction.Show && originalStop.Resolve(preview) == LaunchSessions.TrayAction.Show &&
+        preview.Resolve(originalStop) == LaunchSessions.TrayAction.Show, "loading preview suppresses stale tray actions");
+    var last = sessions.Begin(new() { RepositoryId = "later" });
+    last.AttachGame(new Process(), 22);
+    var latestStop = new LaunchSessions.TrayCommand(Plan(), true);
+    Check(originalStop.Resolve(latestStop) == LaunchSessions.TrayAction.Show &&
+        latestStop.Resolve(latestStop) == LaunchSessions.TrayAction.Stop, "tray stop cannot follow a replacement");
+    bool Running(Process target) => target == earlier;
+    var occupied = new LaunchSessions.TrayCommand(sessions.PlanStop(false, false, false, 1, Running, 100),
+        sessions.AnyRunning(Running));
+    Check(occupied.Occupied && occupied.Plan == null && occupied.Action == LaunchSessions.TrayAction.Show,
+        "earlier game blocks start without redirecting stop");
+    Check(last.NeedsWatcher, "attached process needs an exit observer");
+    last.Finish(0);
+    Check(!last.NeedsWatcher && !last.TryWatch(), "released process cannot acquire a watcher");
+    Check(latestStop.Resolve(new(Plan(), true)) == LaunchSessions.TrayAction.Show, "stale tray stop cannot target earlier game");
+    first.Finish(0);
+    var idle = new LaunchSessions.TrayCommand(Plan(), sessions.AnyRunning(Running));
+    Check(idle.Action == LaunchSessions.TrayAction.Start && idle.Resolve(occupied) == LaunchSessions.TrayAction.Show,
+        "tray launch requires unchanged idle state");
     var attempt = sessions.Begin(new() { RepositoryId = "fast-close" });
     var process = new Process();
     attempt.AttachGame(process, 42);
-    bool sent = sessions.RequestClose(process, _ =>
-    {
-        attempt.Finish(1);
-        return false;
-    }, 100);
+    var firstPlan = Plan();
+    Check(firstPlan is { Action: GameSettingsSession.StopAction.Close } && firstPlan.Value.Target == process,
+        "normal stop belongs to exact process");
+    Check(attempt.TryWatch() && Plan(true) is { Target: null } && Plan() == firstPlan,
+        "deployment cancellation leaves existing watcher alone");
+    using var release = new ManualResetEventSlim();
+    var closing = sessions.RequestCloseAsync(process, default, _ => !release.Wait(TimeSpan.FromSeconds(5)));
+    Check(Plan() is { Action: GameSettingsSession.StopAction.Wait }, "pending close never escalates");
+    attempt.Finish(1);
+    Check(Plan() != firstPlan, "expired stop plan after process exit");
+    release.Set();
+    bool sent = await closing;
     Check(!sent && !sessions.Stops.Requested(process) && sessions.Active is null,
         "finishing during close dispatch cannot resurrect a stop request for a disposed process");
+}
+
+{
+    using var run = new Replay(1);
+    var target = run.Attempt.Process!;
+    Check(!await run.Sessions.RequestCloseAsync(target, default, _ => throw new InvalidOperationException())
+        && run.Sessions.Stops.ActionFor(target, Environment.TickCount64) == GameSettingsSession.StopAction.Force,
+        "a failed dispatch releases the wait without killing the game");
+    run.Sessions.Stops.Record(target, true, Environment.TickCount64);
+    using var stop = new CancellationTokenSource();
+    var grace = run.Sessions.WaitForGraceAsync(target, stop.Token);
+    stop.Cancel();
+    try { await grace; throw new Exception("grace ignored cancellation"); }
+    catch (OperationCanceledException) { Check(grace.IsCanceled, "window closure cancels grace"); }
 }
 
 foreach (bool custom in new[] { false, true })
@@ -148,6 +319,27 @@ foreach (bool custom in new[] { false, true })
     Check(run.Samples is [{ Code: 23, Summary: "observed" }], "detailed summary published exactly once");
 }
 
+foreach (bool custom in new[] { true, false })
+{
+    using var run = new Replay(42);
+    string? version = "captured";
+    bool recorded = false;
+    Check(run.Flow.ResolveVersion(version, () => throw new IOException()) == version && run.Faults.Count == 0,
+        "exit uses captured version without reading settings");
+    var observed = await run.ObserveAsync(custom: custom, record: () =>
+    {
+        version = run.Flow.ResolveVersion(null, () => throw new IOException());
+        recorded = true;
+        return Task.CompletedTask;
+    }, snapshot: () => throw new IOException(), worldProbe: () => throw new InvalidDataException());
+    Check(recorded && version is null && run.ReleasedOnce && !run.Sessions.Game.IsRunning &&
+        run.Faults.SequenceEqual(["game.world", "game.version", "game.snapshot"]),
+        "diagnostic failure and missing version still release and report");
+    Check(observed is { Crashed: true, Evidence.Code: 42 } && (!custom ||
+        observed.Value.Evidence is { PublicProcessId: null, Executable: null }),
+        "crash privacy survives diagnostic failure");
+}
+
 foreach (bool failReport in new[] { true, false })
 {
     using var run = new Replay(0);
@@ -160,7 +352,7 @@ foreach (bool failReport in new[] { true, false })
         "sync or async write failure cannot strand a process or skip a sibling write");
     var next = run.Sessions.Begin(new() { RepositoryId = "next" });
     next.AttachGame(new Process(), run.Id);
-    Check(next.Finish(0) && !GameSettingsSession.IsRunning, "new session can finish after a write failure");
+    Check(next.Finish(0) && !run.Sessions.Game.IsRunning, "new session can finish after a write failure");
 }
 
 using (var run = new Replay(1))
@@ -313,13 +505,72 @@ using (var run = new Replay(1))
         "a cancelled wait always unblocks the sampler");
 }
 
+await PluginSessionChecks.RunAsync(Check);
 await GameStartChecks.RunAsync(Check);
+for (int broken = 0; broken < 5; broken++)
+{
+    int reports = 0;
+    using var modules = new ModuleManager(_ => reports++);
+    var calls = new int[5];
+    var route = GameOutput.Route(modules.GameLaunch, Enumerable.Range(0, 5)
+        .Select<int, (string, Action<string>?)>(i => ("sink", line =>
+        {
+            if (i == broken && line == "bad") throw new IOException();
+            calls[i]++;
+        })).ToArray());
+    route("bad");
+    route("bad");
+    route("ok");
+    Check(reports == 1 && calls[broken] == 1 && calls.Sum() == 13, $"output fault isolated at {broken}");
+    long before = GC.GetAllocatedBytesForCurrentThread();
+    for (int i = 0; i < 1000; i++) route("ok");
+    Check(GC.GetAllocatedBytesForCurrentThread() == before, "no per-line dispatch allocation");
+    modules.RequestStop();
+    route("late");
+    Check(calls.Sum() == 5013, "ignore output after shutdown");
+}
+
+foreach (var scenario in new[] { "hint", "restore", "backup", "close", "replace", "forced", "early", "crash", "crash-close" })
+{
+    bool crashReplay = scenario.StartsWith("crash", StringComparison.Ordinal);
+    using var run = new Replay(crashReplay ? 1 : 0);
+    run.Attempt.Forced = scenario == "forced";
+    await run.ObserveAsync();
+    List<string> steps = [];
+    void Step(string step)
+    {
+        steps.Add(step);
+        if (scenario == step || (scenario == "crash" && step == "restore")) throw new InvalidOperationException(step);
+        if ((scenario == "close" && step == "hint") || (scenario == "crash-close" && step == "restore"))
+            run.WindowOpen = false;
+        if (scenario == "replace" && step == "restore") run.Sessions.Begin(new() { RepositoryId = "next" }).Finish(null);
+    }
+    Task Present() => run.Flow.PresentAsync(() => Step("hint"), () => Step("restore"), scenario == "early",
+        () => { Step("backup"); return Task.CompletedTask; });
+    await Present();
+    await Present();
+    run.Flow.Dispose();
+    string[] expected = scenario switch
+    {
+        "close" => ["hint"],
+        "replace" or "early" or "forced" => ["hint", "restore"],
+        "crash" => ["restore", "hint"],
+        "crash-close" => ["restore"],
+        _ => ["hint", "restore", "backup"]
+    };
+    Check(steps.SequenceEqual(expected), "independent exit steps " + scenario);
+    Check(run.ReleasedOnce && run.Samples.Count == 1, "exit cleanup " + scenario);
+    if (scenario is "hint" or "restore" or "backup" or "crash")
+        Check(run.Faults.SequenceEqual(["game." + (crashReplay ? "restore" : scenario)]), "exit isolation " + scenario);
+}
+
 await GameRunSamplingChecks.RunAsync(Check);
-Check(!GameSettingsSession.IsRunning, "all settings sessions released");
+Check(Replay.AllGames.Count > 0 && Replay.AllGames.All(game => !game.IsRunning), "all settings sessions released");
 Console.WriteLine($"Game exit checks passed: {checks}");
 
 sealed class Replay : IDisposable
 {
+    internal static readonly List<GameSettingsSession> AllGames = [];
     private sealed class ProbeProcess(List<string> events) : Process
     {
         protected override void Dispose(bool disposing)
@@ -335,7 +586,7 @@ sealed class Replay : IDisposable
     internal readonly TaskCompletionSource SamplingFinished = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal readonly TaskCompletionSource<string> FirstFault = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal readonly LaunchSessions Sessions = new(TimeProvider.System, _ => { }, _ => { }, _ => { }, _ => { });
-    internal readonly GameSettingsSession.DeferredExit Deferred = new();
+    internal readonly GameSettingsSession.DeferredExit Deferred;
     internal readonly ModuleManager Modules;
     internal readonly LaunchSessions.Attempt Attempt;
     internal readonly GameExitFlow Flow;
@@ -345,6 +596,8 @@ sealed class Replay : IDisposable
 
     internal Replay(int code)
     {
+        Deferred = new(Sessions.Game);
+        AllGames.Add(Sessions.Game);
         Modules = new(fault =>
         {
             Faults.Add(fault.Operation);
@@ -392,3 +645,5 @@ sealed class Replay : IDisposable
         Modules.Dispose();
     }
 }
+
+namespace LauncherVI { internal sealed class CloudBackupSession { } }

@@ -36,6 +36,18 @@ internal static class MemoryCleanupChecks
             == MemoryCleanupResult.TimedOut, "Timeout is nonfatal");
         check(await LauncherMemoryCleanup.BeforeGameAsync(true, default, _ => throw new InvalidOperationException())
             == MemoryCleanupResult.Unavailable, "An unavailable helper is nonfatal");
+        using var atStage = new CancellationTokenSource();
+        bool requested = false;
+        try
+        {
+            await LauncherMemoryCleanup.BeforeGameAsync(true, atStage.Token, _ =>
+            {
+                requested = true;
+                return Task.FromResult(0);
+            }, atStage.Cancel);
+            check(false, "Stop on entering cleanup cancels launch");
+        }
+        catch (OperationCanceledException) { check(!requested, "Stop on entering cleanup prevents elevation"); }
         using var cancel = new CancellationTokenSource();
         try
         {

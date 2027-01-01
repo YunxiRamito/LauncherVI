@@ -166,3 +166,70 @@ internal sealed class WelcomeThemeDownloadProgress(IProgress<long> updates) : IP
         }
     }
 }
+
+internal sealed class WelcomeThemeSource(Func<System.Net.Http.HttpClient> client, Func<string> cache)
+{
+    internal WelcomeThemePreviews Previews() => new(client);
+    internal LauncherThemeCatalogClient Catalog() => new(client());
+    internal WelcomeThemeBatch Downloads(LauncherThemePackStore store, IReadOnlyList<LauncherThemeCatalogEntry> selection) =>
+        new(Catalog(), store, cache(), selection);
+}
+
+internal sealed class WelcomeThemeBatch(LauncherThemeCatalogClient client, LauncherThemePackStore store,
+    string cache, IReadOnlyList<LauncherThemeCatalogEntry> selection)
+{
+    internal IReadOnlyList<LauncherThemeCatalogEntry> Pending { get; private set; } = selection.ToArray();
+
+    private bool _running;
+
+    internal async Task<string?> RunAsync(string? applyId, Func<Task<bool>> download,
+        Func<Task<bool>> refresh, Func<string, Task<bool>> confirmRetry, Func<string, bool> installed,
+        Func<bool> current)
+    {
+        if (_running || !current()) return null;
+        _running = true;
+        try
+        {
+            while (Pending.Count > 0)
+            {
+                bool completed = await download();
+                // A cancelled batch may still have installed earlier items.
+                if (!current() || !await refresh() || !current() || !completed) return null;
+                if (Pending.Count == 0) break;
+                bool retry = await confirmRetry(string.Join(", ", Pending.Select(item => item.DisplayName)));
+                if (!current()) return null;
+                if (!retry) break;
+            }
+            return applyId is not null && installed(applyId) ? applyId : null;
+        }
+        finally { _running = false; }
+    }
+
+    internal async Task<bool> DownloadAsync(IProgress<long> bytes, Action<int, string> show,
+        Action<string, Exception> report, CancellationToken token)
+    {
+        var failed = new List<LauncherThemeCatalogEntry>();
+        var progress = new WelcomeThemeDownloadProgress(bytes);
+        for (int i = 0; i < Pending.Count; i++)
+        {
+            if (token.IsCancellationRequested) return false;
+            var entry = Pending[i];
+            progress.BeginItem();
+            show(i + 1, entry.DisplayName);
+            try
+            {
+                await LauncherThemeDefaults.InstallWelcomeThemeAsync(client, store, entry, cache, progress, token);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { return false; }
+            catch (Exception error) when (ThemeCatalogSession.IsStoreError(error) || error is InvalidDataException or
+                InvalidOperationException or LauncherThemeCatalogException or LauncherThemeDownloadException)
+            {
+                failed.Add(entry);
+                report(entry.Id, error);
+            }
+        }
+        if (token.IsCancellationRequested) return false;
+        Pending = failed;
+        return true;
+    }
+}

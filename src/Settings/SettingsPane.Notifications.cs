@@ -16,6 +16,7 @@ public sealed partial class SettingsPane
     private readonly Microsoft.UI.Dispatching.DispatcherQueue _noticeDispatcher =
         Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
     private int _noticeGeneration;
+    private Action? _flushNoticeVolume;
     private event EventHandler<string>? NotificationSoundRequested;
 
     private bool NotificationsActive => IsLoaded && _isOpen && !_isClosing &&
@@ -50,6 +51,7 @@ public sealed partial class SettingsPane
         new("noticeScoutSound", p => p.ScoutSound, (p, v) => p.ScoutSound = v, Tone: "scout")
     ];
     private static readonly NoticeOption MasterOption = new("noticeEnabled", p => p.Enabled, (p, v) => p.Enabled = v);
+    internal LauncherInfoWindowClient? NotificationClient { get; set; }
     private const string VolumeKey = "noticeVolume";
     private sealed record NoticeChannel(string Key, string Title, string Help = "", bool DefaultOn = true);
     private NoticeChannel AiReplyChannel => new(LauncherInfoWindowClient.AiReplyId, _text("notice.ai.reply"), _text("noticeAiReplyHelp"));
@@ -65,7 +67,7 @@ public sealed partial class SettingsPane
         }
         // The registration snapshot contains channel metadata, never delivered notification content.
         string lang = _launcherText?.Language ?? "zh-CN";
-        foreach (var group in PluginNotifications.Snapshot()
+        foreach (var group in (_pluginHost?.NotificationCatalog.Snapshot() ?? [])
             .Select(pair => (Pair: pair, Dot: pair.Key.LastIndexOf('.')))
             .Where(item => item.Dot > 0 && item.Dot < item.Pair.Key.Length - 1)
             .GroupBy(item => item.Pair.Key[..item.Dot], item => item.Pair))
@@ -108,6 +110,7 @@ public sealed partial class SettingsPane
 
     private void BuildNotifications()
     {
+        _flushNoticeVolume?.Invoke();
         int generation = ++_noticeGeneration;
         bool Current() => generation == _noticeGeneration && NotificationsActive;
         foreach (var button in _noticeControls.OfType<Button>()) _focusFrost.Detach(button);
@@ -117,13 +120,7 @@ public sealed partial class SettingsPane
         var revealGroup = new Dictionary<Panel, Action>();
         NotificationsContent.Children.Clear();
         var preferences = _access.Current.Notifications;
-        var client = LauncherInfoWindowClient.Current;
-        void Save()
-        {
-            _access.Save();
-            foreach (var update in _noticeAvailability) update();
-            client?.Pump();
-        }
+        var client = NotificationClient;
         void Heading(string key)
         {
             var heading = new TextBlock
@@ -170,9 +167,9 @@ public sealed partial class SettingsPane
             if (key != null) _noticeTargets[key] = (row, revealGroup.GetValueOrDefault(parent));
             return row;
         }
-        ToggleSwitch Toggle(Grid row, string key, string label, bool initial, Action<bool> set, Func<bool>? enabled = null)
+        ToggleSwitch Toggle(Grid row, string key, string label, Func<NotificationSettings, bool> read, Action<NotificationSettings, bool> set, Func<bool>? enabled = null)
         {
-            var toggle = new ToggleSwitch { OnContent = "", OffContent = "", MinWidth = 0, IsOn = initial,
+            var toggle = new ToggleSwitch { OnContent = "", OffContent = "", MinWidth = 0, IsOn = read(preferences),
                 VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
             Grid.SetColumn(toggle, 2);
             AutomationProperties.SetName(toggle, label);
@@ -182,9 +179,16 @@ public sealed partial class SettingsPane
             toggle.Toggled += (_, _) =>
             {
                 if (!Current() || !toggle.IsLoaded) return;
+                bool previous = read(preferences);
+                if (toggle.IsOn == previous) return;
+                if (!_access.EditNotice(preferences, read, set, previous, toggle.IsOn))
+                {
+                    toggle.IsOn = read(preferences);
+                    return;
+                }
+                foreach (var update in _noticeAvailability) update();
+                client?.Pump();
                 NotificationSoundRequested?.Invoke(this, "toggle");
-                set(toggle.IsOn);
-                Save();
             };
             if (enabled != null) _noticeAvailability.Add(() => toggle.IsEnabled = enabled());
             return toggle;
@@ -203,7 +207,7 @@ public sealed partial class SettingsPane
                 row.Children.Add(play);
             }
 #endif
-            Toggle(row, option.Key, label, option.Read(preferences), v => option.Write(preferences, v),
+            Toggle(row, option.Key, label, option.Read, option.Write,
                 option.Available == null ? null : () => option.Available(preferences));
         }
 
@@ -296,8 +300,8 @@ public sealed partial class SettingsPane
             _noticeControls.Add(button);
             AutomationProperties.SetAutomationId(button, "Notice.Expand." + key);
             row.Children.Add(button);
-            if (group) Toggle(row, key, label, preferences.Switches.GetValueOrDefault(key, true),
-                value => preferences.Switches[key] = value, () => preferences.Enabled);
+            if (group) Toggle(row, key, label, n => n.Switches.GetValueOrDefault(key, true),
+                (n, value) => n.Switches[key] = value, () => preferences.Enabled);
             panel.Children.Add(children);
             if (group) revealGroup[children] = () =>
             {
@@ -368,14 +372,27 @@ public sealed partial class SettingsPane
         var saveVolume = DispatcherQueue.CreateTimer();
         saveVolume.Interval = TimeSpan.FromMilliseconds(240);
         saveVolume.IsRepeating = false;
-        saveVolume.Tick += (_, _) => _access.Save();
-        slider.Unloaded += (_, _) => { if (saveVolume.IsRunning) { saveVolume.Stop(); _access.Save(); } };
+        int? pendingFrom = null;
+        void FlushVolume()
+        {
+            saveVolume.Stop();
+            if (pendingFrom is not int previous) return;
+            pendingFrom = null;
+            int value = (int)slider.Value;
+            if (generation == _noticeGeneration && value != previous)
+                _access.EditNotice(preferences, n => n.Volume, (n, v) => n.Volume = v, previous, value);
+            slider.Value = preferences.Volume;
+            percent.Text = preferences.Volume + "%";
+        }
+        _flushNoticeVolume = FlushVolume;
+        saveVolume.Tick += (_, _) => FlushVolume();
+        slider.Unloaded += (_, _) => FlushVolume();
         slider.ValueChanged += (_, e) =>
         {
-            if (!Current() || !slider.IsLoaded) return;
+            if (!Current() || !slider.IsLoaded || (pendingFrom == null && e.NewValue == preferences.Volume)) return;
             SliderProgressSoundRequested?.Invoke(this, EventArgs.Empty);
-            preferences.Volume = (int)e.NewValue;
-            percent.Text = preferences.Volume + "%";
+            pendingFrom ??= preferences.Volume;
+            percent.Text = (int)e.NewValue + "%";
             saveVolume.Stop();
             saveVolume.Start();
         };
@@ -404,8 +421,8 @@ public sealed partial class SettingsPane
         var aiCard = Card();
         void Child(StackPanel panel, string group, NoticeChannel channel) =>
             Toggle(Row(panel, channel.Title, channel.Help, channel.Key), channel.Key, channel.Title,
-                preferences.Switches.GetValueOrDefault(channel.Key, channel.DefaultOn),
-                value => preferences.Switches[channel.Key] = value,
+                n => n.Switches.GetValueOrDefault(channel.Key, channel.DefaultOn),
+                (n, value) => n.Switches[channel.Key] = value,
                 () => (panel == aiCard || _noticeExpanded.Contains(group)) &&
                     preferences.Enabled && preferences.Switches.GetValueOrDefault(group, true));
 

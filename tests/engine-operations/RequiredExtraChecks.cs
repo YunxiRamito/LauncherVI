@@ -90,6 +90,14 @@ internal static class RequiredExtraChecks
         {
             [RepositoryExtras.ChosenKey] = "a,b", [RepositoryExtras.UnchosenKey] = "c,d,runtime"
         };
+        var yes = RepositoryExtras.ParseIdList("a,b");
+        var no = RepositoryExtras.ParseIdList("c,d");
+        check(RequiredExtraPolicy.ShouldInstall(yes, no, "A", true, false)
+            && !RequiredExtraPolicy.ShouldInstall(yes, no, "C", false, true)
+            && RequiredExtraPolicy.ShouldInstall(yes, no, "new", false, false)
+            && RequiredExtraPolicy.ShouldInstall(yes, no, "new", true, true)
+            && !RequiredExtraPolicy.ShouldInstall(yes, no, "new", true, false),
+            "explicit choices override new component and migration defaults");
         RequiredExtraPolicy.MergeChoices(profile, ["C"], ["B"]);
         check(RepositoryExtras.ParseIdList(profile[RepositoryExtras.ChosenKey]).SetEquals(["a", "c"])
             && RepositoryExtras.ParseIdList(profile[RepositoryExtras.UnchosenKey]).SetEquals(["b", "d", "runtime"]),

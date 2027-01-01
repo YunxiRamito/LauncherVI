@@ -58,10 +58,10 @@ internal sealed record ShaderWarmup(PrecompilePlan? Contract)
                 // 启动按钮就永远停在「编译着色器」，点了也只跳过，进不去游戏。
                 if (version is not null && !version.ShaderCache.Supported)
                 {
-                    settings.MarkPrecompileUnsupported(repo, installed.Version);
-                    if (!writes.PersistPrecompile(settings, repo, false))
-                        job.Log("无法保存预编译支持状态", "warn");
-                    job.Log($"该版本声明不支持着色器缓存，已记为「无需预热」，后续启动直接进游戏");
+                    if (writes.SetPrecompileUnsupported(settings, repo, installed.Version, true))
+                        job.Log("该版本声明不支持着色器缓存，已记为「无需预热」，后续启动直接进游戏");
+                    else
+                        job.Log("无法保存预编译支持状态，下次启动将重新检查", "warn");
                 }
                 return null;
             }
@@ -79,7 +79,7 @@ internal sealed record ShaderWarmup(PrecompilePlan? Contract)
 
     internal async Task<LauncherPrecompile.PrecompileRunResult> RunAsync(LauncherJob job, LauncherAdapter? adapter,
         LauncherSettings settings, InstalledPort installed, DateTime stageStartedAt, GameDirectoryAccess gamePaths,
-        LaunchSettingsWrites writes, IProgress<PrecompileProgress> progress, CancellationToken token)
+        PrecompileCommit completion, IProgress<PrecompileProgress> progress, ShaderSession session, CancellationToken token)
     {
         string repo = installed.Repo;
         var contract = Contract;
@@ -88,6 +88,7 @@ internal sealed record ShaderWarmup(PrecompilePlan? Contract)
             ? contract.CacheDir
             : LauncherPrecompile.PortCacheDir(settings, repo);
         // 开跑前先打未完成标记：中途取消或崩溃会把它留在磁盘上，避免半成品被当成「已完成」。
+        session.Check();
         LauncherPipelineWarmup.MarkIncomplete(targetCacheDir,
             shaders: !settings.ShadersUsable(repo, installed.Version),
             pipelines: true);
@@ -97,7 +98,7 @@ internal sealed record ShaderWarmup(PrecompilePlan? Contract)
             ? await LauncherPrecompile.RunPlanAsync(job, contract, token, progress, showConsole).ConfigureAwait(true)
             : await LauncherPrecompile.RunAsync(job, adapter!, settings, installed,
                 gamePaths.GameExePath(), token, progress, showConsole).ConfigureAwait(true);
-        token.ThrowIfCancellationRequested();
+        session.Check();
         string cacheDir = precompileResult.CacheDir;
         string exitText = precompileResult.ExitCode is { } code
             ? code.ToString(CultureInfo.InvariantCulture)
@@ -105,10 +106,15 @@ internal sealed record ShaderWarmup(PrecompilePlan? Contract)
         // 退出码写进日志：以前端口自己报错退出 0，我们当成功，界面上什么都不留。
         job.Log($"预编译进程退出码 {exitText}（缓存 {cacheDir}）", "info");
         if (!precompileResult.Ok) return precompileResult;
-        LauncherPrecompile.RecordCompletion(precompileResult, settings, installed,
-            cacheDir.Length > 0 ? cacheDir : targetCacheDir, stageStartedAt,
-            (line, level) => job.Log(line, level), contract);
-        if (!writes.PersistPrecompile(settings, repo, true))
+        session.Check();
+        if (!completion.CommitWithMarkers(draft =>
+        {
+            var publish = LauncherPrecompile.RecordCompletion(precompileResult, draft, installed,
+                cacheDir.Length > 0 ? cacheDir : targetCacheDir, stageStartedAt,
+                (line, level) => job.Log(line, level), contract);
+            session.Check();
+            return publish;
+        }))
             job.Log("无法保存预编译完成记录", "warn");
         return precompileResult;
     }

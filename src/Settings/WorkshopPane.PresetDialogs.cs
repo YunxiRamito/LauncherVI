@@ -381,7 +381,7 @@ public sealed partial class WorkshopPane
         void Update(int count)
         {
             if (dialog is null) return;
-            dialog.IsPrimaryButtonEnabled = count > 0 && !GameSettingsSession.IsRunning;
+            dialog.IsPrimaryButtonEnabled = count > 0 && !_access.Game.IsRunning;
             dialog.PrimaryButtonText = $"{verb} ({count})";
         }
         var (selected, move) = PickPresetSettings(rows, preview, false, Update);
@@ -413,18 +413,18 @@ public sealed partial class WorkshopPane
         };
         void RefreshRunningState()
         {
-            pin.IsEnabled = canPin && !GameSettingsSession.IsRunning;
-            runningNotice.Visibility = GameSettingsSession.IsRunning ? Visibility.Visible : Visibility.Collapsed;
+            pin.IsEnabled = canPin && !_access.Game.IsRunning;
+            runningNotice.Visibility = _access.Game.IsRunning ? Visibility.Visible : Visibility.Collapsed;
             Update(selected.Count);
         }
         RefreshRunningState();
-        GameSettingsSession.Changed += RefreshRunningState;
+        _access.Game.Changed += RefreshRunningState;
         try
         {
             if (await ShowPresetDialogAsync(dialog) != ContentDialogResult.Primary || selected.Count == 0) return;
         }
-        finally { GameSettingsSession.Changed -= RefreshRunningState; }
-        if (GameSettingsSession.IsRunning)
+        finally { _access.Game.Changed -= RefreshRunningState; }
+        if (_access.Game.IsRunning)
         {
             _presetNotice = P("GameRunning");
             return;

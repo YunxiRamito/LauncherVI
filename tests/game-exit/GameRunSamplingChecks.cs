@@ -30,6 +30,87 @@ internal static class GameRunSamplingChecks
             }
         }
 
+        foreach (bool fail in new[] { false, true })
+        {
+            var old = sessions.Begin(new() { RepositoryId = "delayed" });
+            old.AttachGame(new Process(), 1);
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var delayed = new GameRunSampling(old, modules.GameLaunch, async _ =>
+            {
+                await gate.Task;
+                if (fail) throw new IOException();
+                if (old.TryWatch()) old.Finish(0);
+            });
+            int fallback = 0;
+            Task Watch(LaunchSessions.Attempt owner)
+            {
+                fallback++;
+                if (owner.TryWatch()) owner.Finish(null);
+                return Task.CompletedTask;
+            }
+            var first = delayed.ObserveExitAsync(true);
+            var cleanup = GameRunSampling.EnsureWatcherAsync(modules.GameLaunch, old, Watch, delayed);
+            check(!cleanup.IsCompleted && fallback == 0, "do not race a pending observer");
+            var next = sessions.Begin(new() { RepositoryId = "next" });
+            next.AttachGame(new Process(), 2);
+            gate.SetResult();
+            await Task.WhenAll(first, cleanup).WaitAsync(Deadline);
+            await GameRunSampling.EnsureWatcherAsync(modules.GameLaunch, old, Watch, delayed);
+            check(old.Watching && fallback == (fail ? 1 : 0) && sessions.Active == next && !next.Watching,
+                $"delayed observer cannot take over the next session, failure={fail}");
+            next.Finish(0);
+        }
+
+        {
+            var faults = new List<string>();
+            using var stopping = new ModuleManager(error => faults.Add(error.ToString()!));
+            var owned = new LaunchSessions(TimeProvider.System, _ => { }, _ => { },
+                _ => throw new IOException(), _ => { });
+            var wrapper = owned.Begin(new() { RepositoryId = "wrapper" });
+            wrapper.AttachWrapper(new Process());
+            stopping.RequestStop();
+            await GameRunSampling.EnsureWatcherAsync(stopping.GameLaunch, wrapper, owner =>
+            {
+                if (owner.TryWatch()) owner.Finish(null);
+                throw new IOException();
+            });
+            check(wrapper.Watching && owned.Active == null && faults.Count == 2,
+                "shutdown isolates both abort and synchronous watcher errors");
+        }
+
+        foreach (string scenario in new[] { "early", "replaced", "cancel", "directory", "dismiss", "normal" })
+        {
+            using var replay = new Replay(0);
+            using var cancellation = new CancellationTokenSource();
+            int observations = 0, writes = 0, minimized = 0;
+            bool current = true;
+            var sample = new GameRunSampling(replay.Attempt, replay.Modules.GameLaunch, _ =>
+            {
+                observations++;
+                return Task.CompletedTask;
+            });
+            try
+            {
+                await sample.CompleteStartupAsync(scenario == "early", () => current, () =>
+                {
+                    writes++;
+                    if (scenario == "directory") throw new IOException();
+                }, async () =>
+                {
+                    await Task.Yield();
+                    if (scenario == "replaced") current = false;
+                    if (scenario == "cancel") cancellation.Cancel();
+                    if (scenario == "dismiss") throw new InvalidOperationException();
+                }, () => minimized++, cancellation.Token);
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+            finally { await sample.ObserveExitAsync(false); }
+            check(observations == 1 && sample.PreparationCompleted == (scenario != "cancel") &&
+                writes == (scenario == "early" ? 0 : 1) &&
+                minimized == (scenario is "early" or "replaced" or "cancel" ? 0 : 1),
+                $"startup completion observes once and checks current process: {scenario}");
+        }
+
         foreach (var (code, prepared, forced) in new[] { (0, true, false), (0, false, false), (1, false, false),
             (1, false, true), (1, true, false) })
         {
@@ -62,7 +143,7 @@ internal static class GameRunSamplingChecks
             gate.SetResult();
             await Task.WhenAll(watcher, sampler, run.Attempt.LocalMetrics).WaitAsync(Deadline);
             var actual = await sampling.Outcome;
-            check(actual.ExitCode == code && actual.ForceStopped == forced && !GameSettingsSession.IsRunning,
+            check(actual.ExitCode == code && actual.ForceStopped == forced && !sessions.Game.IsRunning,
                 "the child exit and actual stop intent win even if preparation was cancelled");
             check(retried == (prepared && code != 0 && !forced) && (!retried || publishedBeforeRetry),
                 "an interrupted preparation never restarts, an eligible retry settles the first sampler");
@@ -82,7 +163,7 @@ internal static class GameRunSamplingChecks
             });
             await sampling.ObserveExitAsync(preparationCompleted: false).WaitAsync(Deadline);
             check(await sampling.Outcome.WaitAsync(Deadline) is { ExitCode: null, ForceStopped: false }
-                && !GameSettingsSession.IsRunning, "stopping still releases the game and settles a cancelled wait");
+                && !sessions.Game.IsRunning, "stopping still releases the game and settles a cancelled wait");
         }
 
         foreach (string path in new[] { "accepted", "refused", "shutdown", "failed write", "no metrics" })

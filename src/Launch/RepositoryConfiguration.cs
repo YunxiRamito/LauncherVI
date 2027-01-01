@@ -47,8 +47,9 @@ internal sealed class RepositoryConfiguration(InstalledBuild target, RepositoryV
         var resolved = LauncherVersionContract.ResolveSettings(version, context);
         _environment = LauncherVersionContract.BuildLaunchEnvironment(version, context, resolved);
         _batch = new OptionalExtraBatch(transfers, _scope, text, access.Read, _port, version, context);
-        Items = await _batch.ScanAsync(_owner, resolved, target, null, token);
+        Items = await _batch.ScanAsync(_owner, resolved, target, null, token, () => !IsStale);
         token.ThrowIfCancellationRequested();
+        if (IsStale) return false;
         CheckedIds = _scope.Restore(_owner, target.Repo, Items, text.Language) ?? [];
         return true;
     }
@@ -68,8 +69,10 @@ internal sealed class RepositoryConfiguration(InstalledBuild target, RepositoryV
         var ids = selected.Select(item => item.Extra.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (!_scope.RememberExtraChoice(target.Repo, selected, Items.Where(i => !ids.Contains(i.Extra.Id)).ToArray()))
             return text.Get("repoConfigSaveFailed");
+        if (!current()) return text.Get("repoConfigChanged");
         if (selected.Count == 0) return null;
-        var (hint, warning) = await _batch.InstallAsync(job, selected, _environment, status, token);
+        var (hint, warning) = await _batch.InstallAsync(job, selected, _environment, current, status, token);
+        if (!current()) return text.Get("repoConfigChanged");
         if (hint != null || warning != null) return hint ?? warning;
         return _batch.Mods?.Transfers.Any(transfer => transfer.Warnings.Count > 0) == true
             ? text.Get("repoConfigFailed") : null;

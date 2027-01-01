@@ -23,13 +23,8 @@ public sealed partial class MainWindow
             Func<string?> route = static () => null;
             if (repo is not null && settings.FindInstalled(repo) is { } installed)
             {
-                if (completedPlan is not null)
-                {
-                    var environment = new Dictionary<string, string>(completedPlan.Env, StringComparer.OrdinalIgnoreCase);
-                    route = () => LauncherSaves.ResolveRuntimeSavesDir(environment, LauncherPaths.DataDir);
-                }
-                else
-                    route = GameLaunchPlanner.PreviewSaveRoute(settings, installed, _repositories.AdapterFor(repo),
+                route = completedPlan is not null ? GameLaunchPlanner.CompletedSaveRoute(completedPlan)
+                    : GameLaunchPlanner.PreviewSaveRoute(settings, installed, _repositories.AdapterFor(repo),
                         VersionFor(repo, installed.Version), ActiveRepositoryCatalog);
             }
             return _continueSave.RefreshAsync(_settingsSession, Selected,
@@ -42,16 +37,11 @@ public sealed partial class MainWindow
         });
     }
 
-    private bool CanPickHomeSave()
-    {
-        if (_launchInFlight || _inlineLaunchLoading || _launchLoadingScreenOpen || GameSettingsSession.IsRunning ||
-            LaunchButtonNeedsGameDirectory()) return false;
-        string? repo = SelectedRepository;
-        if (string.IsNullOrWhiteSpace(repo) || repo == CustomRepositoryId) return false;
-        var installed = _settingsSession.Current.FindInstalled(repo);
-        string wanted = RepositoryPickerPanel.SelectedVersion;
-        return installed is not null && BlockedLaunchVersion(repo, wanted) is null && RepositoryInstallAction(installed, wanted) is null;
-    }
+    private bool CanPickHomeSave() => LaunchRequest.CanContinue(
+        new(SelectedRepository, RepositoryPickerPanel.SelectedVersion), CustomRepositoryId,
+        _launchInFlight || _inlineLaunchLoading || _launchLoadingScreenOpen || _settingsSession.Game.IsRunning,
+        _settingsSession.Current, LaunchButtonNeedsGameDirectory,
+        (repo, version) => BlockedLaunchVersion(repo, version) != null);
 
     private string SlotLabel(SaveSlot slot) => slot.IsAutosave
         ? _text.Get("continueSaveAutosave")
@@ -81,7 +71,7 @@ public sealed partial class MainWindow
         AutomationProperties.SetItemStatus(SavePickerButton, summary);
         if (_frameAnchor == SavePickerButton && !_frameClosing && FramePreview.Visibility == Visibility.Visible)
             DisplayFramePreview();
-        SavePickerButton.IsEnabled = !_launchInFlight && !GameSettingsSession.IsRunning;
+        SavePickerButton.IsEnabled = !_launchInFlight && !_settingsSession.Game.IsRunning;
         if (SavePickerPanel.IsOpen) FillSavePicker();
         _spatialCentersValid = false;
     }
@@ -95,10 +85,10 @@ public sealed partial class MainWindow
 
     private void SavePickerButton_Click(object sender, RoutedEventArgs args)
     {
-        if (MainInteractionBlocked || _launchInFlight || GameSettingsSession.IsRunning || !SavePickerButton.IsLoaded) return;
+        if (MainInteractionBlocked || _launchInFlight || _settingsSession.Game.IsRunning || !SavePickerButton.IsLoaded) return;
         HideFramePreview();
         if (_pickerPalettePending) ApplyRepositoryPickerPalette(_shellPalette, _highContrast);
-        SavePickerPanel.SetCloudFeedback(_cloudSignInPending ? _text.Get("accountWaiting") : "");
+        SavePickerPanel.SetCloudFeedback(_cloud.SigningIn ? _text.Get("accountWaiting") : "");
         FillSavePicker();
         PlayThemeSound("selected");
         SavePickerPanel.Show(!ShellMotion || _reduceMotion);

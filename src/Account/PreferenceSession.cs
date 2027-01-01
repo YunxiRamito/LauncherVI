@@ -9,25 +9,33 @@ namespace LauncherVI;
 internal readonly record struct PreferenceScope(object Login, long Route, CancellationToken Network,
     LauncherSiteSource Source, bool Automatic)
 {
-    internal static PreferenceScope Capture(LauncherSessionState.Snapshot account, OnlineStatusSnapshot status)
-    {
-        var site = LauncherConnectionRuntime.SiteRouteDecision;
-        return new(account.Login, status.AccountRouteVersion, LauncherOnlineStatus.NetworkToken,
-            site.EffectiveSource, site.Automatic);
-    }
+    internal static PreferenceScope Capture(LauncherSessionState.Snapshot account, OnlineStatusSnapshot status,
+        CancellationToken network, (LauncherSiteSource Source, bool Automatic) site) =>
+        new(account.Login, status.AccountRouteVersion, network, site.Source, site.Automatic);
+}
+
+internal sealed record PreferenceAccess(
+    Func<LauncherSessionState.Snapshot> Session, Func<OnlineStatusSnapshot> Routing,
+    Func<OnlineStatusSnapshot> Status, Func<CancellationToken> Network,
+    Func<(LauncherSiteSource Source, bool Automatic)> Site,
+    Func<PreferenceSession, CancellationToken, Task<LauncherAccountPreferencesResponse>> Read,
+    Func<PreferenceSession, string, string[]?, CancellationToken, Task<LauncherPreferenceSaveResponse>> Save)
+{
+    internal PreferenceScope Capture(LauncherSessionState.Snapshot account, OnlineStatusSnapshot route) =>
+        PreferenceScope.Capture(account, route, Network(), Site());
 }
 
 // Pin the initial request, retries and read-back to one login. Renewals keep that identity.
-internal readonly record struct PreferenceSession(LauncherSessionState.Snapshot Account, PreferenceScope Scope)
+internal readonly record struct PreferenceSession(LauncherSessionState.Snapshot Account, PreferenceScope Scope, PreferenceAccess Access)
 {
     internal bool Current
     {
         get
         {
-            var route = LauncherOnlineStatus.Current;
-            var active = LauncherAccountClient.CurrentSession;
+            var route = Access.Status();
+            var active = Access.Session();
             return !Scope.Network.IsCancellationRequested && !route.ManualOffline && !route.AccountsDisabled &&
-                Account.Token is not null && active.Token is not null && Scope == PreferenceScope.Capture(active, route);
+                Account.Token is not null && active.Token is not null && Scope == Access.Capture(active, route);
         }
     }
 

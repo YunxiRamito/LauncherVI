@@ -16,6 +16,48 @@ internal static partial class RepositoryDownloadRoutes
 
 internal static partial class Program
 {
+    private static async Task CheckWelcomePreviewsAsync()
+    {
+        int calls = 0, shown = 0;
+        using var client = new HttpClient(new RouteHandler(request =>
+        {
+            calls++;
+            var path = request.RequestUri!.AbsolutePath;
+            return new()
+            {
+                RequestMessage = path == "/redirect" ? new(HttpMethod.Get, "https://other.invalid/art") : request,
+                Content = new ByteArrayContent(new byte[path == "/large" ? 2097153 : 12])
+            };
+        }));
+        var previews = new WelcomeThemePreviews(() => client);
+        Task Show(Stream stream)
+        {
+            Assert(stream.Length == 12, "preview size");
+            shown++;
+            return Task.CompletedTask;
+        }
+        Task Load(string path, CancellationToken token = default) =>
+            previews.ShowAsync("test-art", "1", "https://example.invalid/" + path, Show, token);
+        await Load("redirect");
+        await Load("large");
+        await Load("cover");
+        await Load("cover");
+        Assert(calls == 3 && shown == 2, "preview origin, bounds and cache");
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var busy = Enumerable.Range(0, 3).Select(_ => previews.ShowAsync("test-art", "1",
+            "https://example.invalid/cover", _ => gate.Task, default)).ToArray();
+        using var stop = new CancellationTokenSource();
+        var waiting = Load("pending", stop.Token);
+        Assert(!waiting.IsCompleted && calls == 3, "three concurrent decodes");
+        stop.Cancel();
+        await AssertThrowsAsync<OperationCanceledException>(() => waiting, "cancel queued preview");
+        gate.SetResult();
+        await Task.WhenAll(busy);
+        await Load("pending");
+        Assert(calls == 4 && shown == 3, "preview slots recovered");
+        Console.WriteLine("PASS welcome preview origin, limits, cache and cancellation");
+    }
+
     private static void CheckWelcomeCovers()
     {
         const string prefix = "LauncherVI.ThemePreview.";
@@ -98,6 +140,72 @@ internal static partial class Program
         Console.WriteLine("PASS: new, interrupted, skipped, theme-only, scout-only, combined and repeat onboarding");
     }
 
+    private static async Task CheckSceneSyncAsync()
+    {
+        int closes = 0;
+        Task Close() { closes++; return Task.CompletedTask; }
+        await AssertThrowsAsync<IOException>(() => LauncherSceneSync.PreviewAsync(
+            () => throw new IOException(), Close, () => true, default), "preview attachment failure");
+        Assert(closes == 1, "failed preview returns to launcher");
+        using var cancel = new CancellationTokenSource();
+        var playing = LauncherSceneSync.PreviewAsync(() => Task.FromResult(true), Close, () => true, cancel.Token);
+        cancel.Cancel();
+        await playing;
+        bool current = true;
+        await LauncherSceneSync.PreviewAsync(() => { current = false; return Task.FromResult(false); },
+            Close, () => current, default);
+        Assert(closes == 1, "cancelled or superseded preview never closes another scene");
+        await LauncherSceneSync.PreviewAsync(() => Task.FromResult(false), Close, () => true, default);
+        Assert(closes == 2, "unavailable preview returns once");
+        var sync = new LauncherSceneSync();
+        var view = new LauncherSceneSync.Selection("a", true, true);
+        int errors = 0, calls = 0;
+        Task Run(Func<Task> hide, CancellationToken token = default) =>
+            sync.RefreshAsync(() => view, hide, _ => errors++, token);
+        await Run(() => throw new Exception());
+        Assert(sync.Deferred && sync.Applied == null, "covered scene deferred");
+        view = new(null, true, true);
+        await Run(() => throw new Exception());
+        Assert(!sync.Deferred, "reverted selection clears deferral");
+        view = new("b", false, true);
+        var gate = new TaskCompletionSource();
+        var pending = Run(() => gate.Task);
+        view = new("c", false, false);
+        await Run(() => throw new Exception());
+        gate.SetResult();
+        await pending;
+        Assert(sync.Applied == "c", "selection after hide wins");
+        view = new("d", false, true);
+        using var stop = new CancellationTokenSource();
+        await Run(() => { stop.Cancel(); return Task.CompletedTask; }, stop.Token);
+        Assert(sync.Applied == "c", "close while hiding ignores completion");
+        await Run(async () =>
+        {
+            if (++calls == 1)
+            {
+                view = new("e", false, true);
+                await Run(() => throw new Exception());
+                throw new IOException();
+            }
+        });
+        Assert(sync.Applied == "e" && calls == 2 && errors == 1, "retry queued switch");
+        view = new(null, true, true);
+        await Run(() => Task.CompletedTask);
+        Assert(sync.Applied == null && !sync.Deferred, "removal while covered");
+        view = new("f", false, true);
+        calls = 0;
+        await AssertThrowsAsync<IOException>(() => Run(async () =>
+        {
+            calls++;
+            await Run(() => throw new Exception());
+            throw new IOException();
+        }), "repeated scene failure");
+        Assert(sync.Applied == null && calls == 2 && errors == 2, "bounded retries preserve signature");
+        await Run(() => Task.CompletedTask);
+        Assert(sync.Applied == "f", "fresh request after repeated failure");
+        Console.WriteLine("PASS scene switch, deferral, cancellation and retry");
+    }
+
     private static async Task<int> Main(string[] args)
     {
         var testRoot = Path.Combine(Environment.GetEnvironmentVariable("GTAVI_TMP") ?? AppContext.BaseDirectory,
@@ -122,6 +230,7 @@ internal static partial class Program
                 return 0;
             CheckWelcomePlan();
             CheckWelcomeCovers();
+            await CheckWelcomePreviewsAsync();
             await CheckWelcomeThemeAsync(testRoot);
             if (args.Contains("--welcome"))
                 return 0;
@@ -146,6 +255,28 @@ internal static partial class Program
 
             var package = Path.Combine(testRoot, "small.vitheme");
             CreateSmallPackage(package);
+            foreach (string mode in new[] { "success", "caller", "closed", "stale" })
+            {
+                Environment.SetEnvironmentVariable("LAUNCHER_THEME_DIR", Path.Combine(testRoot, "import-" + mode));
+                var catalog = new ThemeCatalogSession();
+                using var lifetime = new CancellationTokenSource();
+                using var request = new CancellationTokenSource();
+                var result = await catalog.InstallAsync(package, id =>
+                {
+                    Assert(id == "store-space-test", "forget committed theme");
+                    if (mode == "caller") request.Cancel();
+                    if (mode == "closed") lifetime.Cancel();
+                }, async scan =>
+                {
+                    var snapshot = await scan;
+                    if (mode == "stale") await catalog.ScanAsync(default);
+                    return catalog.Publish(snapshot, lifetime.Token);
+                }, lifetime.Token, request.Token);
+                Assert((result != null) == (mode == "success"), "installation receipt " + mode);
+                Assert(catalog.Current.Packs.Count == (mode is "success" or "caller" ? 1 : 0),
+                    "catalog catch-up " + mode);
+            }
+            Console.WriteLine("PASS committed theme import, caller cancellation, close and stale scan");
             var storePath = Path.Combine(testRoot, "store");
             Environment.SetEnvironmentVariable("LAUNCHER_THEME_DIR", storePath);
             var store = new LauncherThemePackStore();
@@ -422,7 +553,97 @@ internal static partial class Program
             CheckExtractionLeases(testRoot);
             Environment.SetEnvironmentVariable("LAUNCHER_THEME_DIR", storePath);
 
-            Assert(store.Uninstall(installed.Id), "installed package uninstalls");
+            var confirmed = store.LoadInstalled().Single(item => item.Id == installed.Id);
+            string currentManifest = Path.Combine(confirmed.RootPath, "theme.json");
+            File.AppendAllText(currentManifest, " ");
+            AssertThrows<LauncherThemePackStoreException>(() => store.Uninstall(installed.Id, confirmed: confirmed),
+                "changed manifest rejects stale removal");
+            var replacement = store.LoadInstalled().Single(item => item.Id == installed.Id);
+            {
+                LauncherThemePackIncompatibility[] blocked = [new("first", "First", "9"), new("second", "Second", "9")];
+                int attempts = 0, forgotten = 0, failures = 0;
+                var selection = new[] { "first", "second" };
+                var partial = await ThemeRemoval.RunAsync(selection, [], blocked, (id, item, pack, _) =>
+                {
+                    attempts++;
+                    if (id == "first") throw new IOException();
+                    return Task.FromResult(item == blocked[1] && pack == null);
+                }, () => true, _ => false, _ => forgotten++, _ => failures++, default);
+                Assert(partial.Removed == 1 && attempts == 2 && forgotten == 1 && failures == 1, "partial uninstall");
+                foreach (bool shutdown in new[] { false, true })
+                {
+                    using var stop = new CancellationTokenSource();
+                    attempts = forgotten = 0;
+                    bool current = true;
+                    var stale = await ThemeRemoval.RunAsync(selection, [], blocked, (_, _, _, _) =>
+                    {
+                        attempts++;
+                        if (shutdown) stop.Cancel(); else current = false;
+                        return Task.FromResult(true);
+                    }, () => current, _ => false, _ => forgotten++, _ => failures++, stop.Token);
+                    Assert(stale.State == ThemeRemoval.Status.Stale && attempts == 1 && forgotten == 0,
+                        "stop or replacement suppresses stale completion");
+                }
+                Console.WriteLine("PASS batch uninstall, partial failure, stale inventory and shutdown");
+            }
+            await CheckSceneSyncAsync();
+            var session = new ThemeCatalogSession();
+            var earlier = session.ScanAsync(default);
+            var latest = await session.ScanAsync(default);
+            Assert(!session.IsCurrent(await earlier, default) && session.IsCurrent(latest, default),
+                "scan request order wins over observation order");
+            Assert(!session.Publish(latest, new CancellationToken(true)) && session.Publish(latest, default) &&
+                !session.Publish(await earlier, default) && !session.Publish(latest, default) &&
+                ReferenceEquals(session.Current, latest), "only latest catalog published once");
+            Assert(await session.RemovePluginThemeAsync(replacement.Id.ToUpperInvariant(), id => id == replacement.Id,
+                default) is null && Directory.Exists(replacement.RootPath), "busy theme retained");
+            Assert(!session.IsCurrent(latest, new CancellationToken(true)) &&
+                !new ThemeInventory(0, false, [], []).Missing(installed.Id) &&
+                !new ThemeInventory(0, true, [], [new(installed.Id, "Blocked", "9")]).Missing(installed.Id) &&
+                new ThemeInventory(0, true, [], []).Missing(installed.Id), "only a complete scan proves removal");
+            try
+            {
+                await store.UninstallAsync(confirmed, default);
+                throw new Exception("worker removed replacement");
+            }
+            catch (LauncherThemePackStoreException) { }
+            using var cancelRemoval = new CancellationTokenSource();
+            var gate = typeof(LauncherThemePackStore).GetProperty("SyncRoot",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(store)!;
+            using (var stop = new CancellationTokenSource())
+            {
+                Task<bool>? worker = null;
+                Task<(ThemeRemoval.Status State, int Removed)> batch;
+                lock (gate)
+                {
+                    batch = ThemeRemoval.RunAsync([replacement.Id], [replacement], [], (id, blocked, pack, token) =>
+                        worker = store.UninstallAsync(id, blocked, pack, token), () => true, _ => false,
+                        _ => throw new Exception("canceled theme forgotten"), error => throw error, stop.Token);
+                    Assert(SpinWait.SpinUntil(() => worker?.Status == TaskStatus.Running, TimeSpan.FromSeconds(5)),
+                        "batch uninstall reaches busy theme store");
+                    stop.Cancel();
+                }
+                Assert(await batch.WaitAsync(TimeSpan.FromSeconds(5)) == (ThemeRemoval.Status.Stale, 0) &&
+                    Directory.Exists(replacement.RootPath), "canceled batch keeps the theme after waiting for the store lock");
+                Console.WriteLine("PASS batch uninstall canceled under store contention");
+            }
+            Task<bool> pendingRemoval;
+            lock (gate)
+            {
+                pendingRemoval = store.UninstallAsync(replacement, cancelRemoval.Token);
+                Assert(SpinWait.SpinUntil(() => pendingRemoval.Status == TaskStatus.Running, TimeSpan.FromSeconds(5)),
+                    "worker reaches busy theme store without blocking caller");
+                cancelRemoval.Cancel();
+            }
+            try
+            {
+                await pendingRemoval.WaitAsync(TimeSpan.FromSeconds(5));
+                throw new Exception("canceled removal completed");
+            }
+            catch (OperationCanceledException) when (cancelRemoval.IsCancellationRequested) { }
+            Console.WriteLine("PASS scan ordering, incompatible theme retention and cancellation during store contention");
+            Assert(Directory.Exists(replacement.RootPath), "replacement survives stale and canceled requests");
+            Assert(await store.UninstallAsync(replacement, default), "fresh confirmation removes replacement");
             Console.WriteLine("PASS exact HRESULT classification and transient move policy");
             Console.WriteLine("PASS capacity boundary and small-package install/reload/uninstall");
             Console.WriteLine("PASS transactional theme upgrade, ID/resource validation and swap recovery");
@@ -680,8 +901,46 @@ internal static partial class Program
         await AssertThrowsAsync<LauncherThemeDownloadException>(() => Install(), "a failed second pack is isolated");
         Assert(store.LoadInstalled().Single().Id == "vi-classic", "the first installation survives");
         handler.BadHash = false;
-        await Install();
-        Assert(store.LoadInstalled().Select(p => p.Id).Order().SequenceEqual(new[] { "second", "vi-classic" }) &&
+        var secondEntry = (await client.FetchAsync(default)).Packs.Single();
+        byte[] secondBytes = handler.Package;
+        CreatePackage(second, "third", "Third", "intro.webp", "loop.webp");
+        handler.Id = "third";
+        handler.Package = File.ReadAllBytes(second);
+        var thirdEntry = (await client.FetchAsync(default)).Packs.Single();
+        var retry = new WelcomeThemeBatch(client, store, cache, [secondEntry, thirdEntry]);
+        int failures = 0;
+        Assert(!await retry.DownloadAsync(bytes, (_, _) => throw new Exception("canceled work"), (_, _) => failures++,
+            new CancellationToken(true)), "canceled welcome batch stops");
+        Assert(await retry.DownloadAsync(bytes, (_, _) => { }, (_, _) => failures++, default)
+            && failures == 1 && retry.Pending.Single().Id == "second" &&
+            store.LoadInstalled().Any(p => p.Id == "third"), "bad second pack does not block third");
+        int refreshes = 0;
+        bool active = true;
+        Task<bool> Refresh() { refreshes++; return Task.FromResult(true); }
+        Task<bool> Skip() => Task.FromResult(false);
+        Task<bool> Done() => Task.FromResult(true);
+        bool Installed(string id) => id == "third";
+        Assert(await retry.RunAsync("third", Skip, Refresh, _ => throw new Exception(), Installed, () => active) is null
+            && refreshes == 1, "cancel refreshes completed installs without applying");
+        Assert(await retry.RunAsync("third", Done, Skip, _ => throw new Exception(), Installed, () => active) is null,
+            "failed inventory blocks apply");
+        Assert(await retry.RunAsync("third", Done, Refresh, _ => Skip(), Installed, () => active) == "third",
+            "declining retry keeps successful selection");
+        Assert(await retry.RunAsync("third", Done, Refresh, _ => { active = false; return Done(); }, Installed,
+            () => active) is null, "late retry rejected");
+        active = true;
+        var prompt = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstRun = retry.RunAsync("third", Done, Refresh, _ => prompt.Task, Installed, () => active);
+        Assert(await retry.RunAsync("third", () => throw new Exception(), Refresh, _ => Skip(), Installed, () => active)
+            is null, "concurrent welcome flow rejected");
+        prompt.SetResult(false);
+        Assert(await firstRun == "third", "original request remains active");
+        handler.Package = secondBytes;
+        int attempts = 0;
+        Assert(await retry.RunAsync(null, () => retry.DownloadAsync(bytes, (_, _) => attempts++, (_, _) => failures++, default),
+            Refresh, _ => Skip(), _ => throw new Exception(), () => active) is null &&
+            attempts == 1 && failures == 1 && retry.Pending.Count == 0, "download only retries failed item without applying");
+        Assert(store.LoadInstalled().Select(p => p.Id).Order().SequenceEqual(new[] { "second", "third", "vi-classic" }) &&
                new LauncherThemeInstallRecords(Path.Combine(cache, "installed.json")).Version("second") == "test",
             "retry installs only the selected second pack");
         Console.WriteLine("PASS welcome theme selection, partial failure, retry, version and cache cleanup");

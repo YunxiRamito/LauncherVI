@@ -15,7 +15,10 @@ public sealed partial class MainWindow
         !ShellInteractionBlocked && (!PreferencesPane.IsOpen || PreferencesPane.IsOpenAndActive)
         && !PreferencesPane.HasOpenTransientPopup && !HasOtherOpenContentDialog();
 
-    private async void OpenCommandPalette()
+    private void OpenCommandPalette() =>
+        _ = _modules.Core.RunAsync("OpenCommandPalette", OpenCommandPaletteAsync);
+
+    private async Task OpenCommandPaletteAsync()
     {
         if (_commandPaletteOpen) return;
         try

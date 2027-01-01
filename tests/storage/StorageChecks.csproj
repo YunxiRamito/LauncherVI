@@ -15,4 +15,5 @@
     <Compile Include="../../src/Engine/LauncherPrecompile.Caches.cs" Link="LauncherPrecompile.Caches.cs" />
     <Compile Include="../../src/Engine/LauncherPipelineWarmup.cs" Link="LauncherPipelineWarmup.cs" />
   </ItemGroup>
+  <ItemGroup><Compile Include="../../src/Engine/CrashDumpMaintenance.cs" /></ItemGroup>
 </Project>

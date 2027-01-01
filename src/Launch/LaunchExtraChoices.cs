@@ -18,6 +18,24 @@ internal sealed class LaunchExtraChoices(Func<string, Action<Dictionary<string, 
         _scannedBuilds = _scannedBuilds,
     };
 
+    internal Task<string> InstallManagedAsync(LauncherPortOperation ports, LauncherSettings settings,
+        RepositoryCatalog? catalog, string repo, string build, string extraId, Func<bool> busy,
+        Func<bool> active, Func<ManagedExtraPlan?> selected,
+        Func<ManagedExtraPlan, Func<bool>, CancellationToken, Task<bool>> confirm, Action quota, CancellationToken token) =>
+        ManagedExtraRequest.RunAsync(ports, repo, build, extraId, busy, active, selected,
+            () => (settings.EffectivePortsDir, settings.FindInstalled(repo)?.Exe),
+            async () =>
+            {
+                var local = await LauncherRepositoryInstall.FindVerifiedLocalAsync(
+                    catalog, settings, repo, build, token);
+                return (local?.Directory, local?.FileName);
+            }, confirm, ManagedExtraInstaller.InstallAsync,
+            plan =>
+            {
+                if (ExtraState(settings, repo, extraId) != plan.InstalledState)
+                    MarkExtraState(repo, extraId, plan.InstalledState);
+            }, quota, token);
+
     internal bool TryScanWorkshop(LauncherSettings settings, InstalledBuild build, bool deploying, bool hasPending)
     {
         if (!deploying)
@@ -33,10 +51,12 @@ internal sealed class LaunchExtraChoices(Func<string, Action<Dictionary<string, 
     private string TempExtraSkipKey(string repo, string id) => $"{repo}\0{_scope}{id}";
     private string StateId(string id) => _scope.Length == 0 ? id : "build." + _scope + id;
 
+    internal string ExtraStateKey(string id) => RepositoryExtras.StateKey(StateId(id));
+
     internal string ExtraState(LauncherSettings settings, string repo, string id)
     {
         var values = settings.LaunchProfileFor(repo);
-        return values.GetValueOrDefault(RepositoryExtras.StateKey(StateId(id)))
+        return values.GetValueOrDefault(ExtraStateKey(id))
             ?? values.GetValueOrDefault(RepositoryExtras.StateKey(id)) ?? "";
     }
 
@@ -140,7 +160,7 @@ internal sealed class LaunchExtraChoices(Func<string, Action<Dictionary<string, 
         if (!editExtras(repo, values =>
         {
             foreach ((string id, string state) in updates)
-                values[RepositoryExtras.StateKey(StateId(id))] = state;
+                values[ExtraStateKey(id)] = state;
         })) LauncherLog.Write("launch", "未能保存组件状态，下次启动时重新检查。");
     }
 

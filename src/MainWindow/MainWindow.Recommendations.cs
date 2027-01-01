@@ -102,7 +102,7 @@ public sealed partial class MainWindow
     {
         var links = DbGrid(1, 1);
         DbPlace(links, RecommendationButton("BrowseRepo", "ScoutBrowseRepo", () =>
-            _ = ShowRecommendedRepositoryAsync(repo)), 0);
+            _ = _modules.Repository.RunAsync("ShowRecommendedRepository", () => ShowRecommendedRepositoryAsync(repo))), 0);
         DbPlace(links, RecommendationButton("PredictGraphics", "ScoutRepoGraphics", () =>
             OpenGraphicsEstimate(repo)), 1);
         DatabaseBody.Children.Add(links);

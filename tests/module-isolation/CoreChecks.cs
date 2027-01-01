@@ -40,6 +40,25 @@ internal static class CoreChecks
         check(faults.Count == 4 && faults.All(f => !f.ToString().Contains("sensitive value")) &&
             host.Account.Health.Failures == 0, "faults are attributed to recipients without exception text");
         CheckNestedEvents(check);
+        await CheckDashboardAsync(check);
+        foreach (bool failProbe in new[] { true, false })
+        {
+            using var window = new ModuleManager(_ => throw new IOException());
+            var closed = new ModuleEvent<EventArgs>();
+            int completed = 0;
+            void Receive(bool fail)
+            {
+                if (fail) throw new IOException();
+                completed++;
+            }
+            closed.Subscribe(window.Connection, "settings.stop-probe", _ => Receive(failProbe));
+            closed.Subscribe(window.Core, "settings.restore", _ => Receive(!failProbe));
+            closed.Subscribe(window.GameLaunch, "settings.availability", _ => completed++);
+            closed.Publish(EventArgs.Empty);
+            window.Dispose();
+            closed.Publish(EventArgs.Empty);
+            check(completed == 2, $"settings close isolates connection and shell and stops delivery, failProbe={failProbe}");
+        }
         var before = host.Snapshot();
         var ongoing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var completion = host.Update.RunAsync("refresh", () => ongoing.Task);
@@ -66,6 +85,42 @@ internal static class CoreChecks
         signal.Subscribe(next.Save, "refresh", _ => starts++);
         signal.Publish(3);
         check(starts == 0 && next.Snapshot().All(m => m.Failures == 0), "reentrant stop cuts off delivery without leaking window state");
+    }
+
+    private static async Task CheckDashboardAsync(Action<bool, string> check)
+    {
+        var fault = new TaskCompletionSource<ModuleFault>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var window = new ModuleManager(error => fault.TrySetResult(error));
+        var refresh = new DashboardRefresh(window.Widgets);
+        var values = new List<string?>();
+        var old = new TaskCompletionSource<string>();
+        var first = refresh.RunAsync(token =>
+        {
+            token.Register(() => throw new IOException());
+            return old.Task;
+        }, values.Add);
+        await refresh.RunAsync(_ => Task.FromResult("current"), values.Add);
+        old.SetResult("stale");
+        await first;
+        var error = await fault.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        check(values.SequenceEqual(["current"]) && error.Module == ModuleId.Widgets,
+            "dashboard ignores superseded data and isolates cancellation faults");
+        await refresh.RunAsync(_ => Task.FromException<string>(new IOException()), values.Add);
+        check(values.SequenceEqual(["current", null]), "dashboard publishes offline state after fetch failure");
+        var pending = new TaskCompletionSource<string>();
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closing = refresh.RunAsync(token =>
+        {
+            token.Register(() => stopped.TrySetResult());
+            return pending.Task;
+        }, values.Add);
+        window.RequestStop();
+        check(await Task.WhenAny(stopped.Task, Task.Delay(2000)) == stopped.Task, "dashboard observes stop before disposal");
+        window.Dispose();
+        pending.SetResult("late");
+        await closing;
+        await refresh.RunAsync(_ => Task.FromResult("closed"), values.Add);
+        check(values.Count == 2, "dashboard rejects late refresh and work after close");
     }
 
     private static void CheckNestedEvents(Action<bool, string> check)

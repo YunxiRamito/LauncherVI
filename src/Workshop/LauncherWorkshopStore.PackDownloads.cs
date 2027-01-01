@@ -19,26 +19,29 @@ internal static partial class LauncherWorkshopStore
     // Launch and deployment already own the exclusive port lease. Only a fresh, explicitly
     // selected pack can use this path; publication still acquires the repository write lock.
     internal static Task<WorkshopOperationResult> InstallDeploymentPackUnderOperationAsync(WorkshopItem item,
-        ModTargetBuild target, string[]? selected, string language, CancellationToken cancellation)
+        ModTargetBuild target, string[]? selected, string language, CancellationToken cancellation,
+        Action<long, long>? report = null)
     {
         cancellation.ThrowIfCancellationRequested();
         if (!SupportsDeploymentPack(item, target) || selected is not { Length: > 0 } ||
             item.Pack!.Components.Any(c => c.Required && !selected.Contains(c.Id, StringComparer.OrdinalIgnoreCase)))
             return Task.FromResult(RepairChanged(language));
-        return InstallPackCoreAsync(item, target, null, selected, [], language, cancellation, underOperation: true);
+        return InstallPackCoreAsync(item, target, null, selected, [], language, cancellation, underOperation: true, report: report);
     }
 
     internal static Task<WorkshopOperationResult> InstallPackAsync(WorkshopItem item, ModTargetBuild target,
         WorkshopInstalledRecord? previous, IEnumerable<string> selected, IEnumerable<string> pinned,
         string language, CancellationToken cancellation, IEnumerable<string>? skip = null,
-        IEnumerable<string>? repair = null, bool repairOnly = false, bool keepInstalled = false) =>
+        IEnumerable<string>? repair = null, bool repairOnly = false, bool keepInstalled = false,
+        Action<long, long>? report = null) =>
         InstallPackCoreAsync(item, target, previous, selected, pinned, language, cancellation, false,
-            skip, repair, repairOnly, keepInstalled);
+            skip, repair, repairOnly, keepInstalled, report);
 
     private static async Task<WorkshopOperationResult> InstallPackCoreAsync(WorkshopItem item, ModTargetBuild target,
         WorkshopInstalledRecord? previous, IEnumerable<string> selected, IEnumerable<string> pinned,
         string language, CancellationToken cancellation, bool underOperation, IEnumerable<string>? skip = null,
-        IEnumerable<string>? repair = null, bool repairOnly = false, bool keepInstalled = false)
+        IEnumerable<string>? repair = null, bool repairOnly = false, bool keepInstalled = false,
+        Action<long, long>? report = null)
     {
         if (item.Pack is not { } pack || !PackSupportsBuild(item, target) || !LoadDeployedBuilds().Contains(target))
             return new(false, InvalidPackageNotice(language));
@@ -71,7 +74,6 @@ internal static partial class LauncherWorkshopStore
         var archives = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         long total = plan.Downloads.Sum(c => c.SizeBytes);
         long completed = 0;
-        var report = CurrentByteProgress.Value;
         try
         {
             foreach (var component in plan.Downloads)
@@ -81,8 +83,8 @@ internal static partial class LauncherWorkshopStore
                     component.Sha256, out var uri)) return new(false, InvalidPackageNotice(language));
                 string file = Path.Combine(stage.Root, $"{archives.Count}.zip");
                 long offset = completed;
-                using var scope = PushByteProgress((bytes, _) => report?.Invoke(offset + bytes, total));
-                var download = await DownloadAndVerifyAsync(uri!, file, component.Sha256, null,
+                var meter = new TransferProgress(null, (bytes, _) => report?.Invoke(offset + bytes, total));
+                var download = await DownloadAndVerifyAsync(uri!, file, component.Sha256, meter,
                     cancellation, null, language, component.SizeBytes).ConfigureAwait(false);
                 if (!download.Ok)
                     return new(false, $"{component.LocalizedTitle(language)} · {download.Error}");

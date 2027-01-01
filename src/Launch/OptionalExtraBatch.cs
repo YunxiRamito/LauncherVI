@@ -13,7 +13,7 @@ internal sealed class OptionalExtraBatch(LauncherUpdateCoordinator coordinator, 
 
     internal async Task<List<PendingRepositoryExtra>> ScanAsync(LauncherSettings settings,
         IReadOnlyDictionary<string, string> resolved, InstalledBuild? build, LauncherJob? job, CancellationToken token,
-        bool deploying = false)
+        Func<bool> active, bool deploying = false)
     {
         string repo = installed.Repo;
         var detectedDone = new List<(string Id, string State)>();
@@ -24,7 +24,8 @@ internal sealed class OptionalExtraBatch(LauncherUpdateCoordinator coordinator, 
         foreach (RepositoryExtra extra in version.Extras)
         {
             token.ThrowIfCancellationRequested();
-            if (extra.Required) continue;
+            if (!active()) return [];
+            if (extra.Required || RepositoryExtras.ShouldSkipForWindows(extra)) continue;
             // An offline repository snapshot may still advertise the former Workshop component.
             if (extra.Id.Equals(LauncherWorkshopStore.EmotesExtra, StringComparison.OrdinalIgnoreCase)) continue;
 
@@ -85,13 +86,19 @@ internal sealed class OptionalExtraBatch(LauncherUpdateCoordinator coordinator, 
             pending.Add(new PendingRepositoryExtra(extra, target, isSeedExtra, extraTitle, extraBody, extraBytes));
         }
 
+        token.ThrowIfCancellationRequested();
+        if (!active()) return [];
         if (job != null && staleLegacySkips.Count > 0)
             choices.ClearExtraStates(repo, staleLegacySkips);
+        if (!active()) return [];
         if (job != null && detectedDone.Count > 0)
             choices.MarkExtraStates(repo, detectedDone);
 
+        if (!active()) return [];
         if (build != null && (job == null || choices.TryScanWorkshop(settings, build, deploying, pending.Count > 0)))
-            Mods = await DeploymentMods.AddChoicesAsync(coordinator, settings, build, text, pending, token);
+            Mods = await LaunchExtraQueue.IncludeWorkshopAsync(pending,
+                staged => DeploymentMods.AddChoicesAsync(coordinator, settings, build, text, staged, token), active,
+                error => LauncherLog.Write("workshop", $"Optional choices unavailable ({error.GetType().Name})"), token);
         return pending;
     }
 
@@ -107,12 +114,13 @@ internal sealed class OptionalExtraBatch(LauncherUpdateCoordinator coordinator, 
 
     internal async Task<(string? Hint, string? Warnings)> InstallAsync(LauncherJob job,
         IReadOnlyList<PendingRepositoryExtra> selected, IReadOnlyDictionary<string, string> environment,
-        Action<string> status, CancellationToken token)
+        Func<bool> current, Action<string> status, CancellationToken token)
     {
-        var downloads = new LaunchExtraDownloads(coordinator, choices, text, read);
+        var downloads = new LaunchExtraDownloads(coordinator, choices, text, read, current);
         var hint = await downloads.InstallAsync(job, installed.Repo, installed, installed.ExePath,
             selected.Where(item => item.ModId == null).Select(item => (item.Extra, item.Target, item.Title)), environment, token);
-        if (hint != null || Mods == null || !selected.Any(item => item.ModId != null)) return (hint, null);
+        token.ThrowIfCancellationRequested();
+        if (!current() || hint != null || Mods == null || !selected.Any(item => item.ModId != null)) return (hint, null);
         return (null, await Mods.ApplyAsync(selected, status, token));
     }
 

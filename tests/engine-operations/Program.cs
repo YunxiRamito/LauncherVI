@@ -201,8 +201,8 @@ void TestShaderCleanup()
         PutSized(pruneRootC, $"shaders/f{i:00}.dxil", 10, now.AddDays(-20 + i));
     int stopChecks = 0;
     var stopped = LauncherShaderCleanup.PruneOldest([pruneRootC], maxBytes: 50, protectedPaths: null,
-        shouldStop: () => ++stopChecks >= 1);
-    // 每 16 个文件复查一次；第 16 个进来时发现该停，所以已删 15 个、剩 5 个。
+        shouldStop: () => ++stopChecks >= 16);
+    // 每个文件复查一次，第 16 个进来时发现该停，所以已删 15 个、剩 5 个。
     Check(stopped.Files == 15 && Directory.GetFiles(Path.Combine(pruneRootC, "shaders")).Length == 5,
         "auto-prune stops within one poll window when the caller asks it to");
 }
@@ -215,7 +215,7 @@ void Check(bool condition, string name)
     Console.WriteLine("PASS: " + name);
 }
 
-void TestGameDirectoryProbe()
+async Task TestGameDirectoryProbeAsync()
 {
     string box = Path.Combine(root, "game-dir-probe");
     Directory.CreateDirectory(box);
@@ -260,6 +260,48 @@ void TestGameDirectoryProbe()
     string twin = Path.Combine(outer, "copy");
     Directory.CreateDirectory(twin);
     File.WriteAllBytes(Path.Combine(twin, exe), [0]);
+    {
+        var flow = new LauncherVI.GameDirectorySelection();
+        var writes = new List<string?>();
+        bool Select(string? path) { writes.Add(path); return true; }
+        var pendingPick = new TaskCompletionSource<string?>();
+        var pendingSelection = flow.ChooseAsync(() => pendingPick.Task, () => true, Select, default);
+        Check(await flow.ChooseAsync(() => throw new InvalidOperationException(), () => true, Select, default) is null,
+            "game folder picker prevents reentry");
+        pendingPick.SetResult(ready);
+        await pendingSelection;
+        Check(writes.SequenceEqual([ready]), "game folder applied once");
+        await flow.ChooseAsync(() => Task.FromResult<string?>(outer), () => true, Select, default);
+        Check(writes.Count == 1, "ambiguous folder not persisted");
+        int checks = 0;
+        Check(await flow.ChooseAsync(() => Task.FromResult<string?>(ready), () => ++checks < 3, Select, default) is null
+            && writes.Count == 1, "late folder probe discarded");
+        using var stop = new CancellationTokenSource();
+        Check(await flow.ChooseAsync(() => { stop.Cancel(); return Task.FromResult<string?>(ready); },
+            () => true, Select, stop.Token) is null && writes.Count == 1, "folder cancellation prevents persistence");
+        var parent = Directory.CreateDirectory(Path.Combine(box, "single"));
+        string child = parent.CreateSubdirectory("唯一").FullName;
+        File.WriteAllBytes(Path.Combine(child, exe), [0]);
+        await flow.ChooseAsync(() => Task.FromResult<string?>(parent.FullName), () => true, Select, default);
+        Check(writes.SequenceEqual([ready, child]), "unique nested folder applied after cancellation");
+        var preview = new LauncherVI.GameDirectorySelection.Preview();
+        bool current = true;
+        async Task Preview(string? path) => await preview.ChooseAsync(flow, () => Task.FromResult(path),
+            () => true, () => current, _ => { }, default);
+        await Preview(parent.FullName);
+        Check(preview.Path == child && writes.Count == 2, "preview resolves child without saving");
+        await Preview(null);
+        Check(preview.Path == child, "picker cancellation retains preview");
+        current = false;
+        Check(!preview.Apply(Select) && writes.Count == 2, "obsolete preview cannot overwrite directory");
+        current = true;
+        await Preview(ready);
+        Check(!preview.Apply(_ => false) && preview.Path == ready, "rejected save retains preview");
+        Check(preview.Apply(Select) && !preview.Apply(Select) && writes.Count == 3, "confirmed preview applied once");
+        await Preview(ready);
+        await Preview(outer);
+        Check(preview.Path is null && !preview.Apply(Select), "ambiguous selection clears preview");
+    }
     Check(LauncherGameDirProbe.Inspect(outer).State == GameDirectoryState.Ambiguous,
         "two nested copies are reported as ambiguous instead of guessed");
 
@@ -683,7 +725,7 @@ try
         Console.WriteLine($"PASS: {passed} shader checks");
         return;
     }
-    TestGameDirectoryProbe();
+    await TestGameDirectoryProbeAsync();
     string download = Path.Combine(root, "optional.zip");
     await ServeDownloadAsync(async url =>
     {
@@ -740,13 +782,13 @@ try
 
     settings.Saves.ActiveSlots[repo] = chosenSlot;
     settings.Saves.PendingSlotSources[repo] = sourceSaves;
-    var applied = LauncherSaves.ApplyPendingSlot(settings, repo, gameSaves, () => true);
+    var applied = LauncherSaves.ApplyPendingSlotAsync(settings, repo, gameSaves, () => true).GetAwaiter().GetResult();
     Check(applied is { Ok: true } && File.ReadAllText(runtimeFile) == "new save" &&
           Directory.EnumerateFiles(settings.Saves.BackupDir, "*before-activate.zip").Any(),
         "next launch backs up the old game save and applies the selected imported data even when the slot IDs match");
 
     File.WriteAllText(runtimeFile, "game progressed");
-    Check(LauncherSaves.ApplyPendingSlot(settings, repo, gameSaves, () => true) is null &&
+    Check(LauncherSaves.ApplyPendingSlotAsync(settings, repo, gameSaves, () => true).GetAwaiter().GetResult() is null &&
           File.ReadAllText(runtimeFile) == "game progressed",
         "later launches do not copy the imported snapshot over progress written by the game");
 
@@ -783,7 +825,7 @@ try
     Check(LauncherSaves.TryMarkActiveSlot(settings, repo, profileDir, oldSlot, () => true)
           && settings.Saves.PendingSlotSources[profileKey] == profileDir, "profile selection persists independently");
     var profileBackup = LauncherSaves.Backup(settings, profileDir);
-    Check(LauncherSaves.ApplyPendingSlot(settings, repo, profileDir, () => true)?.Ok == true
+    Check(LauncherSaves.ApplyPendingSlotAsync(settings, repo, profileDir, () => true).GetAwaiter().GetResult()?.Ok == true
           && profileBackup.Ok && Path.GetDirectoryName(profileBackup.File) == Path.Combine(settings.Saves.BackupDir, "profile-1"),
           "profile activates and backs up separately");
     File.WriteAllText(Path.Combine(profileHome, "name.txt"), "第二周目");
@@ -868,7 +910,7 @@ try
     const string larpRepo = "gamingwithhomie/larp";
     settings.Saves.ActiveSlots[larpRepo] = chosenSlot;
     settings.Saves.PendingSlotSources[larpRepo] = sourceSaves;
-    var larpApplied = LauncherSaves.ApplyPendingSlot(settings, larpRepo, resolvedLarpRuntime, () => true);
+    var larpApplied = LauncherSaves.ApplyPendingSlotAsync(settings, larpRepo, resolvedLarpRuntime, () => true).GetAwaiter().GetResult();
     Check(larpApplied is { Ok: true }
         && LauncherSaves.DescribeDirectRoot(larpDataRoot) is { Slots: 1 } directRoot
         && string.Equals(directRoot.SavesDir, larpDirectSaves, StringComparison.OrdinalIgnoreCase),
@@ -1304,6 +1346,26 @@ async Task TestExtrasAsync()
     Directory.CreateDirectory(readinessDir);
     var readinessVersion = new RepositoryVersion { Name = "v1", Extras = [dlssExtra] };
     var readinessContext = new VersionContractContext { InstallDir = readinessDir };
+    var sdk = new RepositoryExtra
+    {
+        Id = "d3d12", Target = "{installDir}", Marker = "D3D12",
+        Source = new RepositoryExtraSource { Kind = "zip", Url = "https://example.invalid/d3d12.zip" }
+    };
+    Check(!RepositoryExtras.ShouldSkipForWindows(sdk, 19044) && !RepositoryExtras.ShouldSkipForWindows(sdk, 19045),
+        "Windows builds through 19045 keep the optional D3D12 SDK");
+    Check(RepositoryExtras.ShouldSkipForWindows(sdk, 19046)
+          && RepositoryExtras.ShouldSkipForWindows(new RepositoryExtra { Id = "D3D12" }, 22621),
+        "Windows builds above 19045 skip the optional D3D12 SDK regardless of ID case");
+    Check(!RepositoryExtras.ShouldSkipForWindows(new RepositoryExtra { Id = "d3d12", Required = true }, 22621)
+          && !RepositoryExtras.ShouldSkipForWindows(new RepositoryExtra { Id = "d3d12", IsMod = true }, 22621)
+          && !RepositoryExtras.ShouldSkipForWindows(dlssExtra, 22621),
+        "Windows filtering preserves mandatory runtimes, mods and other components");
+    var sdkVersion = new RepositoryVersion { Name = "v1", Extras = [sdk] };
+    var sdkReadiness = RepositoryExtras.CheckExtraReadiness(sdkVersion, readinessContext,
+        new Dictionary<string, string>(), "d3d12");
+    Check(sdkReadiness == (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19046)
+            ? RepositoryExtras.ExtraReadiness.NotApplicable : RepositoryExtras.ExtraReadiness.PendingDownload),
+        "optional D3D12 SDK readiness follows the current Windows build");
     Check(RepositoryExtras.CheckExtraReadiness(readinessVersion, readinessContext, new Dictionary<string, string>(), "dlss")
           == RepositoryExtras.ExtraReadiness.PendingDownload,
         "extra readiness reports PendingDownload when marker and skip state are absent");

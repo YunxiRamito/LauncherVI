@@ -13,15 +13,15 @@ namespace LauncherVI;
 public sealed partial class MainWindow
 {
     private Storyboard? _onlineStatusMotion;
-    private OnlineMode? _shownOnlineMode;
+    private readonly OnlineTransitions _onlineTransitions = new();
     // Integrity is fixed for the lifetime of the process. Only the isolated UI
     // fixture can override the display, never the actual permission checks.
-    private readonly bool _showPermissionWarning = ReadPermissionWarning();
+    private readonly bool _showPermissionWarning;
 
-    private static bool ReadPermissionWarning()
+    private bool ReadPermissionWarning()
     {
 #if DEBUG
-        if (LauncherSingleInstance.NotificationProbe)
+        if (_listener.NotificationProbe)
         {
             switch (Environment.GetEnvironmentVariable("LAUNCHER_VI_PERMISSION_PROBE"))
             {
@@ -33,14 +33,13 @@ public sealed partial class MainWindow
         return Engine.LauncherIntegrity.IsLow;
     }
 
-    private bool _onlineRechecking;
-    private long _shownAccountRouteVersion;
+    private readonly OnlineRecheck _recheck;
+    private readonly WindowNetwork _network;
     private LauncherConnectionRuntime.SiteSnapshot? _displayedSiteRoutes;
 
     private void InitializeOnlineStatusUi()
     {
-        _shownAccountRouteVersion = LauncherOnlineStatus.AccountRouting.AccountRouteVersion;
-        LauncherOnlineStatus.Changed += OnlineStatusChanged;
+        _network.Subscribe(_modules.Connection, OnlineStatusChanged);
         ApplyOnlineStatusUi();
     }
 
@@ -82,7 +81,6 @@ public sealed partial class MainWindow
 
     private void DisposeOnlineStatusUi()
     {
-        LauncherOnlineStatus.Changed -= OnlineStatusChanged;
         if (_onlineStatusTimer is { } timer) timer.Tick -= UpdateVisibleOnlineRoutes;
         Root.SizeChanged -= OnlineStatusRoot_SizeChanged;
         Root.ActualThemeChanged -= OnlineStatusRoot_ActualThemeChanged;
@@ -96,41 +94,34 @@ public sealed partial class MainWindow
         if (!_closed) DispatcherQueue.TryEnqueue(ApplyOnlineStatusUi);
     }
 
-    private void ApplyOnlineStatusUi()
+    private void ApplyOnlineStatusUi() => _modules.Connection.TryRun("connection.display", RenderOnlineStatus);
+
+    private void RenderOnlineStatus()
     {
         if (_closed) return;
-        var status = LauncherOnlineStatus.Current;
-        // A change between direct IP and a domain can leave the overall mode unchanged.
-        if (_shownAccountRouteVersion != status.AccountRouteVersion)
+        var status = _network.Current;
+        bool network = status.Mode != OnlineMode.Normal;
+        bool offline = status.Mode == OnlineMode.Offline;
+        bool show = network || _showPermissionWarning;
+        _onlineTransitions.Apply(_modules, status, () =>
         {
-            _shownAccountRouteVersion = status.AccountRouteVersion;
             if (status.AccountsDisabled)
             {
-                _ = _signIn?.CancelAsync();
+                _ = _modules.Account.CompleteAsync("account.cancel", _signIn.CancelAsync);
                 PreferencesPane.SetAuthorizationPageReady(false);
             }
             RefreshAvatarAvailability();
             PreferencesPane.RefreshAccountAvailability();
             NotifyAccountConsumers();
-            if (!status.AccountsDisabled && !status.ManualOffline)
-                AccountRenewalTick();
-        }
-        bool network = status.Mode != OnlineMode.Normal;
-        bool offline = status.Mode == OnlineMode.Offline;
-        bool show = network || _showPermissionWarning;
-        if (status.Mode != _shownOnlineMode)
+            if (!status.AccountsDisabled && !status.ManualOffline) AccountRenewalTick();
+        }, () =>
         {
-            bool reconnected = _shownOnlineMode == OnlineMode.Offline && !offline;
-            _shownOnlineMode = status.Mode;
-            if (reconnected && (_scoutFailed || _scoutData?.FromCache == true))
-            {
-                _nextScoutRefresh = 0;
-                if (OnLaunchPage && !PreferencesPane.IsOpen && UsesScoutSummary) _ = RefreshDatabaseAsync();
-            }
+            _summary.Reconnected(OnLaunchPage && !PreferencesPane.IsOpen && UsesScoutSummary);
+        }, () =>
+        {
             if (offline) ShowGreetingPresence(null);
             else UpdatePresenceDot(status.Mode);
-            TransitionHomeWarning(show);
-        }
+        }, () => TransitionHomeWarning(show));
         if (!show) return;
 
         PermissionSection.Visibility = _showPermissionWarning ? Visibility.Visible : Visibility.Collapsed;
@@ -177,16 +168,16 @@ public sealed partial class MainWindow
         }
 
         OnlineStatusRoutes.Visibility = status.ManualOffline ? Visibility.Collapsed : Visibility.Visible;
-        _displayedSiteRoutes = status.ManualOffline ? null : LauncherConnectionRuntime.SiteRouting;
+        _displayedSiteRoutes = status.ManualOffline ? null : _network.Routes;
         OnlineStatusRoutes.Text = _displayedSiteRoutes is null ? string.Empty : OnlineRouteSummary(_displayedSiteRoutes);
-        OnlineRecheckButton.IsEnabled = !_onlineRechecking;
-        OnlineRecheckLabel.Text = _onlineRechecking
+        OnlineRecheckButton.IsEnabled = !_recheck.Busy;
+        OnlineRecheckLabel.Text = _recheck.Busy
             ? OnlineText("正在检测…", "正在檢測…", "Checking…", "確認中…")
             : status.ManualOffline
                 ? OnlineText("恢复在线", "恢復連線", "Go online", "オンラインに戻る")
                 : OnlineText("重新检测", "重新檢測", "Check again", "再確認");
         OnlineStayOfflineButton.Visibility = offline && !status.ManualOffline ? Visibility.Visible : Visibility.Collapsed;
-        OnlineStayOfflineButton.IsEnabled = !_onlineRechecking;
+        OnlineStayOfflineButton.IsEnabled = !_recheck.Busy;
         OnlineStayOfflineLabel.Text = OnlineText("本次启动保持离线", "本次啟動保持離線",
             "Stay offline for this session", "今回はオフラインのままにする");
         OnlineConnectionLabel.Text = OnlineText("连接设置", "連線設定", "Connection settings", "接続設定");
@@ -319,12 +310,15 @@ public sealed partial class MainWindow
     private void OnlineStatusRoot_ActualThemeChanged(FrameworkElement sender, object args) =>
         OnlineStatusPanel.RequestedTheme = Root.ActualTheme;
 
-    private void UpdateVisibleOnlineRoutes(DispatcherQueueTimer timer, object args)
+    private void UpdateVisibleOnlineRoutes(DispatcherQueueTimer timer, object args) =>
+        _modules.Connection.TryRun("online.routes", RefreshVisibleRoutes);
+
+    private void RefreshVisibleRoutes()
     {
         // A fresh measurement need not change the mode. Reuse the shell timer and
         // the published snapshot only, without issuing new probes from the UI.
-        if (_closed || !OnlineStatusFlyout.IsOpen || _shownOnlineMode == OnlineMode.Normal || LauncherOnlineStatus.ManualOffline) return;
-        var routes = LauncherConnectionRuntime.SiteRouting;
+        if (_closed || !OnlineStatusFlyout.IsOpen || _onlineTransitions.Mode == OnlineMode.Normal || _network.ManualOffline) return;
+        var routes = _network.Routes;
         if (ReferenceEquals(_displayedSiteRoutes, routes)) return;
         _displayedSiteRoutes = routes;
         OnlineStatusRoutes.Text = OnlineRouteSummary(routes);
@@ -340,7 +334,7 @@ public sealed partial class MainWindow
 
     private void OnlineStatusFlyout_Opened(object? sender, object args)
     {
-        if (_closed || (!_showPermissionWarning && LauncherOnlineStatus.Current.Mode == OnlineMode.Normal))
+        if (_closed || (!_showPermissionWarning && _network.Current.Mode == OnlineMode.Normal))
         {
             OnlineStatusFlyout.Hide();
             return;
@@ -367,36 +361,37 @@ public sealed partial class MainWindow
         SyncBackgroundTimers();
         Root.SizeChanged -= OnlineStatusRoot_SizeChanged;
         Root.ActualThemeChanged -= OnlineStatusRoot_ActualThemeChanged;
-        if (!_closed && !_showPermissionWarning && _shownOnlineMode == OnlineMode.Normal && !MainInteractionBlocked)
+        if (!_closed && !_showPermissionWarning && _onlineTransitions.Mode == OnlineMode.Normal && !MainInteractionBlocked)
             RepositoryPicker.FocusTargetButton.Focus(FocusState.Programmatic);
     }
 
-    private async void OnlineRecheck_Click(object sender, RoutedEventArgs args)
+    private void OnlineRecheck_Click(object sender, RoutedEventArgs args)
     {
-        if (_closed || _onlineRechecking) return;
+        if (_closed || _recheck.Busy) return;
         PlayThemeSound("selected");
-        _onlineRechecking = true;
-        ApplyOnlineStatusUi();
-        try
+        RequestOnlineRefresh(true);
+    }
+
+    private void RequestOnlineRefresh(bool manual)
+    {
+        if (_closed) return;
+#if DEBUG
+        if (_listener.NotificationProbe &&
+            Environment.GetEnvironmentVariable("LAUNCHER_VI_STATUS_PROBE") is "offline" or "limited")
         {
-            if (LauncherOnlineStatus.ManualOffline)
-                LauncherOnlineStatus.SetManualOffline(false);
-            LauncherOnlineStatus.TryBeginReconnect(immediate: true);
-            await RefreshOnlineStatusAsync();
+            if (manual) PublishStatusFixture(recovered: true);
+            return;
         }
-        catch (OperationCanceledException) { }
-        finally
-        {
-            _onlineRechecking = false;
-            ApplyOnlineStatusUi();
-        }
+#endif
+        _ = _modules.Connection.RunAsync("network.recheck", () => _recheck.RunAsync(_modules, manual,
+            ApplyOnlineStatusUi, () => RefreshAccountPreferences(force: true),
+            () => RefreshGreetingPresenceAsync(alreadyProbed: true)));
     }
 
     private void OnlineStayOffline_Click(object sender, RoutedEventArgs args)
     {
-        if (_onlineRechecking || LauncherOnlineStatus.Current.Mode != OnlineMode.Offline) return;
+        if (_closed || !_recheck.StayOffline()) return;
         PlayThemeSound("toggle");
-        LauncherOnlineStatus.SetManualOffline(true);
         ApplyOnlineStatusUi();
         OnlineRecheckButton.Focus(FocusState.Programmatic);
     }

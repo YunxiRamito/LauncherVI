@@ -24,12 +24,102 @@ Environment.SetEnvironmentVariable("LAUNCHER_VI_DATA", removalDataDir);
 
 int passed = 0;
 int failures = 0;
+await GraphicsReviewChecks.RunAsync(Check);
 
 void Check(bool condition, string name)
 {
     if (condition) { passed += 1; return; }
     failures += 1;
     Console.Error.WriteLine($"FAIL {name}");
+}
+
+{
+    const string name = "Test/Port";
+    Check(CustomRepositoryLookup.Normalize("https://github.com/Test/Port.git", value => value == name) == name &&
+        CustomRepositoryLookup.Normalize("https://github.com/Test/Port?bad=1", value => value == name) == "", "custom repository URL");
+    var populated = new RepositoryCatalog { Repositories = [new() { Repo = name }] };
+    var empty = new RepositoryCatalog();
+    var snapshots = new PublishedSnapshot<RepositoryCatalog> { Current = populated };
+    Check(CustomRepositoryLookup.Choose(name, "1", false, null, name, snapshots.Current)?.Version == "1",
+        "unchanged remote keeps selected version");
+    Check(CustomRepositoryLookup.Choose("other", "1", false, null, name, snapshots.Current)?.Version == "",
+        "different remote clears selected version");
+    Check(CustomRepositoryLookup.Choose(name, "1", false, null, name, null) is null, "removed remote rejected");
+    Check(CustomRepositoryLookup.Choose(name, "1", false, "local.exe", null, null)?.Repo == LauncherLocalRepository.Id,
+        "choose local repository");
+    Check(CustomRepositoryLookup.Choose(LauncherLocalRepository.Id, "1", true, null, null, null)?.Repo == "",
+        "remove selected local");
+    Check(CustomRepositoryLookup.Choose(name, "1", true, null, null, null)?.Version == "1",
+        "local removal preserves remote");
+    Check(await CustomRepositoryLookup.VerifyAsync(snapshots, name, default, _ => throw new Exception()) == name,
+        "custom repository cache hit");
+    foreach (bool added in new[] { true, false })
+    {
+        snapshots.Current = null;
+        var response = new TaskCompletionSource<RepositoryCatalog>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = CustomRepositoryLookup.VerifyAsync(snapshots, name, default, _ => response.Task);
+        snapshots.Current = added ? populated : empty;
+        response.SetResult(added ? empty : populated);
+        Check(await pending == (added ? name : null) && snapshots.Current == (added ? populated : empty),
+            $"concurrent catalog wins, added={added}");
+    }
+    using var closing = new CancellationTokenSource();
+    try
+    {
+        await CustomRepositoryLookup.VerifyAsync(snapshots, name, closing.Token, _ =>
+        {
+            closing.Cancel();
+            return Task.FromResult(populated);
+        });
+        Check(false, "cancelled lookup accepted");
+    }
+    catch (OperationCanceledException) { Check(snapshots.Current == empty, "cancelled result discarded"); }
+    try { await CustomRepositoryLookup.VerifyAsync(snapshots, name, default, _ => throw new IOException()); }
+    catch (IOException) { Check(snapshots.Current == empty, "failed lookup leaves snapshot intact"); }
+    Check(CustomRepositoryLookup.Choose(name, "1", false, null, name, snapshots.Current) is null,
+        "stale selection rejected after remote disappeared");
+    Check(await CustomRepositoryLookup.VerifyAsync(snapshots, name, default, _ => Task.FromResult(populated)) == name,
+        "custom repository retry");
+}
+
+foreach (string mode in new[] { "normal", "cancel", "revoke", "throw" })
+{
+    var source = new ModContribution { Arguments = { "--old" },
+        Files = { new() { RelativeTarget = "one" }, new() { RelativeTarget = "two" } } };
+    var snapshot = LauncherModMerge.Snapshot(source);
+    source.Files[0].RelativeTarget = "changed";
+    source.Arguments.Clear();
+    var targetPlan = new LaunchPlan();
+    var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    using var release = new ManualResetEventSlim();
+    using var stop = new CancellationTokenSource();
+    List<string> written = [];
+    bool granted = true;
+    List<string> writeFailures = [];
+    var operation = LauncherModMerge.ApplyAsync(targetPlan, [new("first", snapshot, []),
+        new("peer", new ModContribution { Arguments = { "--peer" } }, [])],
+        id => id == "peer" || granted, (_, action) =>
+        {
+            written.Add(action.RelativeTarget);
+            entered.TrySetResult();
+            release.Wait(TimeSpan.FromSeconds(5));
+            if (mode == "throw") throw new IOException("disk");
+            return "";
+        }, (id, reason) => writeFailures.Add(id + reason), stop.Token);
+    await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    try
+    {
+        if (mode == "cancel") stop.Cancel();
+        if (mode == "revoke") granted = false;
+        Check(!operation.IsCompleted && targetPlan.Args.Count == 0, $"mod write awaits before publication {mode}");
+    }
+    finally { release.Set(); }
+    try { await operation; Check(mode != "cancel", "cancelled mod batch must stop"); }
+    catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+    Check(writeFailures.SequenceEqual(mode == "throw" ? new[] { "firstdisk", "firstdisk" } : []), $"mod errors {mode}");
+    Check(written.SequenceEqual(mode is "normal" or "throw" ? new[] { "one", "two" } : ["one"]) &&
+        targetPlan.Args.SequenceEqual(mode is "normal" or "throw" ? new[] { "--old", "--peer" } :
+            mode == "revoke" ? ["--peer"] : []), $"ordered mod writes and live grants {mode}");
 }
 
 // Offline preflight. Never start a downloaded executable or write to a game directory.
@@ -639,6 +729,27 @@ File.WriteAllText(scriptPath, """
 string testGameExe = Path.Combine(removalRoot, "GTA6", "game.exe");
 bool parsedScript = LauncherLocalRepository.TryReadBatchScript(scriptPath, testGameExe,
     out string scriptLaunchExe, out string[] scriptLaunchArgs, out var scriptEnvironment, out string scriptError);
+Check(await CustomRepositoryLookup.ExistsAsync(scriptExe, default) &&
+    !await CustomRepositoryLookup.ExistsAsync(scriptExe + ".missing.exe", default), "repository executable existence");
+try
+{
+    await CustomRepositoryLookup.ExistsAsync(scriptExe, new CancellationToken(true));
+    Check(false, "cancelled executable check");
+}
+catch (OperationCanceledException) { Check(true, "cancelled executable check"); }
+var backgroundScript = await LauncherLocalRepository.ReadScriptAsync(scriptPath, testGameExe, default);
+Check(backgroundScript.Valid && backgroundScript.Path == scriptLaunchExe &&
+    backgroundScript.Arguments.SequenceEqual(scriptLaunchArgs) &&
+    backgroundScript.Environment.OrderBy(p => p.Key).SequenceEqual(scriptEnvironment.OrderBy(p => p.Key)),
+    "async script preserves executable arguments and environment");
+Check(await LauncherLocalRepository.DetectAsync(Path.Combine(removalRoot, "absent", "port.exe"), default) is null,
+    "missing local executable has no detected arguments");
+try
+{
+    await LauncherLocalRepository.ReadScriptAsync(scriptPath, testGameExe, new CancellationToken(true));
+    Check(false, "closed script read rejected");
+}
+catch (OperationCanceledException) { Check(true, "closed script read rejected"); }
 Check(parsedScript && scriptError.Length == 0 && scriptLaunchExe == scriptExe,
     "batch launcher resolves the repository EXE relative to the script");
 Check(scriptLaunchArgs.SequenceEqual(["run", testGameExe, "--console", "series-s", "--execute"]),
@@ -4346,6 +4457,8 @@ try
 
         int cloudUpdatedEvents = 0;
         EventHandler onCloudUpdated = (_, _) => cloudUpdatedEvents++;
+        EventHandler brokenObserver = (_, _) => throw new InvalidOperationException("observer failure");
+        LauncherPortProfiles.CloudCatalogUpdated += brokenObserver;
         LauncherPortProfiles.CloudCatalogUpdated += onCloudUpdated;
         try
         {
@@ -4458,6 +4571,7 @@ try
         }
         finally
         {
+            LauncherPortProfiles.CloudCatalogUpdated -= brokenObserver;
             LauncherPortProfiles.CloudCatalogUpdated -= onCloudUpdated;
         }
     }
@@ -4914,6 +5028,21 @@ Check(LauncherPortRegistry.HeadlessCandidates.Any(c => c.Relative == "XSEmu.exe"
     bad.Arguments.Add("--should-not-appear");
     LauncherModMerge.Apply(polluted, [new LauncherModMerge.Contribution("p6", bad, [])]);
     Check(!polluted.Args.Contains("--should-not-appear"), "被拒绝的贡献不写入任何参数");
+    foreach (bool reverse in new[] { false, true })
+    {
+        var target = new LaunchPlan();
+        LauncherModMerge.Contribution[] inputs =
+        [
+            new("broken", new() { Arguments = { "--partial", null! } }, []),
+            new("duplicate", new() { ActiveMods = { defA.Id } }, [defA, defA]),
+            new("files", new() { Files = { null! }, Arguments = { "--bad" } }, []),
+            new("good", new() { Arguments = { "--healthy" } }, [])
+        ];
+        if (reverse) Array.Reverse(inputs);
+        var isolatedMerge = LauncherModMerge.Apply(target, inputs);
+        Check(isolatedMerge.Refusals.Count == 3 && isolatedMerge.Applied.Count == 1
+            && target.Args.SequenceEqual(["--healthy"]), $"invalid mod isolated before merge reverse={reverse}");
+    }
 }
 
 // ---- Mod 文件操作：备份与还原（阶段 2） --------------------------------------------
