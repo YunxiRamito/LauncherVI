@@ -25,6 +25,43 @@ try
         Console.WriteLine("PASS " + name);
     }
     Check(data.Length <= 32768, "payload bound");
+    const string transcript = """
+        Previous session
+        C:\Users\ExampleUser\AppData\Local\sample.txt person@example.org
+        D:\PrivateGame\folder\sample.txt E:/PrivateData/cache
+        Current session
+        Authorization: Bearer synthetic-auth-value
+        Cookie: id=synthetic-cookie
+        https://sample:synthetic-password@example.org/test?token=synthetic-token
+        [ERROR] 资源加载失败 🚙 (42)
+        """;
+    var share = new LauncherLogShare(transcript, @"E:\PrivateData", @"D:\PrivateGame");
+    Check(!new[] { "ExampleUser", "person@", "PrivateGame", "PrivateData", "synthetic-" }.Any(share.Text.Contains)
+        && share.Text.Contains("[ERROR] 资源加载失败 🚙 (42)") && share.Text.Contains("Previous session")
+        && share.Text.Contains("Current session"), "log sharing redacts common private fields and keeps diagnostics");
+    string directory = Path.Combine(root, "shares");
+    try
+    {
+        share.Export(directory, new CancellationToken(canceled: true));
+        throw new Exception("Canceled export succeeded");
+    }
+    catch (OperationCanceledException) { }
+    Check(!Directory.Exists(directory), "canceled log export creates no directory");
+    Directory.CreateDirectory(directory);
+    string source = Path.Combine(directory, "launcher.log");
+    File.WriteAllText(source, transcript);
+    string firstCopy = share.Export(directory, CancellationToken.None);
+    string secondCopy = share.Export(directory, CancellationToken.None);
+    Check(firstCopy != secondCopy && File.ReadAllText(firstCopy) == share.Text && File.ReadAllText(secondCopy) == share.Text
+        && !Directory.EnumerateFiles(directory, "*.tmp").Any(), "successive log exports match the redacted clipboard text");
+    try
+    {
+        share.Export(source, CancellationToken.None);
+        throw new Exception("Export to an existing file succeeded");
+    }
+    catch (IOException) { }
+    Check(File.ReadAllText(source) == transcript && Directory.GetFiles(directory).Length == 3,
+        "success and failure both leave the original log untouched");
     ReceiptUploadChecks.RunAsync(root, Check).GetAwaiter().GetResult();
     var denied = new HttpRequestException("https://private.invalid/secret?token=secret", null, System.Net.HttpStatusCode.Forbidden);
     var failure = LauncherFailureReport.Create("deploy-download", @"D:\private\name@example.com", denied,

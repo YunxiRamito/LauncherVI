@@ -183,7 +183,7 @@ public sealed partial class MainWindow : Window
             _repositoryChanged.Subscribe(_modules.Plugin, "repository.changed",
                 repo => _pluginHost?.Events.RaiseRepositoryChanged(repo, repo));
             LoopingMotion.Register(Root, _hostWindowState);
-            ConsolePane.AttachServices(jobs);
+            ConsolePane.AttachServices(jobs, () => _settingsSession.Current.GameDir);
             AiChatDrawer.AttachServices(settings, managed, jobs, portOperation, repositories, gamePaths,
                 () => Volatile.Read(ref _portWatchClient)?.Current, _renewal.ForRequestAsync, () => preferences.Session().Login);
             PreferencesPane.NotificationClient = _infoWindowClient;
