@@ -43,6 +43,11 @@ if (!$windows.SelectSingleNode("//*[@x:Name='ScaledContent']/*[@x:Name='ServerPi
     throw 'The server picker must share the repository and save picker overlay host'
 }
 [xml]$picker = Get-Content -Raw -LiteralPath "$root/src/Repository/MultiplayerPickerPanel.xaml"
+foreach ($surface in $pane, $picker.DocumentElement) {
+    if ($surface.SelectNodes(".//*[local-name()='FontIcon' and @Style='{StaticResource ServerPresenceIcon}']").Count -ne 3) {
+        throw 'Lobby and picker must use the same system font icons for all three server states'
+    }
+}
 $refresh = $picker.SelectSingleNode("//*[@AutomationProperties.AutomationId='E5MenuRefresh']")
 $search = $picker.SelectSingleNode("//*[@AutomationProperties.AutomationId='E5MenuSearch']")
 if (!$refresh -or !$search -or $refresh.ParentNode -ne $search.ParentNode -or

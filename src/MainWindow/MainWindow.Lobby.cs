@@ -93,7 +93,8 @@ public sealed partial class MainWindow
         LobbyPlay.Glyph = action switch
         {
             "switch" => "\uE72C", "signIn" => "\uE77B", "game" => "\uE896",
-            "serverOffline" => "\uE871", "maintenance" => "\uE90F", _ => "\uE768"
+            "serverOffline" => "\uF384", // Segoe Fluent Icons: NetworkOffline
+            "maintenance" => "\uE90F", _ => "\uE768"
         };
         E5Join.IsEnabled = available && _multiplayer.PrimaryEnabled;
         E5Server.IsEnabled = available;

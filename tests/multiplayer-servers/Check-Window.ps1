@@ -18,7 +18,7 @@ $env:LAUNCHER_VI_PROBE="notifications"
 $env:LAUNCHER_VI_STATUS_PROBE=if($MultiplayerEnabled){"lobby"}else{"companion"}
 $env:LOCALAPPDATA=$env:APPDATA=$d.FullName
 $env:LAUNCHER_VI_MP_PREVIEW=if($MultiplayerEnabled){'1'}else{$null}
-function Get-MpAutomationControl([string]$controlId){
+function Get-MpAutomationControl([string]$controlId, [switch]$IncludeDisabled){
   $byId=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty,$controlId)
   $deadline=[datetime]::Now.AddSeconds(14)
   do {
@@ -28,7 +28,7 @@ function Get-MpAutomationControl([string]$controlId){
       $window=[System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
       if($window.Current.ProcessId -ne $p.Id){throw 'wrong window'}
       $el=$window.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$byId)
-      if($el -and $el.Current.ProcessId -eq $p.Id -and $el.Current.IsEnabled -and $el.Current.BoundingRectangle.Width -gt 0){return $el}
+      if($el -and $el.Current.ProcessId -eq $p.Id -and ($IncludeDisabled -or $el.Current.IsEnabled) -and $el.Current.BoundingRectangle.Width -gt 0){return $el}
     }
     Start-Sleep -Milliseconds 300
   } while([datetime]::Now -lt $deadline)
@@ -145,6 +145,12 @@ public static class LobbyWindow {
         if ((Get-MpAutomationControl E5Server).Current.Name -notmatch $serverNames[$i] -or
             (Get-MpAutomationControl E5Profile).Current.Name -notmatch $status[$i]) {
             throw "Wrong lobby name or status after selecting $($serverNames[$i])"
+        }
+        if ($i -in 1,2) {
+          $action = (Get-MpAutomationControl E5Join -IncludeDisabled).Current
+          $expected = if ($i -eq 1) { $status[1] } else { '服务器离线|伺服器離線|Server offline|サーバーはオフラインです' }
+          if ($action.IsEnabled -or $action.Name -notmatch $expected) {throw "Unexpected action for $($serverNames[$i]): $($action.Name)"}
+          if ($i -eq 2) { Save-LobbyCapture 'offline' }
         }
         if ($i -eq 1) {
           if ((Get-MpAutomationControl LobbyBadge).Current.Name -notmatch 'HARBOR') {throw 'expected large Harbor icon'}

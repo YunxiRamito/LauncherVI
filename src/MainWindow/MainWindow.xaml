@@ -1089,9 +1089,9 @@
                                       <Grid HorizontalAlignment="Right" ColumnSpacing="6">
                                           <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                                           <Grid Width="7" Height="7" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw">
-                                              <Ellipse x:Name="LobbyOnlineDot" Fill="{ThemeResource SystemFillColorSuccessBrush}" Visibility="Collapsed"/>
-                                              <Ellipse x:Name="LobbyBusyDot" Fill="{ThemeResource SystemFillColorCautionBrush}" Visibility="Collapsed"/>
-                                              <Ellipse x:Name="LobbyAwayDot" Fill="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                              <FontIcon x:Name="LobbyOnlineDot" Style="{StaticResource ServerPresenceIcon}" Foreground="{ThemeResource SystemFillColorSuccessBrush}" Visibility="Collapsed"/>
+                                              <FontIcon x:Name="LobbyBusyDot" Style="{StaticResource ServerPresenceIcon}" Foreground="{ThemeResource SystemFillColorCautionBrush}" Visibility="Collapsed"/>
+                                              <FontIcon x:Name="LobbyAwayDot" Style="{StaticResource ServerPresenceIcon}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                                           </Grid>
                                           <TextBlock x:Name="LobbyPopulation" Grid.Column="1" FontWeight="Normal" TextAlignment="Right" MaxLines="1" TextTrimming="CharacterEllipsis"/>
                                       </Grid>

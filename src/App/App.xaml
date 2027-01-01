@@ -9,6 +9,11 @@
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
             </ResourceDictionary.MergedDictionaries>
             <FontFamily x:Key="PageHeadingFontFamily">Microsoft YaHei, Microsoft YaHei UI, Segoe UI</FontFamily>
+            <Style x:Key="ServerPresenceIcon" TargetType="FontIcon">
+                <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets" />
+                <Setter Property="Glyph" Value="&#xEA3B;" />
+                <Setter Property="FontSize" Value="7" />
+            </Style>
             <ItemsPanelTemplate x:Key="LauncherRankBadgePanelTemplate">
                 <local:LauncherRankBadgeWrapPanel>
                     <local:LauncherRankBadgeWrapPanel.ChildrenTransitions>

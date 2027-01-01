@@ -86,10 +86,10 @@
                                         </StackPanel>
                                         <StackPanel Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Right" Spacing="1">
                                             <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
-                                                <Grid Width="7" Height="7">
-                                                    <Ellipse Fill="{ThemeResource SystemFillColorSuccessBrush}" Visibility="{x:Bind Online, Mode=OneWay}" />
-                                                    <Ellipse Fill="{ThemeResource SystemFillColorCautionBrush}" Visibility="{x:Bind Busy, Mode=OneWay}" />
-                                                    <Ellipse Fill="{x:Bind Muted, Mode=OneWay}" Visibility="{x:Bind Offline, Mode=OneWay}" />
+                                                <Grid Width="7" Height="7" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw">
+                                                    <FontIcon Style="{StaticResource ServerPresenceIcon}" Foreground="{ThemeResource SystemFillColorSuccessBrush}" Visibility="{x:Bind Online, Mode=OneWay}" />
+                                                    <FontIcon Style="{StaticResource ServerPresenceIcon}" Foreground="{ThemeResource SystemFillColorCautionBrush}" Visibility="{x:Bind Busy, Mode=OneWay}" />
+                                                    <FontIcon Style="{StaticResource ServerPresenceIcon}" Foreground="{x:Bind Muted, Mode=OneWay}" Visibility="{x:Bind Offline, Mode=OneWay}" />
                                                 </Grid>
                                                 <TextBlock Text="{x:Bind Status, Mode=OneWay}" FontSize="12" Foreground="{x:Bind Ink, Mode=OneWay}" />
                                             </StackPanel>
