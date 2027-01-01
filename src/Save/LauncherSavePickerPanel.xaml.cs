@@ -25,8 +25,16 @@ public sealed partial class LauncherSavePickerPanel : UserControl
     internal event Action? ManageRequested;
     internal event Action? CloudRequested;
 
-    internal void SetCloud(bool enabled, bool reduceMotion, string label, string hint)
+    internal void SetCloud(bool enabled, bool reduceMotion, string label, string hint, bool available = true)
     {
+        CloudCommand.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+        Grid.SetColumn(Manage, available ? 1 : 0);
+        Grid.SetColumnSpan(Manage, available ? 1 : 2);
+        if (!available)
+        {
+            SetCloudFeedback("");
+            return;
+        }
         CloudIndicator.SetState(enabled, reduceMotion, _accent ?? Foreground, _muted ?? Foreground);
         AutomationProperties.SetName(CloudCommand, label);
         AutomationProperties.SetItemStatus(CloudCommand, enabled ? "ON" : "OFF");
@@ -43,7 +51,7 @@ public sealed partial class LauncherSavePickerPanel : UserControl
 
     private void Cloud_Click(object sender, RoutedEventArgs args)
     {
-        if (IsOpen && !_closing) CloudRequested?.Invoke();
+        if (IsOpen && !_closing && CloudCommand.Visibility == Visibility.Visible) CloudRequested?.Invoke();
     }
 
     private Storyboard? _motion;
@@ -97,7 +105,8 @@ public sealed partial class LauncherSavePickerPanel : UserControl
         target ??= Slots.Children.OfType<Button>().FirstOrDefault() ?? Manage;
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
-            if (IsOpen && !_closing && target.IsLoaded) target.Focus(FocusState.Programmatic);
+            if (IsOpen && !_closing && target.IsLoaded)
+                (target.Visibility == Visibility.Visible ? target : Manage).Focus(FocusState.Programmatic);
         });
     }
 
@@ -178,7 +187,8 @@ public sealed partial class LauncherSavePickerPanel : UserControl
         if (args.Key is not (VirtualKey.Up or VirtualKey.Down or VirtualKey.Home or VirtualKey.End
             or VirtualKey.GamepadDPadUp or VirtualKey.GamepadDPadDown or VirtualKey.GamepadLeftThumbstickUp
             or VirtualKey.GamepadLeftThumbstickDown)) return;
-        var rows = Slots.Children.OfType<Button>().Append(CloudCommand).Append(Manage).ToList();
+        var rows = Slots.Children.OfType<Button>().Append(CloudCommand).Append(Manage)
+            .Where(button => button.Visibility == Visibility.Visible).ToList();
         int index = FocusManager.GetFocusedElement(XamlRoot) is Button button ? rows.IndexOf(button) : -1;
         int next = args.Key switch
         {

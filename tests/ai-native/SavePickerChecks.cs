@@ -67,7 +67,14 @@ public sealed partial class LauncherSavePickerPanel
         bool Shown(string name) => picker.CloudIndicator.FindName(name) is UIElement { Opacity: 1 };
         bool cloud = false;
         picker.CloudRequested += () => picker.SetCloud(cloud = !cloud, false, "Cloud", "Hint");
+        picker.SetCloudFeedback("old message");
+        picker.SetCloud(false, true, "Cloud", "Hint", available: false);
+        await Until(() => picker.CloudCommand.Visibility == Visibility.Collapsed &&
+            picker.CloudFeedback.Visibility == Visibility.Collapsed && Grid.GetColumnSpan(picker.Manage) == 2,
+            "local-only saves leave just the management action");
         picker.SetCloud(false, false, "Cloud", "Hint");
+        await Until(() => picker.CloudCommand.Visibility == Visibility.Visible && Grid.GetColumnSpan(picker.Manage) == 1,
+            "a supported port restores the cloud action");
         await Until(() => Shown("CloudOutline") && Shown("OffLabel") && !Shown("CloudFill"), "cloud starts outlined and off");
         Press(picker.CloudCommand);
         await Until(() => cloud && Shown("CloudFill") && Shown("OnLabel") && !Shown("OffLabel") && picker.IsOpen && selected == -1,

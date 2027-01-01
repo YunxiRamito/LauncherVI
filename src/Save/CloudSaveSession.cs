@@ -81,6 +81,8 @@ internal sealed class CloudSaveSession(WindowSettings settings, SaveAccess acces
             if (token.IsCancellationRequested || !launchCurrent()) return;
             // A later launch owns the next exit even when it keeps the same login and folder.
             InvalidateBackup();
+            // CNF uses its own native saves. Leave first-use consent for a supported launch.
+            if (LauncherSaves.IsCnf(repo)) return;
             if (ShouldAsk) await ask(token);
             if (token.IsCancellationRequested || !launchCurrent() || !Enabled() ||
                 capture() is not { } client) return;

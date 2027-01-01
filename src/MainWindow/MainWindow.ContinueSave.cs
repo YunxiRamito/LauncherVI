@@ -55,7 +55,7 @@ public sealed partial class MainWindow
             status, () => SelectHomeSave(choice));
     }
 
-    private string SaveSummary() => _continueSave.Featured is { } choice
+    private string SaveSummary() => LocalOnlyPicker ? "CNF · " + _text.Get("savesCloudLocal") : _continueSave.Featured is { } choice
         ? string.Format(_text.Get(choice.IsActive ? "homeSavePending" : "homeSaveModified"), SaveEntry(choice).Label)
         : _text.Get(_continueSave.HasPending ? "homeSaveUnverified" : !_continueSave.RouteAvailable ? "savesProfileUnavailable" : "homeSaveEmpty");
 

@@ -8,21 +8,24 @@ public sealed partial class MainWindow
     private readonly Func<LauncherCloudSaveClient?> _captureCloud;
     private readonly CloudSaveSession _cloud;
 
-    private void RefreshPickerCloud() => SavePickerPanel.SetCloud(_cloud.Enabled(),
-        !ShellMotion || _reduceMotion || _highContrast, _text.Get("savesCloudEnabled"), _text.Get("savesCloudEnabledHint"));
+    private bool LocalOnlyPicker => LauncherSaves.IsCnf(SelectedRepository);
+
+    private void RefreshPickerCloud() => SavePickerPanel.SetCloud(!LocalOnlyPicker && _cloud.Enabled(),
+        !ShellMotion || _reduceMotion || _highContrast, _text.Get("savesCloudEnabled"), _text.Get("savesCloudEnabledHint"),
+        available: !LocalOnlyPicker);
 
     private bool _pickerCloudBusy;
 
     private void TogglePickerCloud()
     {
-        if (_closed || _pickerCloudBusy || _launchInFlight || _settingsSession.Game.IsRunning || !SavePickerPanel.IsOpen) return;
+        if (_closed || LocalOnlyPicker || _pickerCloudBusy || _launchInFlight || _settingsSession.Game.IsRunning || !SavePickerPanel.IsOpen) return;
         _ = _modules.Save.RunAsync("saves.preference", TogglePickerCloudAsync);
     }
 
     private async Task TogglePickerCloudAsync()
     {
         var token = _modules.Save.Token;
-        if (_pickerCloudBusy || token.IsCancellationRequested || !SavePickerPanel.IsOpen) return;
+        if (_pickerCloudBusy || token.IsCancellationRequested || !SavePickerPanel.IsOpen || LocalOnlyPicker) return;
         _pickerCloudBusy = true;
         try
         {
@@ -46,13 +49,13 @@ public sealed partial class MainWindow
                     defaultButton: ContentDialogButton.Close);
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(dialog, "HomeSaveCloudConsent");
                 AttachDialogBackSound(dialog);
-                bool Current() => !_closed && !token.IsCancellationRequested && SavePickerPanel.IsOpen &&
+                bool Current() => !_closed && !token.IsCancellationRequested && SavePickerPanel.IsOpen && !LocalOnlyPicker &&
                     _account is null && !_signIn.Busy && !_settingsSession.Game.IsRunning && !_launchInFlight;
                 if (await LauncherDialog.TryShowSerializedAsync(dialog, "saves", Current, cancellation: token) != ContentDialogResult.Primary || !Current()) return;
                 SavePickerPanel.SetCloudFeedback(_text.Get("accountWaiting"));
             }
             await _cloud.SetAsync(enable, token);
-            if (!_closed && SavePickerPanel.IsOpen && !token.IsCancellationRequested)
+            if (!_closed && SavePickerPanel.IsOpen && !token.IsCancellationRequested && !LocalOnlyPicker)
             {
                 RefreshPickerCloud();
                 SavePickerPanel.SetCloudFeedback(_cloud.Enabled() == enable ? "" :

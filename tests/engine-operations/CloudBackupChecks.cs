@@ -62,9 +62,28 @@ internal static class CloudBackupChecks
             beforeRead?.Invoke();
             return broken ? throw new IOException() : settings;
         });
+        int prompts = 0;
         var session = new CloudSaveSession(new(settings), access, modules.Save, () => client,
-            _ => throw new NotSupportedException(), _ => throw new NotSupportedException(),
+            _ => throw new NotSupportedException(), _ => { prompts++; return Task.CompletedTask; },
             (_, _, _) => throw new NotSupportedException(), (_, _) => throw new NotSupportedException(), () => { });
+        // Leave the choice undecided until the player launches a port that supports cloud saves.
+        string supportedRepo = settings.Ui.SelectedRepo;
+        settings.Saves.CloudBackupOwner = null;
+        settings.Ui.SelectedRepo = "recklessfish/cnf-v2";
+        using (var lease = access.Operations.TryEnter() ?? throw new Exception("Launch lease unavailable."))
+        {
+            var cnf = await session.PrepareAsync(settings.Ui.SelectedRepo, new LaunchPlan { Exe = "cnf.exe" },
+                lease, () => true, default);
+            check(!cnf.Stop && cnf.Backup is null && prompts == 0 && session.ShouldAsk && client.Lists == 0 && faults.Count == 0,
+                "standalone CNF skips first-launch cloud consent without consuming the choice");
+        }
+        settings.Ui.SelectedRepo = supportedRepo;
+        using (var lease = access.Operations.TryEnter() ?? throw new Exception("Launch lease unavailable."))
+        {
+            var supported = await session.PrepareAsync(supportedRepo, plan, lease, () => true, default);
+            check(!supported.Stop && supported.Backup is null && prompts == 1 && client.Lists == 0 && faults.Count == 0,
+                "the next supported port still asks for cloud consent before any comparison");
+        }
         settings.Saves.CloudBackupOwner = client.Uid;
         var results = new List<bool?>();
         int changes = 0, reports = 0;
