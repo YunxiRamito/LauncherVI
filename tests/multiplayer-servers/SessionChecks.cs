@@ -169,7 +169,7 @@ internal static class SessionChecks
 
             var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             using var release = new ManualResetEventSlim();
-            MultiplayerEnvironment.OnInspect = ursa =>
+            MultiplayerEnvironment.OnInspect = (ursa, _) =>
             {
                 if (!ursa) return new(MultiplayerEnvironmentIssue.None, 214);
                 started.TrySetResult();
@@ -204,6 +204,46 @@ internal static class SessionChecks
             await Join();
             check(page.Target == MultiplayerServer.Empty && page.Labels().Status == "notListed" && handoffs == 2,
                 "an absent official server cannot fall back to the first directory row");
+
+            var ready = new MultiplayerEnvironmentResult(MultiplayerEnvironmentIssue.None, 214);
+            var extra = new MultiplayerEnvironmentResult(MultiplayerEnvironmentIssue.ExtraMods, 214);
+            MultiplayerEnvironment.Observed = extra;
+            MultiplayerEnvironment.OnInspect = (ursa, fairPlay) => ursa && fairPlay ? MultiplayerEnvironment.Observed : ready;
+            try
+            {
+                directory = [listing];
+                await page.RefreshAsync(page.PageToken);
+                check(page.Labels().Action == "join", "Ursa does not opt in implicitly");
+                directory = [listing with { UrsaFairPlay = JsonSerializer.SerializeToElement(true) }];
+                await page.RefreshAsync(page.PageToken);
+                check(page.Labels() == ("retry", "fairPlay"), "extra mods have their own retry action");
+                int priorConnections = connects, priorPrompts = prompts, priorHandoffs = handoffs, priorAccess = accessRequests;
+                await Join();
+                check(page.Labels() == ("retry", "fairPlay") && prompts == priorPrompts && accessRequests == priorAccess &&
+                    handoffs == priorHandoffs && connects == priorConnections, "retry cannot install or join with extra mods");
+                MultiplayerEnvironment.Observed = ready;
+                await Join();
+                check(page.Labels().Action == "join" && handoffs == priorHandoffs && connects == priorConnections,
+                    "a clean recheck must not join on the same click");
+                await Join();
+                check(handoffs == priorHandoffs + 1 && connects == priorConnections, "explicit join after clean recheck");
+                MultiplayerEnvironment.Observed = extra;
+                check(await launch!.ResolveAsync(exe, () => true, default) is null && connects == priorConnections,
+                    "extra mods before connection block the request");
+                MultiplayerEnvironment.Observed = ready;
+                changedComponents = extra;
+                check(await launch.ResolveAsync(exe, () => true, default) is null && connects == priorConnections + 1,
+                    "extra mods added during connection block the handoff");
+                MultiplayerEnvironment.Observed = ready;
+                changedComponents = null;
+                check(await launch.ResolveAsync(exe, () => true, default) is not null && connects == priorConnections + 2,
+                    "clean checks before and after connection allow the handoff");
+            }
+            finally
+            {
+                MultiplayerEnvironment.OnInspect = null;
+                MultiplayerEnvironment.Observed = ready;
+            }
             page.Leave();
         }
         finally { Directory.Delete(scratch, recursive: true); }

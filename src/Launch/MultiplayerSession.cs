@@ -209,6 +209,7 @@ internal sealed class MultiplayerSession(ModuleLifetime lifetime, WindowNetwork 
         MultiplayerEnvironmentIssue.SixMMissing => ("install", "six"),
         MultiplayerEnvironmentIssue.BuildMismatch => ("switch", "mismatch"),
         MultiplayerEnvironmentIssue.LegacyConflict => ("workshop", "legacy"),
+        MultiplayerEnvironmentIssue.ExtraMods => ("retry", "fairPlay"),
         MultiplayerEnvironmentIssue.SixMInvalid or MultiplayerEnvironmentIssue.Inaccessible => ("retry", "unsafe"),
         _ => ("workshop", "ursa")
     };
@@ -318,7 +319,8 @@ internal sealed class MultiplayerSession(ModuleLifetime lifetime, WindowNetwork 
             if (view.Busy()) { view.Error("busy"); return; }
         }
         if (_probe is not { Executable: not null } probe || !probe.Current() ||
-            probe.Result.Issue is MultiplayerEnvironmentIssue.SixMInvalid or MultiplayerEnvironmentIssue.Inaccessible)
+            probe.Result.Issue is MultiplayerEnvironmentIssue.SixMInvalid or MultiplayerEnvironmentIssue.Inaccessible
+                or MultiplayerEnvironmentIssue.ExtraMods)
         {
             await InspectAsync(token);
             return;
