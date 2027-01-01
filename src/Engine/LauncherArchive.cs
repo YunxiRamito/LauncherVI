@@ -1,3 +1,4 @@
+using System.Formats.Tar;
 using System.IO;
 using System.IO.Compression;
 using System.Diagnostics;
@@ -7,9 +8,9 @@ namespace LauncherVI.Engine;
 
 /// <summary>
 /// Archive extraction for release assets and save archives.
-/// Zip is handled in managed code with explicit limits (entry count, expanded
-/// size, path traversal, reparse points); other mainstream archive formats
-/// (.7z, .rar, .tar.*, .cab, .iso, etc.) use the bundled Windows <c>tar.exe</c>
+/// ZIP, TAR and TAR.GZ are handled in managed code with explicit limits (entry
+/// count, expanded size, path traversal); other mainstream archive formats
+/// (.7z, .rar, .tar.xz, .cab, .iso, etc.) use the bundled Windows <c>tar.exe</c>
 /// (libarchive) with optional fallback to locally installed 7-Zip / WinRAR tools.
 /// </summary>
 internal static class LauncherArchive
@@ -52,8 +53,24 @@ internal static class LauncherArchive
     internal static async Task<IReadOnlyList<string>> ExtractAsync(string archive, string destination,
         Action<string>? log, CancellationToken cancellation)
     {
+        cancellation.ThrowIfCancellationRequested();
         LauncherPaths.EnsureDir(destination);
         string kind = KindOf(archive);
+        if (kind is "tar" or "tar.gz")
+        {
+            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            attempt.CancelAfter(TimeSpan.FromMinutes(10));
+            try
+            {
+                return await Task.Run(() => ExtractTarAsync(archive, destination, kind == "tar.gz", log, attempt.Token),
+                    attempt.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && attempt.IsCancellationRequested)
+            {
+                throw new InvalidOperationException("解压超过 10 分钟，已停止");
+            }
+        }
+
         if (kind == "zip")
         {
             try
@@ -73,6 +90,53 @@ internal static class LauncherArchive
             throw new NotSupportedException($"不支持的压缩格式：{Path.GetExtension(archive)}");
 
         return await ExtractWithExternalToolsAsync(archive, destination, kind, log, cancellation).ConfigureAwait(false);
+    }
+
+    // Hard links look like regular files in a post-extraction reparse scan. Read TAR
+    // headers ourselves so neither links nor special entries reach the filesystem.
+    private static async Task<IReadOnlyList<string>> ExtractTarAsync(string archive, string destination,
+        bool compressed, Action<string>? log, CancellationToken cancellation)
+    {
+        string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination));
+        var written = new List<string>();
+        int entries = 0;
+        long total = 0;
+        await using var source = File.OpenRead(archive);
+        await using var gzip = compressed ? new GZipStream(source, CompressionMode.Decompress) : null;
+        await using var tar = new TarReader((Stream?)gzip ?? source, leaveOpen: true);
+        while (await tar.GetNextEntryAsync(copyData: false, cancellation).ConfigureAwait(false) is { } entry)
+        {
+            if (++entries > MaxEntries)
+                throw new InvalidDataException($"压缩包条目超过上限（{MaxEntries}）");
+            if (entry.EntryType == TarEntryType.GlobalExtendedAttributes) continue;
+            if (entry.EntryType is not (TarEntryType.Directory or TarEntryType.RegularFile or TarEntryType.V7RegularFile))
+                throw new InvalidDataException($"压缩包包含链接或特殊条目：{entry.Name}");
+
+            // Accept ./ wrappers but reject .. and Windows' trailing-dot/space aliases.
+            string relative = entry.Name.Replace('\\', '/');
+            if (relative.StartsWith('/') || relative.Contains(':') ||
+                relative.Split('/').Any(part => part != "." && (part.EndsWith('.') || part.EndsWith(' '))) ||
+                !LauncherPaths.TryResolveInside(root, relative, out string target) || LauncherPaths.HasReparsePoint(root, target))
+                throw new InvalidDataException($"压缩包内路径无效：{entry.Name}");
+
+            if (entry.EntryType == TarEntryType.Directory)
+            {
+                Directory.CreateDirectory(target);
+                continue;
+            }
+            if (entry.Length > MaxExpandedBytes - total)
+                throw new InvalidDataException($"解压后体积超过上限（{LauncherPaths.FormatBytes(MaxExpandedBytes)}）");
+            total += entry.Length;
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            await entry.ExtractToFileAsync(target, overwrite: false, cancellation).ConfigureAwait(false);
+            written.Add(Path.GetRelativePath(root, target));
+        }
+
+        // Include parent directories created implicitly, as the external extractor does.
+        EnsureExtractedTreeWithinLimits(root);
+        cancellation.ThrowIfCancellationRequested();
+        log?.Invoke($"解压完成：{written.Count} 个文件");
+        return written;
     }
 
     private static async Task<IReadOnlyList<string>> ExtractZipAsync(string archive, string destination,
