@@ -1152,11 +1152,12 @@ internal static class LauncherWorkshopCatalogTransport
     internal static async Task<(IReadOnlyList<WorkshopItem> Items, IReadOnlyDictionary<string, int> ThemeDownloads, string UpdatedAt)>
         FetchExtensionsFromOriginsAsync(
             IReadOnlyList<Uri> origins,
-            Func<TimeSpan, HttpClient> clientFactory,
+            HttpClient client,
             TimeSpan perOriginTimeout,
             string? cacheFilePath,
             Action<string, Exception>? onAttemptFailed,
-            CancellationToken cancellation)
+            CancellationToken cancellation,
+            string? launcherVersion = null)
     {
         if (origins.Count == 0)
             throw new HttpRequestException("No Workshop catalog origins are configured.");
@@ -1166,23 +1167,26 @@ internal static class LauncherWorkshopCatalogTransport
         foreach (Uri origin in origins)
         {
             attempted.Add(origin.Host);
-            using var client = clientFactory(perOriginTimeout);
+            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            attempt.CancelAfter(perOriginTimeout);
             try
             {
                 Uri url = new(origin, LauncherWorkshopCatalogParser.ExtensionsCatalogPath);
-                using var response = await client.GetAsync(url, cancellation).ConfigureAwait(false);
-                response.EnsureSuccessStatusCode();
-                string json = await response.Content.ReadAsStringAsync(cancellation).ConfigureAwait(false);
-                var parsed = LauncherWorkshopCatalogParser.ParseExtensionsJson(json);
+                using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                if (launcherVersion is not null)
+                    request.Headers.UserAgent.ParseAdd($"LauncherVI/{launcherVersion}");
+                var (parsed, json, _) = await CatalogHttpClient.ReadAsync(client, request,
+                    LauncherWorkshopCatalogParser.ParseExtensionsJson, sharePending: true, attempt.Token).ConfigureAwait(false);
                 cancellation.ThrowIfCancellationRequested();
-                TryWriteCatalogCache(cacheFilePath, json);
+                TryWriteCatalogCache(cacheFilePath, json!);
                 return parsed;
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
             {
                 throw;
             }
-            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException or InvalidOperationException or JsonException)
+            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or IOException
+                                        or InvalidDataException or InvalidOperationException or JsonException)
             {
                 lastError = ex;
                 onAttemptFailed?.Invoke(origin.Host, ex);

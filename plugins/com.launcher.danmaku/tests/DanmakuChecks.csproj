@@ -14,6 +14,8 @@
     <ProjectReference Include="../../../LauncherVI.PluginApi/LauncherVI.PluginApi.csproj" />
     <Compile Include="Program.cs" />
     <Compile Include="BadgeTestSettings.cs" />
+    <Compile Include="PreferenceChecks.cs" />
+    <Compile Include="../src/DanmakuPreferenceHub.cs" Link="DanmakuPreferenceHub.cs" />
     <Compile Include="../../../src/Shared/LauncherRankStyles.cs" Link="LauncherRankStyles.cs" />
     <Compile Include="../../../src/Theme/SponsorBadgePreference.cs" Link="SponsorBadgePreference.cs" />
     <Compile Include="../src/DanmakuDockLayout.cs" Link="DanmakuDockLayout.cs" />

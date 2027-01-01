@@ -11,6 +11,8 @@ while (!File.Exists(Path.Combine(workspace, "LauncherVI.csproj")))
     workspace = parent.FullName;
 }
 int passed = 0;
+if (args.Length == 0 || args is ["--catalog-transfer"]) await CatalogTransferChecks.RunAsync(Check);
+if (args is ["--catalog-transfer"]) return;
 await RefreshChecks.RunAsync(Check);
 void Check(bool condition, string name)
 {

@@ -14,7 +14,7 @@ namespace LauncherVI;
 internal sealed class PortWatchClient
 {
     private const string BaseUrl = "https://portwatch-vi.xyz";
-    private const string SiteStatsUrl = "https://vi.ramirinko.top/api/stats/summary";
+    private const string SiteStatsUrl = "https://vi.ramirinko.top/api/stats/summary?view=widget";
     private const string CommunityFile = "community.json";
     private const string SamplesFile = "samples.json";
     private const string SiteStatsFile = "site-stats.json";

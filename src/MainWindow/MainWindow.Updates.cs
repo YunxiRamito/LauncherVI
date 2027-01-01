@@ -520,7 +520,11 @@ public sealed partial class MainWindow
     }
 
     private UpdateFeedClient CreateUpdateOperationClient() =>
-        new(_network.CreateHandler(LauncherNetworkScope.Download));
+        new(_network.CreateHandler(LauncherNetworkScope.Download))
+        {
+            NetworkSession = _network.NetworkToken,
+            TransferLog = message => LauncherLog.Write("update", message)
+        };
 
     private async Task<bool> DownloadAndStartUpdateAsync(UpdateRelease release, CancellationToken token,
         Action<int> progress, Action startingHelper)

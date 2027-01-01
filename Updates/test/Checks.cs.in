@@ -132,6 +132,7 @@ try
     }
     using RSA rsa = RSA.Create(2048);
     string publicKey = rsa.ExportSubjectPublicKeyInfoPem();
+    if (coordinatorOnly || args.Length == 1) await CheckResumptionAsync(root, publicKey, Sign);
     if (bridgeOnly || args.Length == 1) await CheckBridgeAsync(root, publicKey, Sign);
     if (bridgeOnly) return;
     using var handler = new FakeHandler();
@@ -581,6 +582,116 @@ UpdateRelease release = (await client.CheckAsync("0.1.1.0"))!;
     }
 }
 finally { Directory.Delete(root, recursive: true); }
+
+static async Task CheckResumptionAsync(string root, string key, Func<byte[], string, string, byte[]> sign)
+{
+    Uri primary = new("https://first.invalid/api/launcher/updates/stable/latest");
+    Uri mirror = new("https://second.invalid/api/launcher/updates/stable/latest");
+    byte[] package = new byte[400000];
+    new Random(41).NextBytes(package);
+    const int split = 100000;
+    byte[] signed = sign(package, "2.0.1.0", "stable");
+    using var network = new CancellationTokenSource();
+    foreach (string mode in new[] { "resume", "ignored", "bad-prefix", "wrong-offset", "wrong-total",
+        "wrong-length", "wrong-end", "range-416", "bad-hash", "cancel", "encoded", "unsolicited" })
+    {
+        string staging = Path.Combine(root, mode);
+        List<string> logs = [];
+        List<long> progress = [];
+        int requests = 0;
+        using var cancel = new CancellationTokenSource();
+        using var handler = new AsyncFakeHandler();
+        using var client = new UpdateFeedClient(handler, key, "stable", [primary, mirror])
+            { TransferLog = logs.Add, NetworkSession = network.Token };
+        var release = client.VerifyConfiguredEnvelope(signed, primary);
+        handler.ReplyAsync = (request, _) =>
+        {
+            int attempt = ++requests;
+            var range = request.Headers.Range?.Ranges.Single();
+            if (attempt == 1)
+            {
+                Assert(range is null && request.RequestUri!.Host == primary.Host, "unexpected initial request");
+                if (mode == "unsolicited")
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.PartialContent) { Content = new ByteArrayContent(package) });
+                byte[] prefix = package[..split];
+                if (mode == "bad-prefix") prefix[0] ^= 1;
+                var cut = Response(prefix);
+                cut.Content.Headers.ContentLength = package.Length;
+                return Task.FromResult(cut);
+            }
+            Assert(request.RequestUri!.Host == mirror.Host && attempt <= 3, "unbounded or unexpected fallback");
+            if (mode == "unsolicited" || attempt == 3)
+            {
+                Assert(range is null, "fresh retry retained Range");
+                return Task.FromResult(Response(mode == "bad-hash" ? new byte[package.Length] : package));
+            }
+            Assert(range?.From == split && range.To is null, "missing resume offset");
+            if (mode == "ignored") return Task.FromResult(Response(package));
+            if (mode == "range-416") return Task.FromResult(new HttpResponseMessage(HttpStatusCode.RequestedRangeNotSatisfiable));
+            byte[] remaining = package[split..];
+            if (mode == "bad-hash") remaining[0] ^= 1;
+            var response = new HttpResponseMessage(HttpStatusCode.PartialContent) { Content = new ByteArrayContent(remaining) };
+            var headers = response.Content.Headers;
+            headers.ContentRange = new(mode == "wrong-offset" ? split - 1 : split,
+                package.Length - (mode == "wrong-end" ? 2 : 1), package.Length + (mode == "wrong-total" ? 1 : 0));
+            if (mode == "wrong-length") headers.ContentLength = remaining.Length - 1;
+            if (mode == "encoded") headers.ContentEncoding.Add("gzip");
+            return Task.FromResult(response);
+        };
+        try
+        {
+            string file = await client.DownloadVerifiedAsync(release, staging, cancel.Token, (n, total) =>
+            {
+                Assert(total == package.Length && n <= total, "progress exceeds signed size");
+                progress.Add(n);
+                if (mode == "cancel" && n == split) cancel.Cancel();
+            });
+            Assert(mode is not ("bad-hash" or "cancel" or "encoded") && File.ReadAllBytes(file).SequenceEqual(package) &&
+                client.LastDownloadFeedUri == mirror, $"unexpected output for {mode}");
+            Assert(requests == (mode is "resume" or "ignored" or "unsolicited" ? 2 : 3), $"wrong GET count for {mode}");
+            if (mode == "resume") Assert(progress.Count(value => value == 0) == 1 &&
+                logs.Any(line => line.Contains("requestedOffset=100000") && line.Contains("verified")), "lost progress or diagnostics");
+            if (mode == "ignored") Assert(progress.Count(value => value == 0) == 2, "full response not restarted");
+            File.Delete(file);
+        }
+        catch (OperationCanceledException) when (mode == "cancel")
+        {
+            Assert(requests == 1 && logs.Single().Contains("cancelled"), "user cancellation triggered failover");
+        }
+        catch (IOException) when (mode is "bad-hash" or "encoded")
+        {
+            Assert(requests == (mode == "encoded" ? 2 : 3) && client.LastDownloadFeedUri is null, "invalid data accepted");
+        }
+        Assert(!Directory.EnumerateFileSystemEntries(staging).Any(), $"abandoned download for {mode}");
+    }
+
+    // The previous primary failed. A new client in this session should prefer
+    // the mirror only for automatic transfers, never after changing networks.
+    async Task AssertOrder(CancellationToken session, bool auto, Uri expected, bool mirrorOffline = false)
+    {
+        using var handler = new AsyncFakeHandler();
+        using var client = new UpdateFeedClient(handler, key, "stable", [primary, mirror])
+            { NetworkSession = session, TransferLog = _ => throw new IOException("log unavailable") };
+        handler.ReplyAsync = async (req, token) =>
+        {
+            if (req.Method != HttpMethod.Head) return Response(req.RequestUri!.AbsolutePath.EndsWith(".zip") ? package : signed);
+            if (req.RequestUri == primary) return new HttpResponseMessage(HttpStatusCode.OK);
+            await Task.Delay(40, token);
+            return new HttpResponseMessage(mirrorOffline ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK);
+        };
+        var release = await client.CheckAsync("2.0.0.0", auto) ?? throw new Exception("missing release");
+        Assert(release.FeedUri == primary, "package score changed manifest selection");
+        string packagePath = await client.DownloadVerifiedAsync(release, Path.Combine(root, "order"));
+        Assert(client.LastDownloadFeedUri == expected, "download ranking crossed session or fixed choice");
+        File.Delete(packagePath);
+    }
+    await AssertOrder(network.Token, true, mirror);
+    await AssertOrder(network.Token, true, primary, mirrorOffline: true);
+    using var next = new CancellationTokenSource();
+    await AssertOrder(next.Token, true, primary);
+    await AssertOrder(network.Token, false, primary);
+    Console.WriteLine("PASS: signed cross-source resume, range rejection, fresh retry, cancellation and session-scoped ranking");
+}
 
 static async Task CheckBridgeAsync(string root, string publicKey, Func<byte[], string, string, byte[]> sign)
 {

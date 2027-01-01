@@ -26,25 +26,26 @@ namespace LauncherV.Danmaku;
 /// </summary>
 internal sealed class DanmakuPreferenceHub
 {
-    /// <summary>缓存有效期：15 秒。超过就重新读一次 —— 启动器设置页刚改过的值最多隔这么久生效。</summary>
+    /// <summary>发送弹幕或查看样式时，最多复用 15 秒内的偏好。空闲时仅每两分钟检查更新。</summary>
     internal const int CacheTtlSeconds = 15;
 
-    private const int CacheTtlMs = CacheTtlSeconds * 1000;
+    private readonly TimeProvider _clock;
 
     private readonly DanmakuActions _actions;
     private readonly IPluginLog _log;
     private readonly object _gate = new();
 
     private DanmakuPreferencesResult? _snapshot;
-    private long _fetchedAtMs;
+    private long _fetchedAt;
     private int _generation;
     private Task<DanmakuPreferencesResult>? _inFlight;
     private PendingWrite? _pending;
 
-    internal DanmakuPreferenceHub(DanmakuActions actions, IPluginLog log)
+    internal DanmakuPreferenceHub(DanmakuActions actions, IPluginLog log, TimeProvider? clock = null)
     {
         _actions = actions;
         _log = log;
+        _clock = clock ?? TimeProvider.System;
     }
 
     /// <summary>偏好真的变了（首次读到、本地保存成功、心跳发现服务端不同、账号切换后重读）。</summary>
@@ -57,16 +58,6 @@ internal sealed class DanmakuPreferenceHub
         {
             lock (_gate)
                 return _snapshot;
-        }
-    }
-
-    /// <summary>缓存过期了吗（过期 = 下一次读必须真的去问服务器）。</summary>
-    internal bool IsStale
-    {
-        get
-        {
-            lock (_gate)
-                return _snapshot is null || Environment.TickCount64 - _fetchedAtMs >= CacheTtlMs;
         }
     }
 
@@ -89,7 +80,7 @@ internal sealed class DanmakuPreferenceHub
         {
             _generation++;
             _snapshot = null;
-            _fetchedAtMs = 0;
+            _fetchedAt = 0;
             _inFlight = null;
             // 待同步的这一笔属于上一个账号，不能换人之后再替别人提交。
             _pending = null;
@@ -101,15 +92,16 @@ internal sealed class DanmakuPreferenceHub
     /// 读偏好。<paramref name="force"/> 为 false 且缓存还新鲜时直接返回缓存，一个请求都不发；
     /// 同时进来的多次读共用同一趟请求（单飞），免得面板一开就打一串。
     /// </summary>
-    internal Task<DanmakuPreferencesResult> GetAsync(bool force, CancellationToken cancel = default)
+    internal Task<DanmakuPreferencesResult> GetAsync(bool force, CancellationToken cancel = default) =>
+        ReadAsync(force ? TimeSpan.Zero : TimeSpan.FromSeconds(CacheTtlSeconds), cancel);
+
+    private Task<DanmakuPreferencesResult> ReadAsync(TimeSpan maxAge, CancellationToken cancel)
     {
         DanmakuPreferencesResult? cached;
         Task<DanmakuPreferencesResult>? flight;
         lock (_gate)
         {
-            cached = !force && _snapshot is { } snapshot && Environment.TickCount64 - _fetchedAtMs < CacheTtlMs
-                ? snapshot
-                : null;
+            cached = _snapshot is not null && _clock.GetElapsedTime(_fetchedAt) < maxAge ? _snapshot : null;
             flight = cached is null ? _inFlight : null;
             if (cached is null && flight is null)
             {
@@ -171,7 +163,7 @@ internal sealed class DanmakuPreferenceHub
                 return;
             previous = _snapshot;
             _snapshot = result;
-            _fetchedAtMs = Environment.TickCount64;
+            _fetchedAt = _clock.GetTimestamp();
         }
 
         // 首读也算"变了"：面板正等着这几个值把勾选与色块画出来。
@@ -257,6 +249,16 @@ internal sealed class DanmakuPreferenceHub
         return false;
     }
 
+    // Presence stays on its 20-second cadence. Retry writes every tick, even when idle.
+    internal async Task RefreshOnPresenceAsync(bool styleOpen, CancellationToken cancel)
+    {
+        if (!_actions.IsSignedIn) return;
+        await FlushPendingAsync(cancel).ConfigureAwait(false);
+        cancel.ThrowIfCancellationRequested();
+        var maxAge = styleOpen ? TimeSpan.FromSeconds(CacheTtlSeconds) : TimeSpan.FromMinutes(2);
+        await ReadAsync(maxAge, cancel).ConfigureAwait(false);
+    }
+
     /// <summary>
     /// 发送前的一次保鲜：先把排队的那一笔补发，再按 TTL 判断要不要重读。
     /// 失败不影响发送 —— 沿用上一次读到的值，绝不让一次网络抖动挡住玩家发弹幕。
@@ -269,10 +271,7 @@ internal sealed class DanmakuPreferenceHub
         if (HasPendingWrite)
             await FlushPendingAsync(cancel).ConfigureAwait(false);
 
-        if (!IsStale)
-            return true;
-
-        DanmakuPreferencesResult result = await GetAsync(force: true, cancel).ConfigureAwait(false);
+        DanmakuPreferencesResult result = await GetAsync(force: false, cancel).ConfigureAwait(false);
         if (!result.Ok)
             _log.Info($"发送前刷新账号外观失败（{result.Detail}）：沿用上一次读到的值");
         return result.Ok;
@@ -300,7 +299,7 @@ internal sealed class DanmakuPreferenceHub
                 };
             }
             _snapshot = next;
-            _fetchedAtMs = Environment.TickCount64;
+            _fetchedAt = _clock.GetTimestamp();
         }
 
         RaiseChanged(new DanmakuPreferenceChangedEventArgs(next, DanmakuPreferenceChangeOrigin.Local));

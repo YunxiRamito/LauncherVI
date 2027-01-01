@@ -177,8 +177,8 @@ internal static class ScoutDatabase
             }
         }
 
-        // The home widget stores the same public response. It may be the only copy
-        // available when opening the database offline for the first time.
+        // A widget-only cache has counts, builds and GPUs, but no detailed charts.
+        // Prefer the database's full snapshot whenever it is available offline.
         return await ReadCacheAsync(path, ct).ConfigureAwait(false) ??
             await ReadCacheAsync(Path.Combine(LauncherPaths.DataDir, "portwatch-cache", "site-stats.json"), ct).ConfigureAwait(false);
     }

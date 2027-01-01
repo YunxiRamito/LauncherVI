@@ -3174,18 +3174,103 @@ try
 
         var seenHosts = new List<string>();
         var edge = new Uri($"https://{RepositoryDownloadRoutes.EdgeHost}/");
-        var direct = LauncherWorkshopCatalogTransport.FetchExtensionsFromOriginsAsync(
-            [edge, new Uri("https://vi.ramirinko.top")],
-            timeout => new HttpClient(new RoutingWorkshopHandler(req =>
+        using var directClient = new HttpClient(new RoutingWorkshopHandler(req =>
             {
                 Assert(req.RequestUri == new Uri(edge, "/api/launcher/extensions") &&
                     req.Method == HttpMethod.Get && req.Content is null &&
                     req.Headers.Authorization is null && !req.Headers.Contains("Cookie"),
                     "Only an anonymous catalog GET may use the selected IP");
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(validJson) };
-            })) { Timeout = timeout },
+            }));
+        var direct = LauncherWorkshopCatalogTransport.FetchExtensionsFromOriginsAsync(
+            [edge, new Uri("https://vi.ramirinko.top")], directClient,
             TimeSpan.FromSeconds(8), null, null, CancellationToken.None).GetAwaiter().GetResult();
         Assert(direct.Items.Single().Id == "community.fallback-test", "IP catalog item did not load");
+
+        var validators = new List<string?>();
+        using var pooled = new CatalogHttpClient(new RoutingWorkshopHandler(request =>
+        {
+            Assert(request.Method == HttpMethod.Get, "CC and cold workshop requests use GET directly");
+            validators.Add(request.Headers.IfNoneMatch.FirstOrDefault()?.Tag);
+            if (validators.Count == 2)
+                return new HttpResponseMessage(HttpStatusCode.NotModified);
+            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(validJson) };
+            response.Headers.ETag = new("\"workshop\"");
+            if (validators.Count == 4) response.Headers.CacheControl = new() { NoStore = true };
+            return response;
+        }));
+        void ReadShared(Uri origin, string version = "2.0.1")
+        {
+            var page = LauncherWorkshopCatalogTransport.FetchExtensionsFromOriginsAsync(
+                [origin], pooled, TimeSpan.FromSeconds(3), null, null, default, version).GetAwaiter().GetResult();
+            Assert(page.Items.Single().Id == "community.fallback-test", "validated online catalog contents");
+        }
+        ReadShared(edge);
+        ReadShared(edge);
+        ReadShared(new Uri("https://vi.ramirinko.top"));
+        ReadShared(edge, "2.0.2");
+        ReadShared(edge, "2.0.2");
+        pooled.DefaultRequestHeaders.Authorization = new("Bearer", "fixture");
+        ReadShared(edge);
+        pooled.DefaultRequestHeaders.Authorization = null;
+        ReadShared(edge);
+        Assert(validators.SequenceEqual([null, "\"workshop\"", null, null, null, null, "\"workshop\""]),
+            "workshop validates 304, isolates origin, client version and authorized requests, honours no-store");
+
+        int mainRequests = 0;
+        using var mainClient = new CatalogHttpClient(new RoutingWorkshopHandler(request =>
+        {
+            int n = ++mainRequests;
+            bool probe = n is 2 or 3 or 5 or 7;
+            Assert(request.Method == (probe ? HttpMethod.Head : HttpMethod.Get) &&
+                request.Headers.UserAgent.ToString() == "LauncherVI/2.0.1", "workshop HEAD uses the same launcher variant");
+            Assert(n is 1 or 8 ? !request.Headers.IfNoneMatch.Any() :
+                request.Headers.IfNoneMatch.Single().ToString() == "W/\"workshop\"", "preserve weak workshop ETag");
+            if (n == 3) return new HttpResponseMessage(HttpStatusCode.MethodNotAllowed);
+            if (n == 5) return new HttpResponseMessage(HttpStatusCode.OK);
+            if (n is 4 or 8) return new HttpResponseMessage(HttpStatusCode.NotModified);
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+                { Content = new StringContent(probe ? "" : validJson) };
+            response.Headers.ETag = new(n == 7 ? "\"changed\"" : "\"workshop\"", isWeak: true);
+            return response;
+        }));
+        void ReadMain()
+        {
+            var page = LauncherWorkshopCatalogTransport.FetchExtensionsFromOriginsAsync(
+                [new Uri("https://vi.ramirinko.top")], mainClient, TimeSpan.FromSeconds(3), null, null,
+                default, "2.0.1").GetAwaiter().GetResult();
+            Assert(page.Items.Count == 1, "validated main workshop body");
+        }
+        ReadMain();
+        ReadMain();
+        Assert(mainRequests == 2, "matching weak HEAD saves a GET");
+        ReadMain();
+        ReadMain();
+        Assert(mainRequests == 6, "unsupported HEAD and missing ETag each fall back to GET");
+        try { ReadMain(); Assert(false, "unconditional 304 cannot confirm a changed catalog"); }
+        catch (HttpRequestException) { Assert(mainRequests == 8, "changed HEAD requires a full response"); }
+
+        int step = 0;
+        using var malformed = new CatalogHttpClient(new RoutingWorkshopHandler(request =>
+        {
+            step++;
+            Assert(step == 1 ? !request.Headers.IfNoneMatch.Any() : request.Headers.IfNoneMatch.Single().Tag == "\"good\"",
+                "bad responses cannot replace the previously parsed validator");
+            var response = new HttpResponseMessage(step is 2 or 4 ? HttpStatusCode.NotModified : HttpStatusCode.OK)
+                { Content = new StringContent(step == 3 ? "<invalid>" : validJson) };
+            response.Headers.ETag = new(step is 2 or 3 ? "\"bad\"" : "\"good\"");
+            return response;
+        }));
+        for (int index = 1; index <= 4; index++)
+        {
+            try
+            {
+                var page = LauncherWorkshopCatalogTransport.FetchExtensionsFromOriginsAsync(
+                    [edge], malformed, TimeSpan.FromSeconds(3), null, null, default).GetAwaiter().GetResult();
+                Assert(index is 1 or 4 && page.Items.Count == 1, "reject mismatched 304 and malformed catalog");
+            }
+            catch (HttpRequestException) when (index is 2 or 3) { }
+        }
 
         var origins = new[]
         {
@@ -3194,9 +3279,7 @@ try
             new Uri("https://vi.ramirinko.cc"),
         };
 
-        var result = LauncherWorkshopCatalogTransport.FetchExtensionsFromOriginsAsync(
-            origins,
-            timeout => new HttpClient(new RoutingWorkshopHandler(req =>
+        using var fallbackClient = new HttpClient(new RoutingWorkshopHandler(req =>
             {
                 string host = req.RequestUri!.Host;
                 seenHosts.Add(host);
@@ -3208,7 +3291,9 @@ try
                 {
                     Content = new StringContent(validJson, Encoding.UTF8, "application/json"),
                 };
-            })) { Timeout = timeout },
+            }));
+        var result = LauncherWorkshopCatalogTransport.FetchExtensionsFromOriginsAsync(
+            origins, fallbackClient,
             TimeSpan.FromSeconds(8),
             cacheFile,
             onAttemptFailed: null,
@@ -3225,9 +3310,9 @@ try
         string errorMessage = string.Empty;
         try
         {
+            using var deadClient = new HttpClient(new RoutingWorkshopHandler(_ => throw new HttpRequestException("offline")));
             LauncherWorkshopCatalogTransport.FetchExtensionsFromOriginsAsync(
-                origins,
-                timeout => new HttpClient(new RoutingWorkshopHandler(_ => throw new HttpRequestException("offline"))) { Timeout = timeout },
+                origins, deadClient,
                 TimeSpan.FromSeconds(8),
                 cacheFile,
                 onAttemptFailed: null,
@@ -3260,13 +3345,13 @@ try
         bool canceled = false;
         try
         {
-            LauncherWorkshopCatalogTransport.FetchExtensionsFromOriginsAsync(
-                origins,
-                timeout => new HttpClient(new RoutingWorkshopHandler(req =>
+            using var canceledClient = new HttpClient(new RoutingWorkshopHandler(req =>
                 {
                     cancelSeen.Add(req.RequestUri!.Host);
                     throw new OperationCanceledException(cts.Token);
-                })) { Timeout = timeout },
+                }));
+            LauncherWorkshopCatalogTransport.FetchExtensionsFromOriginsAsync(
+                origins, canceledClient,
                 TimeSpan.FromSeconds(8),
                 cacheFile,
                 onAttemptFailed: null,
