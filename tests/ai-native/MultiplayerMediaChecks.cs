@@ -1,4 +1,3 @@
-using Microsoft.Graphics.Canvas.UI.Xaml;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
@@ -8,7 +7,7 @@ using Microsoft.UI.Xaml.Media.Imaging;
 
 namespace LauncherVI;
 
-// Test the real Win2D surface and image decoder without opening the launcher,
+// Test the image decoder without opening the launcher,
 // contacting a directory, or initializing a movie or audio device.
 internal static class MultiplayerMediaChecks
 {
@@ -26,7 +25,9 @@ internal static class MultiplayerMediaChecks
             throw new InvalidOperationException("Expected the isolated window to be off screen.");
         host.Show(false);
 
-        var png = await MultiplayerPreview.ReadBundledPosterAsync(token);
+        // Synthetic 2×2 RGB image. The media decoder must work without any bundled artwork.
+        var png = Convert.FromBase64String(
+            "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGP4z8DAAMIM/4EAAB/uBfsL2WiLAAAAAElFTkSuQmCC");
         foreach (var (width, height) in new[] { (1302, 732), (650, 365) })
         {
             stage.Width = width;
@@ -40,38 +41,18 @@ internal static class MultiplayerMediaChecks
 
     private static async Task CheckPageAsync(Grid stage, ModuleLifetime theme, byte[] png, CancellationToken token)
     {
-        using var poster = new MultiplayerPoster(theme);
         var layer = new Grid { IsHitTestVisible = false };
         try
         {
-            // A background requested before the host draws must be cancellable.
-            // Cancelling this wait must not complete or poison the shared first frame.
             using var obsolete = new CancellationTokenSource();
-            var pending = poster.SetOfficialBackgroundAsync(png, false, obsolete.Token);
-            Require(!pending.IsCompleted, "Background waits for the first frame");
             obsolete.Cancel();
-            await ExpectCancellationAsync(pending, token);
-            Require(!poster.FirstPaint.IsCompleted, "First frame still belongs to the page");
-
-            stage.Children.Add(poster.Surface);
             stage.Children.Add(layer);
-            poster.SetTitleHeight(48);
-            await poster.FirstPaint.WaitAsync(token);
-            Require(poster.Ready && !poster.Surface.IsHitTestVisible, "Poster artwork decoded");
-            Require(Fits(poster.Surface, stage) && Fits(layer, stage), "Poster and preview fill the available space");
-
-            await DrawAsync(poster, PosterFrame.Dusk, token);
-            await poster.SetOfficialBackgroundAsync(png, true, token);
-            poster.FinishBackgroundFade();
-            await DrawAsync(poster, PosterFrame.Sample(PosterFrame.Dusk, default, .55f), token);
-            await DrawAsync(poster, default, token);
-            await DrawAsync(poster, PosterFrame.Bay, token);
-
             using var first = new MultiplayerPreview(layer, theme);
             await first.PosterAsync(png, token);
             Require(layer.Children.Count == 1 && layer.Children[0].Opacity == 0, "Prepared image stays hidden");
             first.Show(false);
             stage.UpdateLayout();
+            Require(Fits(layer, stage), "Preview fills the available space");
             Require(layer.Children[0] is Image
                 {
                     IsHitTestVisible: false, Opacity: 1, Stretch: Stretch.UniformToFill,
@@ -96,29 +77,12 @@ internal static class MultiplayerMediaChecks
         }
         finally
         {
-            poster.Dispose();
             stage.Children.Clear();
         }
-        Require(!poster.Ready && poster.FirstPaint.IsCompleted, "Closed poster released its artwork");
     }
 
     private static bool Fits(FrameworkElement element, Grid stage) => element.IsLoaded &&
         Math.Abs(element.ActualWidth - stage.Width) <= 1 && Math.Abs(element.ActualHeight - stage.Height) <= 1;
-
-    private static async Task DrawAsync(MultiplayerPoster poster, PosterFrame frame, CancellationToken token)
-    {
-        var drawn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        void OnDraw(CanvasControl sender, CanvasDrawEventArgs args) => drawn.TrySetResult();
-        poster.Surface.Draw += OnDraw;
-        try
-        {
-            poster.Present(frame);
-            poster.Surface.Invalidate();
-            await drawn.Task.WaitAsync(token);
-            Require(poster.Ready, "Frame drawn after navigation");
-        }
-        finally { poster.Surface.Draw -= OnDraw; }
-    }
 
     private static async Task ExpectCancellationAsync(Task task, CancellationToken timeout)
     {

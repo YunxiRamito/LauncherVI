@@ -63,7 +63,7 @@ public sealed partial class MainWindow
 
         var lifetime = _modules.Widgets;
         lifetime.OnClose("overlay.notice", () => _hostWindowState.NoticeHandler = null);
-        foreach (FrameworkElement panel in new FrameworkElement[] { PreferencesPane, ConsolePane, ParamsFlyout, AiChatDrawer, RepositoryPickerPanel, SavePickerPanel })
+        foreach (FrameworkElement panel in new FrameworkElement[] { PreferencesPane, ConsolePane, ParamsFlyout, AiChatDrawer, RepositoryPickerPanel, SavePickerPanel, ServerPickerPanel })
         {
             long subscription = panel.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, OnOverlayPanelVisibilityChanged);
             lifetime.OnClose("overlay.panel", () => panel.UnregisterPropertyChangedCallback(UIElement.VisibilityProperty, subscription));
@@ -133,11 +133,13 @@ public sealed partial class MainWindow
         // 标题栏和协议跳转可以直接打开另一块面板，不能在它下面保留过期的选档请求。
         if (SavePickerPanel.IsOpen && sender is FrameworkElement { Visibility: Visibility.Visible } other &&
             !ReferenceEquals(other, SavePickerPanel)) SavePickerPanel.Dismiss();
+        if (ServerPickerPanel.IsOpen && sender is FrameworkElement { Visibility: Visibility.Visible } next &&
+            !ReferenceEquals(next, ServerPickerPanel)) ServerPickerPanel.Dismiss();
         bool open = PreferencesPane.Visibility == Visibility.Visible
             || ConsolePane.Visibility == Visibility.Visible
             || ParamsFlyout.Visibility == Visibility.Visible
             || AiChatDrawer.Visibility == Visibility.Visible
-            || SavePickerPanel.IsOpen || RepositoryPickerPanel.Visibility == Visibility.Visible;
+            || ServerPickerPanel.IsOpen || SavePickerPanel.IsOpen || RepositoryPickerPanel.Visibility == Visibility.Visible;
         if (open == _overlayPanelsOpen)
             return;
         _overlayPanelsOpen = open;

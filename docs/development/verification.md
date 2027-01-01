@@ -91,7 +91,7 @@ python -B -X utf8 tests/mcp-server/evidence_stdio.py $launcher $tmp
 
 联机页改动运行 `dotnet run --project tests/multiplayer-servers` 和 `pwsh -NoProfile -File tests/multiplayer-servers/Check-Shell.ps1`。服务器测试使用模拟响应。联机与工坊交叉改动还需用下方 `--packs` 检查 v1 升级、v2 文件边界、安装目录别名、激活器归属和过期查询。真实组件、服务端白名单和游戏入服需单独验收。
 
-修改联机海报和选服预览时，在工作区运行器内执行 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -MultiplayerMediaOnly`。独立离屏宿主用随包 PNG 检查 Win2D 首帧、宽窄布局、切换、取消和重新进入。它不打开启动器主窗口、不联网、不播放音视频。视频解码与真实进服需单独验收。
+自包含 Debug x64 构建后，用工作区运行器执行 `tests/multiplayer-servers/Check-Window.ps1`，默认验证四个公开入口。加 `-MultiplayerEnabled` 以隔离目录和合成服务资料检查 E5 宽窄布局、公告、详情、选服浮层、在线和维护及离线显示、顶部刷新与搜索、指定客户端下载确认与取消、返回与重新进入。可加 `-Capture` 将截图写入本次受管临时目录。独立媒体组件可用 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -MultiplayerMediaOnly` 离屏验证。用例用合成 PNG 检查解码、宽窄布局、切换、取消和释放，不联网、不播放音视频。视频解码与真实进服需单独验收。
 
 修改工坊模组包时，运行 `dotnet run --project tests/workshop-store -- --packs` 和 `dotnet run --project tests/workshop-store -- --mod-menu`。前者用合成 ZIP 验证核心 DLL、数据扩展、启停、菜单读写、补缺、升级、回滚和卸载。DLL 仅含测试文本，不会加载。在工作区运行器中另执行 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -ModPackMenuOnly`，检查离屏 Mod 管理页是否保留组件管理按钮，并能通过「更多 → 菜单」打开设置、取消且不改文件。
 

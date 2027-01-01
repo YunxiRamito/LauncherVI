@@ -35,12 +35,14 @@ $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $tmp 'webview'
 # publishing hooks, single instance, tray, protocol registration or updater.
 $files = git -C $root -c core.quotePath=false ls-files -- src Resources/compiled Resources/mod-config-profiles.json Resources/legacy-workshop-files.tsv Resources/prologue.save Resources/LauncherWordmark.svg LauncherVI.PluginApi Updates LauncherVI.csproj bootstrap/Runtime.props app.manifest assets/launcher-vi.ico 'tools/*.targets'
 if ($LASTEXITCODE) { throw 'Cannot read source manifest' }
-if ($MultiplayerMediaOnly) {
-    $files += @(git -C $root -c core.quotePath=false ls-files -- 'Resources/Multiplayer/*.png')
-    if ($LASTEXITCODE) { throw 'Cannot read the multiplayer poster manifest.' }
-}
+# Index entries also include tracked files removed from the current working tree.
+$deleted = @(git -C $root -c core.quotePath=false ls-files --deleted -- src)
+if ($LASTEXITCODE) { throw 'Cannot read deleted source files' }
+$files += @(git -C $root -c core.quotePath=false ls-files --others --exclude-standard -- src/MainWindow/MainWindow.Lobby.cs src/MainWindow/MainWindow.MultiplayerCommands.cs src/Theme/MultiplayerArtwork.cs)
+if ($LASTEXITCODE) { throw 'Cannot read local lobby sources' }
 foreach ($name in $files) {
     if ($name -match '^(Updates/(test|UpdateHelper)/|src/App/(Program|App.xaml).cs$)') { continue }
+    if ($name -cin $deleted) { continue }
     $src = Join-Path $root $name
     $dest = Join-Path $test $name
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))
@@ -49,9 +51,6 @@ foreach ($name in $files) {
 $csproj = Join-Path $test 'LauncherVI.csproj'
 [xml]$xml = Get-Content -LiteralPath $csproj -Raw
 foreach ($item in $xml.SelectNodes('//Target|//ProjectReference[@ReferenceOutputAssembly="false"]|//Content|//None')) {
-    if ($MultiplayerMediaOnly -and $item.LocalName -eq 'Content' -and
-        ($item.GetAttribute('Include') -eq 'Resources/Multiplayer/*.png' -or
-         $item.GetAttribute('Remove') -eq 'Resources/Multiplayer/*.png')) { continue }
     [void]$item.ParentNode.RemoveChild($item)
 }
 $xml.Save($csproj)

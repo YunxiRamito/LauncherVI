@@ -141,7 +141,6 @@ public sealed partial class MainWindow
             ? _text.Get("accountNoNickname") : _account.Nickname;
 
         _modules.Account.TryRun("account.greeting", () => UpdateAccountGreeting(nickname));
-        if (MpVisible) _modules.GameLaunch.TryRun("multiplayer.identity", () => PaintMultiplayer());
         _modules.Widgets.TryRun("account.danmaku", RefreshDanmakuBrushes);
         _modules.Account.TryRun("account.details", () => UpdateAccountDetails(nickname));
         _modules.Account.TryRun("account.avatar", RequestAccountAvatarResample);

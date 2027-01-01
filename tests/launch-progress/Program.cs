@@ -331,6 +331,14 @@ Assert(!playback.Contains("LauncherThemePreview.Open(") && !playback.Contains("S
     "intro playback skips reduced motion, reports failures and never substitutes cover art");
 
 string installation = File.ReadAllText(Path.Combine(repoRoot, "src", "Launch", "LaunchInstallation.cs"));
+string deployment = File.ReadAllText(Path.Combine(repoRoot, "src", "Launch", "LaunchDeployment.cs"));
+Assert(installation.Contains("bool select = true") &&
+    Regex.IsMatch(installation, @"if \(select\)\s*\{\s*guard.Adopt\(port.Version\);\s*adopt\(port\);") &&
+    deployment.Contains("Registration.Commit(build, select: select") &&
+    deployment.Contains("RegisteredTarget(live) != priorTarget") &&
+    deployment.Contains(".InstallAsync(ReadForPublication,") &&
+    deployment.Contains("Task.Factory.StartNew(current,"),
+    "background client deployment rechecks the session and registered target without adopting the picker");
 string launchFlow = File.ReadAllText(Path.Combine(repoRoot, "src", "Launch", "GameLaunchFlow.cs"));
 string stages = File.ReadAllText(Path.Combine(repoRoot, "src", "Launch", "LaunchStages.cs"));
 string prerequisiteCs = File.ReadAllText(Path.Combine(repoRoot, "src", "Launch", "LaunchPrerequisites.cs"));

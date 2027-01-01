@@ -15,7 +15,7 @@ internal static class SessionChecks
             string exe = Path.Combine(scratch, "fixture.exe");
             var installed = new InstalledPort(repo, "v1", scratch, exe);
             var settings = new LauncherSettings { Port = installed };
-            var selection = new LaunchSelection(repo, "");
+            var selection = new LaunchSelection("TrustNo1/Darner", "unrelated");
             var lifetime = new ModuleLifetime();
             var network = new WindowNetwork();
             var ports = new LauncherPortOperation();
@@ -23,13 +23,14 @@ internal static class SessionChecks
             string status = "approved";
             int connects = 0, submitted = 0, notices = 0, handoffs = 0, prompts = 0;
             MultiplayerListing[] directory = [listing];
-            int generation = 0, accessRequests = 0;
+            int generation = 0, accessRequests = 0, signIns = 0;
+            bool authenticated = true;
             bool busy = false, changeDuringConnect = false, changeDuringSave = false;
             MultiplayerEnvironmentResult? changedComponents = null;
             MultiplayerLogin Login()
             {
                 int captured = generation;
-                return new(() => generation == captured ? "fixture" : null);
+                return new(() => authenticated && generation == captured ? "fixture" : null);
             }
 
             static byte[] Json(object obj) => JsonSerializer.SerializeToUtf8Bytes(obj, MultiplayerListing.Json);
@@ -55,7 +56,7 @@ internal static class SessionChecks
             MultiplayerLaunch? launch = null;
             var page = new MultiplayerSession(lifetime, network, Login, setup, new(
                 () => busy, () => "en", () => { }, _ => { }, _ => notices++, () => { if (changeDuringSave) generation++; },
-                _ => throw new InvalidOperationException("Unexpected sign in"),
+                _ => { signIns++; authenticated = true; return Task.CompletedTask; },
                 (_, _, apply, _, _) => Task.FromResult(apply),
                 (_, _, _) => { generation++; return Task.FromResult<string[]?>(["answer"]); },
                 (_, _) => throw new InvalidOperationException("Unexpected trust prompt"),
@@ -63,19 +64,103 @@ internal static class SessionChecks
                 {
                     check(local, "Ursa installation must use local build 214");
                     prompts++;
-                    selection = new(repo, "v2");
+                    settings.Port = installed with { BuildCommit = "replaced-during-install" };
                     return Task.FromResult<MultiplayerSource?>(new("unused.zip"));
                 },
                 request => { handoffs++; launch = request; return Task.CompletedTask; }));
             Task Join() => page.RunAsync("join", page.JoinAsync, () => { });
             page.Enter();
             await lifetime.Latest;
-            check(page.Labels().Action == "join", "initial inspection completed");
+            check(page.Labels().Action == "join" && page.ClientRepository == repo && page.PrimaryLabel == "join" &&
+                page.PrimaryEnabled, "The server repo overrides the single-player selection");
+
+            async Task ShowAsync(MultiplayerListing item)
+            {
+                directory = [item];
+                await page.RefreshAsync(page.PageToken);
+            }
+            authenticated = false;
+            foreach (var (state, label) in new[] { ("offline", "serverOffline"), ("maintenance", "maintenance"),
+                ("paused", "maintenance"), ("scheduled", "maintenance"), ("full", "join") })
+            {
+                await ShowAsync(listing with { State = state });
+                check(page.PrimaryLabel == label && !page.PrimaryEnabled && page.Labels().Status == state,
+                    "Non-joinable state takes precedence over sign-in: " + state);
+            }
+            await ShowAsync(listing with { Access = "public" });
+            await page.SignInAsync(page.PageToken);
+            check(page.PrimaryLabel == "join" && page.PrimaryEnabled && signIns == 0, "Public servers never require sign-in");
+            await ShowAsync(listing with { Access = "login" });
+            check(page.PrimaryLabel == "signIn" && page.PrimaryEnabled, "Account-only server requires sign-in");
+            await ShowAsync(listing);
+            check(page.PrimaryLabel == "signIn" && page.PrimaryEnabled, "Whitelist server requires sign-in");
+            MultiplayerEnvironment.Observed = new(MultiplayerEnvironmentIssue.SixMMissing);
+            await page.RunAsync("signIn", page.SignInAsync, () => { });
+            check(signIns == 1 && page.PrimaryLabel == "game" && page.Labels().Action == "install" &&
+                handoffs == 0 && prompts == 0 && accessRequests == 0, "Sign-in rechecks the client without auto-joining");
+            foreach (var (issue, action, label) in new[]
+            {
+                (MultiplayerEnvironmentIssue.BuildMismatch, "switch", "switch"),
+                (MultiplayerEnvironmentIssue.UrsaMissing, "workshop", "game"),
+                (MultiplayerEnvironmentIssue.UrsaInvalid, "workshop", "switch"),
+                (MultiplayerEnvironmentIssue.LegacyConflict, "workshop", "switch"),
+                (MultiplayerEnvironmentIssue.SixMInvalid, "retry", "switch")
+            })
+            {
+                MultiplayerEnvironment.Observed = new(issue);
+                await ShowAsync(listing);
+                check(page.PrimaryLabel == label && page.Labels().Action == action && page.PrimaryEnabled,
+                    "Use the correct repair path for " + issue);
+                var repair = page.CaptureClientAction();
+                check(action == "workshop"
+                    ? repair?.Repo == repo && repair.Target == LaunchTarget.From(installed) && repair.Current()
+                    : repair is null, "Only workshop repairs may capture an installed target: " + issue);
+            }
+            MultiplayerEnvironment.Observed = new(MultiplayerEnvironmentIssue.None, 214);
+            const string tequila = "recompdev/tequila";
+            await ShowAsync(listing with { Repos = ["fork/unknown", tequila, repo] });
+            check(page.ClientRepository == repo && page.PrimaryLabel == "join", "Use an installed supported alternative");
+            await ShowAsync(listing with { Repos = ["fork/unknown", tequila, "TrustNo1/Darner"] });
+            check(page.PrimaryLabel == "game" && page.Labels().Action == "game" && page.ClientRepository == tequila &&
+                page.ClientCurrent(tequila) && !page.ClientCurrent(repo), "Download the first supported repo in server order");
+            var download = page.CaptureClientAction() ?? throw new InvalidOperationException("Missing download intent");
+            check(download.Repo == tequila && download.Target is null && download.Current(), "Capture the missing repository");
+            settings.Port = installed with { Repo = tequila };
+            check(!page.ClientCurrent(tequila) && page.CaptureClientAction() is null, "A stale probe cannot start another download");
+            busy = true;
+            await page.RunAsync("deploy", _ =>
+            {
+                check(page.Working && download.Current(), "Registration and busy flags do not invalidate accepted deployment");
+                return Task.CompletedTask;
+            }, () => { });
+            busy = false;
+            settings.Port = installed;
+            generation++;
+            check(!download.Current(), "A replacement login cancels a restricted download");
+            await ShowAsync(listing with { Access = "public", Repos = [tequila] });
+            var open = page.CaptureClientAction()!;
+            generation++;
+            check(open.Current(), "Public downloads do not depend on account state");
+            using var replacement = new CancellationTokenSource();
+            network.NetworkToken = replacement.Token;
+            check(!open.Current(), "A route change cancels a download");
+            var earlier = page.CaptureClientAction()!;
+            await ShowAsync(listing with { Access = "public", Repos = [tequila] });
+            check(!earlier.Current(), "A fresh listing with the same server ID invalidates the old intent");
+            var leaving = page.CaptureClientAction()!;
+            page.Leave();
+            check(!leaving.Current() && page.CaptureClientAction() is null, "Leaving the page cancels client actions");
+            page.Enter();
+            await lifetime.Latest;
+            await ShowAsync(listing with { Repos = ["fork/unknown"] });
+            check(page.ClientRepository is null && !page.PrimaryEnabled, "Untrusted repos cannot fall back to a local port");
+            await ShowAsync(listing);
+            check(!page.ClientCurrent(tequila), "An earlier server cannot start a download");
 
             var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var first = page.RunAsync("hold", _ => gate.Task, () => { });
             await Join();
-            check(page.Working && handoffs == 0, "cannot reenter a pending operation");
+            check(page.Working && !page.PrimaryEnabled && handoffs == 0, "cannot reenter a pending operation");
             gate.SetResult();
             await first;
             busy = true;
@@ -87,6 +172,7 @@ internal static class SessionChecks
             check(submitted == 0 && handoffs == 0 && notices == 2, "changed login cannot submit or join");
             status = "approved";
             await Join();
+            selection = new("recompdev/tequila", "different");
             check(handoffs == 1 && connects == 0 && launch!.Matches(repo, "", installed), "join defers endpoint resolution");
             page.Leave();
             check(!launch!.Matches(repo, "v2", installed) && !launch.Matches(repo, "", installed with { BuildCommit = "new" }),
@@ -127,11 +213,12 @@ internal static class SessionChecks
             MultiplayerEnvironment.Observed = new(MultiplayerEnvironmentIssue.SixMMissing);
             await page.RefreshAsync(page.PageToken);
             await Join();
-            check(prompts == 1 && !ports.IsBusy && !page.Working && handoffs == 2,
-                "changing ports inside package selection cannot install");
+            check(prompts == 1 && !ports.IsBusy && !page.Working && handoffs == 2 && !File.Exists(Path.Combine(scratch, ".launcher-sixm.lock")),
+                "replacing the deployment inside package selection cannot install");
+            settings.Port = installed;
             page.Leave();
             await Join();
-            check(handoffs == 2, "closed page refuses requests");
+            check(handoffs == 2 && !page.PrimaryEnabled && !page.ClientCurrent(repo), "closed page refuses requests");
 
             selection = new(repo, "");
             MultiplayerEnvironment.Observed = new(MultiplayerEnvironmentIssue.None, 214);

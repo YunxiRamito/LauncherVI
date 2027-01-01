@@ -5,8 +5,9 @@ namespace LauncherVI;
 
 internal sealed record MultiplayerSource(string? Archive);
 internal sealed record MultiplayerProbe(LaunchTarget? Target, string? Executable,
-    MultiplayerEnvironmentResult Result, Func<bool> Current)
+    MultiplayerEnvironmentResult Result, Func<bool> Current, string? MissingRepository = null)
 {
+    internal string? Repository => Target?.Repo ?? MissingRepository;
     internal static readonly MultiplayerProbe Retry = new(null, null,
         new(MultiplayerEnvironmentIssue.Inaccessible), static () => true);
 }
@@ -19,15 +20,18 @@ internal sealed class MultiplayerSetup(WindowSettings settings, RepositoryAccess
     internal async Task<MultiplayerProbe> InspectAsync(MultiplayerServer server, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var selected = selection();
         var owner = settings.Current;
-        if (selected.Repo is not { } repo || !server.Compatible(repo) || owner.FindInstalled(repo) is not { } installed ||
-            LaunchRequest.Deployment(installed, selected.Version) != null)
-            return new(null, null, new(MultiplayerEnvironmentIssue.GameMissing), static () => true);
+        string? Resolve() => server.ResolveRepository(name => owner.FindInstalled(name) is not null,
+            server.Listing is null ? selection().Repo : null);
+        var repo = Resolve();
+        if (repo is null || owner.FindInstalled(repo) is not { } installed)
+            return new(null, null, new(MultiplayerEnvironmentIssue.GameMissing),
+                () => ReferenceEquals(owner, settings.Current) && Resolve() == repo &&
+                    (repo is null || owner.FindInstalled(repo) is null), repo);
 
         var target = LaunchTarget.From(installed);
         var watch = LaunchTarget.Watch(installed, settings.Read);
-        bool Current() => watch() && selected == selection();
+        bool Current() => watch() && Resolve() == repo;
         try
         {
             var catalog = repositories.Current;

@@ -353,29 +353,32 @@ public sealed partial class MainWindow
         if (_closed || _visiblePage != ShellPage.Home) return;
         if (!MultiplayerSelectionMatches(request))
         {
-            SetLaunchHintSticky(MpText("recheck"));
+            SetLaunchHintSticky(_text.Get("mprecheck"));
             return;
         }
         await RunLaunchFlowAsync(multiplayer: request);
     }
 
     private bool MultiplayerSelectionMatches(MultiplayerLaunch request) =>
-        request.Matches(SelectedRepository, RepositoryPickerPanel.SelectedVersion,
+        request.Matches(request.Repo, string.Empty,
             _settingsSession.Current.FindInstalled(request.Repo));
 
     /// <summary>普通启动默认只部署选中的版本和组件。开启一键启动后继续预检、编译和启动。</summary>
     private async Task RunLaunchFlowAsync(bool fromButton = false, LaunchTrial? trial = null,
-        MultiplayerLaunch? multiplayer = null)
+        MultiplayerLaunch? multiplayer = null, MultiplayerClientAction? client = null)
     {
-        LaunchSelection Selection() => new(SelectedRepository, RepositoryPickerPanel.SelectedVersion);
+        LaunchSelection Selection() => (multiplayer?.Repo ?? client?.Repo) is { } online
+            ? new(online, string.Empty) : new(SelectedRepository, RepositoryPickerPanel.SelectedVersion);
         bool Blocked() => _closed || _exitRequested || _closingForExplicitUpdate || _updateHandoffInProgress ||
-            _launchInFlight || SkinEditorOpen || RequiredUpdateBlocking;
+            _launchInFlight || SkinEditorOpen || RequiredUpdateBlocking ||
+            client is not null && (!client.Current() || !_multiplayer.ClientCurrent(client.Repo) || AnyGameRunning);
         var result = await LaunchRequest.AdmitAsync(_admission, _portOperation, Selection, _settingsSession.Read,
             trial, Blocked, () => _clearingShaders, RefreshLaunchNoticesAsync,
             () => AnyGameRunning, request => request.DispatchAsync(
                 CustomRepositoryId, _preparation.NewAttempt,
                 (generation, operation) => LaunchCustomRepositoryAsync(fromButton, operation, generation),
-                (generation, selected) => StartSelectedAsync(selected, fromButton, generation, multiplayer)),
+                (generation, selected) => StartSelectedAsync(client is null ? selected : selected.ForClientDownload(),
+                    fromButton, generation, multiplayer, client)),
             _modules.GameLaunch.Token, multiplayer is null ? null :
                 (selection, port) => multiplayer.Matches(selection.Repo, selection.Version, port));
         if (_closed || _exitRequested || _admission.Waiting) return;
@@ -394,7 +397,7 @@ public sealed partial class MainWindow
                 OpenRepositoryPicker();
                 break;
             case LaunchRequestResult.SelectionChanged:
-                SetLaunchHintSticky(multiplayer is null ? _text.Get("recoverySelectionChanged") : MpText("recheck"));
+                SetLaunchHintSticky(multiplayer is null ? _text.Get("recoverySelectionChanged") : _text.Get("mprecheck"));
                 break;
             case LaunchRequestResult.AlreadyRunning:
                 SetLaunchHint(_text.Get("launchAlreadyRunning"));
@@ -403,11 +406,12 @@ public sealed partial class MainWindow
     }
 
     private async Task StartSelectedAsync(LaunchRequest request, bool fromButton, int launchGeneration,
-        MultiplayerLaunch? multiplayer)
+        MultiplayerLaunch? multiplayer, MultiplayerClientAction? client)
     {
         var (repo, requestedVersion, trial, oneClick, installAction) = request;
         var ui = _settingsSession.Current.Ui;
-        var guard = new LaunchSelectionGuard(() => new(SelectedRepository, RepositoryPickerPanel.SelectedVersion),
+        var guard = new LaunchSelectionGuard(() => multiplayer is not null || client is not null
+                ? new(repo, requestedVersion) : new(SelectedRepository, RepositoryPickerPanel.SelectedVersion),
             (ui.SelectedRepo, ui.SelectedVersion));
         var adapter = _repositories.AdapterFor(repo);
         var requiredExtras = new RequiredExtraPolicy();
@@ -416,9 +420,9 @@ public sealed partial class MainWindow
         var job = _jobs.Start("launch", repo, repo);
         bool LaunchCurrent() => CanContinueGameExit(launchGeneration) && _preparation.Owns(launchGeneration, job) &&
             !RequiredUpdateBlocking &&
-            guard.Current() && (multiplayer is null || MultiplayerSelectionMatches(multiplayer));
+            guard.Current() && client?.Current() != false && (multiplayer is null || MultiplayerSelectionMatches(multiplayer));
         var stages = new LaunchStages(oneClick, trial is not null || multiplayer is not null, installAction is not null,
-            multiplayer is null ? _text.Get("recoverySelectionChanged") : MpText("recheck"), LaunchCurrent);
+            multiplayer is null ? _text.Get("recoverySelectionChanged") : _text.Get("mprecheck"), LaunchCurrent);
         var flow = new GameLaunchFlow(_preparation, _modules.GameLaunch, job, stages);
         var coordinator = new GameRunCoordinator(_modules.GameLaunch, _launchWrites, _settingsSession, _preparation);
         await flow.RunAttemptAsync(LaunchAsync,
@@ -427,8 +431,11 @@ public sealed partial class MainWindow
             message => FailAsync(_text.Get("launchFailedTitle"), message), ReturnFromLaunchLoadingAsync,
             key => SetLaunchHint(_text.Get(key)), () => FinishLaunchUiAsync(launchGeneration, repo, job, flow.Destination, guard));
 
-        async Task LaunchAsync(CancellationToken token)
+        async Task LaunchAsync(CancellationToken lifetime)
         {
+            using var download = client is null ? null :
+                CancellationTokenSource.CreateLinkedTokenSource(lifetime, _multiplayer.PageToken, _network.NetworkToken);
+            var token = download?.Token ?? lifetime;
             var memory = new LaunchMemory(job, _text, CleanMemoryBeforeGameAsync, detail =>
                 _modules.GameLaunch.TryRun("launch.memory.notice", () => ShowLauncherNotice("memory.low", _text.Get("memoryLowNoticeTitle"), detail)),
                 LauncherMemoryCleanup.ReadMemoryHeadroom);
@@ -451,7 +458,7 @@ public sealed partial class MainWindow
                 () => { if (_inlineLaunchLoading) SetLaunchButtonState(starting: true); },
                 () => StartStage(_text.Get("launchStarting")),
                 onDeployment => EnsureInstalledAsync(job, repo, requestedVersion, requiredExtras, token, onDeployment,
-                    LaunchCurrent, guard), RenderRepositorySelection,
+                    LaunchCurrent, guard, select: client is null), RenderRepositorySelection,
                 item => EnsureExtrasAsync(job, item, repo, requiredExtras, token),
                 (current, item) => CompileShadersAsync(job, adapter, current, item, token),
                 () => _launchHintOverride, ReturnFromLaunchLoadingAsync, PresentStep, LaunchPreparedAsync, token);
@@ -463,14 +470,18 @@ public sealed partial class MainWindow
                 _ => "着色器预编译完成，请再次点击「启动游戏」"
             });
 
-            void PresentStep(LaunchStep step, InstalledPort? port) =>
+            void PresentStep(LaunchStep step, InstalledPort? port)
+            {
+                if (client is not null) return;
                 flow.PublishStep(step, () => prerequisites.NeedsCompile(repo, port!, adapter), LaunchCurrent,
                     () => SetLaunchHint(null), UpdateLaunchHint, UpdateLaunchAvailability,
                     key => SetLaunchHintSticky(NextHint(key)),
                     (title, key) => ShowLauncherNotice("launch.nextStep", _text.Get(title), NextHint(key)), token);
+            }
 
             async Task LaunchPreparedAsync(InstalledPort installed, RepositoryVersion? contractVersion)
             {
+                if (client is not null) throw new LaunchSupersededException(token);
                 token.ThrowIfCancellationRequested();
                 StartStage(_text.Get("launchStarting"));
                 var review = new LaunchPlanView(key => _text.Get(key),
@@ -625,7 +636,7 @@ public sealed partial class MainWindow
     /// </summary>
     private async Task<InstalledPort?> EnsureInstalledAsync(LauncherJob job, string repo,
         string wanted, RequiredExtraPolicy requiredExtras, CancellationToken token, Action onDeployment,
-        Func<bool> current, LaunchSelectionGuard guard)
+        Func<bool> current, LaunchSelectionGuard guard, bool select = true)
     {
         var installation = new LaunchInstallation(_settingsSession, _repositories, _updateCoordinator,
             _shaderPreflight, _text, VersionFor, _identity.ForDownload());
@@ -648,7 +659,7 @@ public sealed partial class MainWindow
             (stage, detail, error, operation, download) =>
                 ReportLaunchJobFailure(job, stage, detail, error, operation: operation, download: download),
             DescribeInstallFailure, (message, missing) => current()
-                ? FailAsync(_text.Get("launchDeployFailedTitle"), message, missing) : Task.CompletedTask);
+                ? FailAsync(_text.Get("launchDeployFailedTitle"), message, missing) : Task.CompletedTask, select);
     }
 
     private RepositoryProgress BeginInstallProgress(LauncherJob job, string action, CancellationToken token)

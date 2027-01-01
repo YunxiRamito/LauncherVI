@@ -14,6 +14,8 @@ internal sealed record MultiplayerView(Func<bool> Busy, Func<string> Language,
     Func<string, bool, CancellationToken, Task<MultiplayerSource?>> Source,
     Func<MultiplayerLaunch, Task> Launch);
 
+internal sealed record MultiplayerClientAction(string Repo, LaunchTarget? Target, Func<bool> Current);
+
 // The page owns directory requests and dialogs. An accepted launch outlives the page,
 // but never outlives the login, network route, selected deployment or build it checked.
 internal sealed class MultiplayerSession(ModuleLifetime lifetime, WindowNetwork network,
@@ -33,9 +35,30 @@ internal sealed class MultiplayerSession(ModuleLifetime lifetime, WindowNetwork 
     internal bool Selected(string key) => key.Length != 0 && Snapshot.Selected == key && Target.Key == key;
     internal MultiplayerCatalog Snapshot => _store.Snapshot;
     internal MultiplayerEnvironmentResult? Result => _probe?.Result;
+    internal string? ClientRepository => _probe?.Repository;
+    internal bool ClientCurrent(string repo) => !PageToken.IsCancellationRequested && !Loading &&
+        !network.ManualOffline && !network.NetworkToken.IsCancellationRequested &&
+        _probe is { Repository: { } expected } probe && expected.Equals(repo, StringComparison.OrdinalIgnoreCase) &&
+        probe.Current() && Labels().Action == "game";
     internal bool Working { get; private set; }
     internal bool Unavailable { get; private set; }
     internal CancellationToken PageToken => _page?.Token ?? new CancellationToken(true);
+
+    internal MultiplayerClientAction? CaptureClientAction()
+    {
+        if (Loading || _probe is not { Repository: { Length: > 0 } repo } probe ||
+            Labels().Action is not ("game" or "workshop") || !probe.Current()) return null;
+        var page = PageToken;
+        var server = Target;
+        var route = network.NetworkToken;
+        var login = server.Listing is { Access: not "public" } ? captureLogin() : null;
+        // UI thread only. Deployment can legitimately replace the inspected registration.
+        // Its owner checks the target; this guard tracks only the initiating session.
+        bool Current() => page == PageToken && !page.IsCancellationRequested && ReferenceEquals(server, Target) &&
+            server.Compatible(repo) && !network.ManualOffline && !route.IsCancellationRequested &&
+            route == network.NetworkToken && login?.Current != false;
+        return Current() ? new(repo, probe.Target, Current) : null;
+    }
 
     internal void Leave()
     {
@@ -186,6 +209,33 @@ internal sealed class MultiplayerSession(ModuleLifetime lifetime, WindowNetwork 
         }
     }
 
+    // Presentation stays compact. Detailed actions still distinguish a game deployment,
+    // a verified component install and a pack repair, each with its own safety checks.
+    internal string PrimaryLabel => Labels().Action switch
+    {
+        "game" or "install" => "game",
+        "workshop" when Result?.Issue == MultiplayerEnvironmentIssue.UrsaMissing => "game",
+        "switch" or "workshop" or "retry" or "unsupported" => "switch",
+        "refresh" or "offline" => "serverOffline",
+        "maintenance" or "paused" or "scheduled" => "maintenance",
+        "signIn" => "signIn",
+        _ => "join"
+    };
+
+    internal bool PrimaryEnabled => !Loading && !Working && !PageToken.IsCancellationRequested &&
+        Labels().Action is "game" or "install" or "switch" or "workshop" or "retry" or "signIn" or "join";
+
+    internal async Task SignInAsync(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var server = Target;
+        if (token != PageToken || Labels().Action != "signIn") return;
+        await view.SignIn(token);
+        token.ThrowIfCancellationRequested();
+        if (token == PageToken && ReferenceEquals(server, Target) && captureLogin().Current)
+            await InspectAsync(token);
+    }
+
     internal (string Action, string Status) Labels()
     {
         var server = Target;
@@ -195,7 +245,7 @@ internal sealed class MultiplayerSession(ModuleLifetime lifetime, WindowNetwork 
         {
             if (!listing.Joinable) return (listing.EffectiveState, listing.EffectiveState);
             if (!listing.Supported) return ("unsupported", "unsupported");
-            if (listing.Access != "public" && !captureLogin().Current)
+            if (listing.Access is "login" or "whitelist" && !captureLogin().Current)
                 return ("signIn", listing.Access);
         }
         return EnvironmentLabels();

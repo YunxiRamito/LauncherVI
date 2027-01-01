@@ -1,4 +1,4 @@
-param([switch]$MultiplayerEnabled)
+param([switch]$MultiplayerEnabled, [switch]$Capture)
 $ErrorActionPreference='Stop'
 if (!$env:GTAVI_TMP -or !$env:GTAVI_ROOT -or
     [IO.Path]::GetDirectoryName($env:GTAVI_TMP) -ne (Join-Path $env:GTAVI_ROOT '.tmp') -or
@@ -15,8 +15,9 @@ $d=New-Item -ItemType Directory "$env:GTAVI_TMP/fixture"
 $env:LAUNCHER_VI_DATA=$env:LAUNCHER_APPEARANCE_DIR=$env:LAUNCHER_CONNECTION_DIR=$d.FullName
 $env:WEBVIEW2_USER_DATA_FOLDER=(New-Item -ItemType Directory "$env:GTAVI_TMP/webview").FullName
 $env:LAUNCHER_VI_PROBE="notifications"
-$env:LAUNCHER_VI_STATUS_PROBE="companion"
+$env:LAUNCHER_VI_STATUS_PROBE=if($MultiplayerEnabled){"lobby"}else{"companion"}
 $env:LOCALAPPDATA=$env:APPDATA=$d.FullName
+$env:LAUNCHER_VI_MP_PREVIEW=if($MultiplayerEnabled){'1'}else{$null}
 function Get-MpAutomationControl([string]$controlId){
   $byId=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty,$controlId)
   $deadline=[datetime]::Now.AddSeconds(14)
@@ -33,35 +34,8 @@ function Get-MpAutomationControl([string]$controlId){
   } while([datetime]::Now -lt $deadline)
   throw "control not ready $controlId"
 }
-function Assert-MpPrivate([string]$value){
-  if($value -match 'play\.example\.com|(?:\d{1,3}\.){3}\d{1,3}'){throw 'Multiplayer endpoint exposed by UI'}
-}
-function Assert-MpDialogPrivate {
-  $window=[System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
-  $controls=$window.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
-  foreach($control in $controls) {
-    # The title bar is also in the tree. Its exact vA.B.C.D version is not an address.
-    if ($control.Current.Name -cne "v$($exe.VersionInfo.FileVersion)") {
-      Assert-MpPrivate $control.Current.Name
-    }
-    Assert-MpPrivate $control.Current.HelpText
-  }
-}
-function Assert-MpReturnPosition([bool]$leftEdge){
-  $back=Get-MpAutomationControl MpBack
-  $bounds=$back.Current.BoundingRectangle
-  $window=[System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
-  $client=$window.Current.BoundingRectangle
-  $width=$bounds.Width/$client.Width
-  $height=$bounds.Height/$client.Height
-  $gap=if($leftEdge){$bounds.Left-$client.Left}else{$client.Right-$bounds.Right}
-  $expected=.105
-  if(!$back.Current.Name -or [math]::Abs($width-$expected) -gt .018 -or $height -lt .73 -or
-     $bounds.Top -le $client.Top -or [math]::Abs($gap) -gt 16){throw "return strip misplaced ($width,$height,$gap)"}
-}
 function Invoke-MpButton([string]$controlId){
   $ui=Get-MpAutomationControl $controlId
-  Assert-MpPrivate $ui.Current.Name
   Write-Output "$controlId $($ui.Current.Name) $($ui.Current.BoundingRectangle)"
   $ui.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
   Start-Sleep -Milliseconds 670
@@ -74,7 +48,7 @@ try{
       if(!$link.Current.Name -or $link.Current.IsOffscreen){throw "missing public page $id"}
     }
     $window=[System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
-    foreach($id in 'NavMultiplayer','MultiplayerPane','MpExplore','MpOfficial'){
+    foreach($id in 'NavMultiplayer','MultiplayerPane','E5Server','E5Join','E5Picker'){
       $byId=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty,$id)
       if($window.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$byId)){
         throw "disabled page exposed in automation tree: $id"
@@ -84,77 +58,113 @@ try{
     Write-Output 'PASS four public pages, no multiplayer controls'
     return
   }
-  Invoke-MpButton NavMultiplayer
-  $null=Get-MpAutomationControl MpExplore
-  Invoke-MpButton MpOfficial
-  Assert-MpReturnPosition $false
-  $pick=Get-MpAutomationControl MultiplayerPicker
-  $join=Get-MpAutomationControl MultiplayerJoin
-  if(!$pick.Current.Name -or !$join.Current.Name){throw 'official controls missing accessible names'}
-  if($pick.Current.BoundingRectangle.Bottom -gt $join.Current.BoundingRectangle.Top+1){throw 'picker must be above start'}
-  if((Get-MpAutomationControl MultiplayerDetails).Current.Name -notmatch 'Ursa'){throw 'missing official server'}
-  Invoke-MpButton MultiplayerPicker
-  $null=Get-MpAutomationControl RepositorySearchToggle
-  Invoke-MpButton NavMultiplayer
-  Invoke-MpButton MpBack
-  Invoke-MpButton MpExplore
-  Assert-MpReturnPosition $true
-  Invoke-MpButton MpRefresh
-  $search=Get-MpAutomationControl MpSearch
-  $query=$search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-  $query.SetValue('VoDkA')
-  if((Get-MpAutomationControl MultiplayerDetails0).Current.Name -notmatch 'Ursa'){throw 'repository search lost Ursa'}
-  $query.SetValue('')
-  $address=Get-MpAutomationControl MultiplayerAddress
-  $value=$address.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-  $value.SetValue('broken:0')
-  Invoke-MpButton MpConnect
-  $value.SetValue('play.example.com:30120')
-  Invoke-MpButton MpConnect
-  $name=Get-MpAutomationControl MultiplayerName
-  $inputBox=$name.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-  if($inputBox.Current.Value){throw 'address copied into server name'}
-  $inputBox.SetValue('Ursa')
-  Invoke-MpButton PrimaryButton
-  $name=Get-MpAutomationControl MultiplayerName
-  $name.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Fixture')
-  Invoke-MpButton PrimaryButton
-  # The isolated profile has no installed game. Joining must ask for a repository.
-  $null=Get-MpAutomationControl RepositorySearchToggle
-  Invoke-MpButton NavMultiplayer
-  $active=Get-MpAutomationControl MpActiveRepo
-  Assert-MpPrivate $active.Current.Name
-  if($active.Current.Name -notmatch 'Fixture'){throw 'selection not changed'}
-  if((Get-MpAutomationControl MultiplayerAddress).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value){
-    throw 'manual address not cleared after save'
+  Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class LobbyWindow {
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,uint flags);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int w,int height,uint flags);
+}
+"@
+  function Save-LobbyCapture([string]$label){
+    if (!$Capture) {return}
+    Add-Type -AssemblyName System.Drawing
+    $rect=$window.Current.BoundingRectangle
+    $bmp=[Drawing.Bitmap]::new([int]$rect.Width,[int]$rect.Height)
+    $graphics=[Drawing.Graphics]::FromImage($bmp)
+    try {
+      $dc=$graphics.GetHdc()
+      try {if(![LobbyWindow]::PrintWindow($p.MainWindowHandle,$dc,2)){throw 'Cannot capture isolated window'}}
+      finally {$graphics.ReleaseHdc($dc)}
+      $bmp.Save("$env:GTAVI_TMP/E5-WinUI-$label.png",[Drawing.Imaging.ImageFormat]::Png)
+    } finally {$graphics.Dispose();$bmp.Dispose()}
   }
-  Invoke-MpButton MultiplayerDetails1
-  $null=Get-MpAutomationControl CloseButton
-  Assert-MpDialogPrivate
-  Invoke-MpButton CloseButton
-  Invoke-MpButton MpBack
-  Invoke-MpButton MpOfficial
-  if((Get-MpAutomationControl MultiplayerDetails).Current.Name -notmatch 'Ursa'){throw 'custom choice replaced official server'}
-  Invoke-MpButton NavHome
-  Invoke-MpButton NavMultiplayer
-  Invoke-MpButton MpExplore
-  if((Get-MpAutomationControl MultiplayerDetails1).Current.Name -notmatch 'Fixture'){throw 'saved server lost on navigation'}
-  if(!$p.CloseMainWindow() -or !$p.WaitForExit(7000)){throw 'fixture did not close normally'}
-  $p=Start-Process -FilePath "$dst/LauncherVI.exe" -WorkingDirectory $dst.FullName -WindowStyle Hidden -PassThru
-  Invoke-MpButton NavMultiplayer
-  Invoke-MpButton MpExplore
-  if((Get-MpAutomationControl MultiplayerDetails1).Current.Name -notmatch 'Fixture'){throw 'saved server not restored'}
-  Invoke-MpButton MultiplayerServer1
-  $null=Get-MpAutomationControl RepositorySearchToggle
-  Invoke-MpButton NavMultiplayer
-  Invoke-MpButton MultiplayerRemoveServer
-  $null=Get-MpAutomationControl PrimaryButton
-  Assert-MpDialogPrivate
-  Invoke-MpButton PrimaryButton
-  if((Get-MpAutomationControl MultiplayerDetails0).Current.Name -notmatch 'Ursa'){throw 'removal lost official entry'}
-  $saved=Get-Content -Raw -LiteralPath "$d/multiplayer-servers.json" | ConvertFrom-Json
-  if($saved.Servers.Count -ne 0){throw 'fixture was not removed'}
-  Write-Output 'PASS multiplayer UI'
+  foreach($attempt in 1,2){
+    if($attempt -eq 1){$null=Get-MpAutomationControl E5Server}else{Invoke-MpButton NavMultiplayer}
+    $window=[System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+    if($window.Current.ProcessId -ne $p.Id){throw 'wrong preview process'}
+    $size=if($attempt -eq 1){@(1280,720)}else{@(810,500)}
+    if(![LobbyWindow]::SetWindowPos($p.MainWindowHandle,[IntPtr]::Zero,0,0,$size[0],$size[1],22)){throw 'resize failed'}
+    Start-Sleep -Milliseconds 800
+    $controls=@{}
+    foreach($id in 'E5Server','E5Join','E5News','E5Details','E5Profile'){
+      $button=Get-MpAutomationControl $id
+      if(!$button.Current.Name -or $button.Current.IsOffscreen){throw "missing accessible control $id"}
+      $controls[$id]=$button.Current.BoundingRectangle
+      if($id -eq 'E5Server' -and $button.Current.Name -notmatch 'Ursa'){throw 'wrong selected server'}
+      if($id -eq 'E5Profile' -and ($button.Current.Name -notmatch '8/24' -or $button.Current.Name -match '本服在线|本服上線')){throw 'wrong population'}
+    }
+    if($controls.E5Server.Bottom -gt $controls.E5Join.Top+1 -or $controls.E5Details.Left -lt $controls.E5Join.Right-1 -or
+       $controls.E5Profile.Left -lt $controls.E5Details.Right-1 -or $controls.E5News.Bottom -ge $controls.E5Profile.Top){
+       throw 'lobby controls overlap'
+    }
+    if ((Get-MpAutomationControl LobbyWordmark).Current.Name -notmatch 'URSA') {throw 'expected artistic title'}
+    Save-LobbyCapture @('wide','small')[$attempt-1]
+    if($attempt -eq 1){
+      Invoke-MpButton E5News
+      Invoke-MpButton CloseButton
+      Invoke-MpButton E5Details
+      Invoke-MpButton CloseButton
+      Invoke-MpButton E5Server
+      $refresh = (Get-MpAutomationControl E5MenuRefresh).Current.BoundingRectangle
+      $search = (Get-MpAutomationControl E5MenuSearch).Current.BoundingRectangle
+      if ($refresh.Right -gt $search.Left -or [Math]::Abs($refresh.Top - $search.Top) -gt 1 -or
+          $search.Bottom -gt (Get-MpAutomationControl E5MenuServer0).Current.BoundingRectangle.Top) {
+        throw 'Refresh and search must appear side by side above the servers'
+      }
+      Save-LobbyCapture 'picker'
+      $serverNames = 'Ursa','Harbor','Sunset'
+      $status = '8/24','维护中|維護中|Maintenance|メンテナンス中','离线|離線|Offline|オフライン'
+      foreach ($i in 0,1,2) {
+        $row = Get-MpAutomationControl "E5MenuServer$i"
+        if ($row.Current.Name -notmatch $serverNames[$i] -or $row.Current.Name -notmatch $status[$i]) {
+          throw "Missing picker name or status $($row.Current.Name)"
+        }
+      }
+      Invoke-MpButton E5MenuSearch
+      $query = Get-MpAutomationControl E5MenuSearchBox
+      $query.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('harbor')
+      Start-Sleep -Milliseconds 400
+      if ((Get-MpAutomationControl E5MenuServer1).Current.Name -notmatch 'Harbor') {throw 'wrong search result'}
+      if ($window.FindFirst([System.Windows.Automation.TreeScope]::Descendants,
+          [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty,'E5MenuServer0'))) {
+          throw 'unmatched server still visible after search'
+      }
+      Invoke-MpButton E5MenuSearch
+      $null = Get-MpAutomationControl E5MenuServer0
+      Invoke-MpButton E5MenuRefresh
+      if ((Get-MpAutomationControl E5Join).Current.Name -notmatch '下载客户端|下載用戶端|Download client|クライアントをダウンロード') {throw 'wrong client action'}
+      Invoke-MpButton E5Join
+      $null=Get-MpAutomationControl PrimaryButton
+      Invoke-MpButton CloseButton
+    } else {
+      if(Test-Path -LiteralPath "$d/multiplayer-servers.json"){throw 'browsing changed the server history'}
+      foreach ($i in 1,2,0) {
+        Invoke-MpButton E5Server
+        Invoke-MpButton "E5MenuServer$i"
+        if ((Get-MpAutomationControl E5Server).Current.Name -notmatch $serverNames[$i] -or
+            (Get-MpAutomationControl E5Profile).Current.Name -notmatch $status[$i]) {
+            throw "Wrong lobby name or status after selecting $($serverNames[$i])"
+        }
+        if ($i -eq 1) {
+          if ((Get-MpAutomationControl LobbyBadge).Current.Name -notmatch 'HARBOR') {throw 'expected large Harbor icon'}
+          if(![LobbyWindow]::SetWindowPos($p.MainWindowHandle,[IntPtr]::Zero,0,0,1280,720,22)){throw 'resize icon mode'}
+          Start-Sleep -Milliseconds 800
+          Save-LobbyCapture 'icon'
+          if(![LobbyWindow]::SetWindowPos($p.MainWindowHandle,[IntPtr]::Zero,0,0,$size[0],$size[1],22)){throw 'restore minimum size'}
+          Start-Sleep -Milliseconds 500
+        } elseif ($i -eq 0 -and (Get-MpAutomationControl LobbyWordmark).Current.Name -notmatch 'URSA') {
+          throw 'wordmark did not return after switching from icon mode'
+        }
+      }
+    }
+    Invoke-MpButton NavHome
+    if($window.FindFirst([System.Windows.Automation.TreeScope]::Descendants,
+       [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty,'E5Join'))){
+      throw 'lobby remained visible on the home page'
+    }
+  }
+  Write-Output 'PASS lobby layout, announcements, details, refresh, search, return home and switch servers'
 }finally{
  if(!$p.HasExited){[void]$p.CloseMainWindow();if(!$p.WaitForExit(5000) -and $p.Path -eq (Join-Path $dst.FullName "LauncherVI.exe")){Stop-Process -InputObject $p; $p.WaitForExit()}}
 }
