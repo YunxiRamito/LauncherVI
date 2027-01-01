@@ -328,7 +328,7 @@ internal static partial class LauncherWorkshopStore
                 }
             }
             var order = DependencyOrder(changes);
-            if (order is null) return Changed();
+            if (order is null || order.Any(r => !IsCurrentCustomRecord(r))) return Changed();
             if (enable != true) order.Reverse();
             // Check every build before the first irreversible deletion.
             if (enable is null && targets.Count > 1)

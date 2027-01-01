@@ -59,7 +59,7 @@ public sealed partial class ModsPane
     private void UpdateWorkshopLink()
     {
         string label = T("modsOpenWorkshop", "前往创意工坊");
-        if (!_showAllBuilds && SelectedFolder()?.Build is { } build && _catalog.Count > 0)
+        if (!_showAllBuilds && SelectedFolder()?.Build is { Source: not "custom" } build && _catalog.Count > 0)
         {
             // Count explicit catalog declarations. Installation still checks the package and dependencies.
             int count = _catalog.Values.Count(item => item.TargetRepos.Contains(build.Repo, StringComparer.OrdinalIgnoreCase));

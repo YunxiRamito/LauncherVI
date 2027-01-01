@@ -409,6 +409,8 @@ internal static partial class LauncherWorkshopStore
 
     private static ModTargetBuild? RepairTarget(WorkshopInstalledRecord record)
     {
+        if (BuildOf(record).IsCustom)
+            return CustomModTarget() is { } custom && MatchesTargetBuild(record, custom) ? custom : null;
         var matches = LauncherInstalledBuilds.Load().Where(b =>
             b.Repo.Equals(record.TargetRepo, StringComparison.OrdinalIgnoreCase) &&
             b.Version == record.TargetVersion && b.BuildId == record.TargetBuildId).Take(2).ToArray();
@@ -466,6 +468,7 @@ internal static partial class LauncherWorkshopStore
                 : null;
 
             if (catalogItem is not null && catalogItem.Version == current.Version &&
+                (!targetBuild.IsCustom || SupportsCustomMod(catalogItem)) &&
                 catalogItem.InstallLayout == current.InstallLayout &&
                 catalogItem.PackageSha256 is { Length: 64 } hash && hash.All(Uri.IsHexDigit) &&
                 (string.IsNullOrEmpty(current.Sha256) || hash.Equals(current.Sha256, StringComparison.OrdinalIgnoreCase)) &&

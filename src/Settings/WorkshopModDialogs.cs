@@ -75,6 +75,23 @@ internal static class WorkshopModDialogs
         n == 1 ? "1 prerequisite Mod to install" : $"{n} prerequisite Mods to install",
         $"未導入の前提 Mod は {n} 個です");
 
+    internal static string TargetLabel(ModTargetBuild build, Func<string, string, string> loc) =>
+        build.IsCustom ? $"{loc("customRepository", "自定义仓库")} · {build.FileName}" : build.Repo;
+
+    internal static bool SupportsCustomTarget(WorkshopItem item, ModTargetBuild build) =>
+        LauncherWorkshopStore.SupportsCustomMod(item) && LauncherWorkshopStore.SupportsWorkshopBuild(item.Id, build);
+
+    internal static string CustomPickerIntro(string language) => LauncherWorkshopStore.Loc(language,
+        "请选择安装位置。自定义仓库默认不勾选。", "請選擇安裝位置。自訂倉庫預設不勾選。",
+        "Choose where to install. The custom repository is not selected by default.",
+        "インストール先を選択してください。カスタムリポジトリは初期状態では選択されません。");
+
+    internal static string CustomUnsupported(string language) => LauncherWorkshopStore.Loc(language,
+        "自定义仓库仅支持安装到 mods/ 或 DLL_Loader/dlls/ 的普通 Mod。",
+        "自訂倉庫僅支援安裝至 mods/ 或 DLL_Loader/dlls/ 的一般 Mod。",
+        "Custom repositories only support regular Mods installed in mods/ or DLL_Loader/dlls/.",
+        "カスタムリポジトリでは mods/ または DLL_Loader/dlls/ に配置する通常の Mod のみ対応しています。");
+
     private static (string Text, bool Available) BuildRequirements(IReadOnlyList<Requirement> required,
         ModTargetBuild build, IReadOnlyList<WorkshopInstalledRecord> installed, string language)
     {
@@ -89,12 +106,13 @@ internal static class WorkshopModDialogs
             else if (dep.Id.Equals(LauncherWorkshopCatalogParser.ViseRuntimeId, StringComparison.OrdinalIgnoreCase))
             {
                 if (LauncherWorkshopStore.VisePrefix(build.Directory) is null)
-                    missing.Add(dep.Name); // Only called for builds where a runtime can be installed.
+                    (build.IsCustom ? unavailable : missing).Add(dep.Name);
             }
             else if (record is null)
             {
                 if (dep.Item is not { } item || !item.TryPackage(out _) ||
                     !LauncherVersionRequirement.Allows(item.MinLauncherVersion) ||
+                    (build.IsCustom && !SupportsCustomTarget(item, build)) ||
                     (item.TargetRepos.Count != 0 && !item.TargetRepos.Contains(build.Repo, StringComparer.OrdinalIgnoreCase)))
                     unavailable.Add(dep.Name);
                 else
@@ -155,7 +173,7 @@ internal static class WorkshopModDialogs
         IReadOnlyList<WorkshopInstalledRecord>? installed = null,
         IReadOnlyList<ResolvedWorkshopCompanion>? companions = null,
         Func<bool>? canShow = null,
-        Func<bool>? canPreview = null, bool keepInstalled = false)
+        Func<bool>? canPreview = null, bool keepInstalled = false, bool customSelected = false)
     {
         Requirement[] required = targetItem is null ? [] : Requirements(targetItem, catalog ?? [], language);
         bool showCount = required.Length > 1 && required.All(r => r.Item is null or { Kind: "mod" });
@@ -221,9 +239,27 @@ internal static class WorkshopModDialogs
         bool hasRecommendationFilter = recommendedSet.Count > 0;
         var matchingBuilds = new List<ModTargetBuild>();
         var otherBuilds = new List<ModTargetBuild>();
+        var custom = deployedBuilds.FirstOrDefault(b => b.IsCustom);
+        bool customAllowed = custom is not null && (targetItem is not null
+            ? SupportsCustomTarget(targetItem, custom)
+            : !keepInstalled && installLayout is LauncherWorkshopCatalogParser.LayoutModsDir or LauncherWorkshopCatalogParser.LayoutAutoLarp);
+        ResolvedModDeployMode customMode = default;
+        (string Text, bool Available)? customRequirements = null;
+        if (custom is not null && customAllowed)
+        {
+            // Custom paths may be on a slow drive. Do not probe the loader or prerequisites on the UI thread.
+            (customMode, customRequirements) = await Task.Run(() =>
+            {
+                var mods = required.Where(r => r.Item is { Kind: "mod" }).ToArray();
+                (string Text, bool Available)? status = mods.Length == 0 ? null : BuildRequirements(mods, custom, installed ?? [], language);
+                return (LauncherWorkshopStore.ResolveDeployMode(installLayout, custom.Repo, custom.Directory), status);
+            });
+            if (canShow?.Invoke() == false) return new(false, false, [], []);
+        }
 
         foreach (var b in deployedBuilds)
         {
+            if (b.IsCustom) continue;
             if (!hasRecommendationFilter || recommendedSet.Contains(b.Repo))
                 matchingBuilds.Add(b);
             else
@@ -279,18 +315,19 @@ internal static class WorkshopModDialogs
         {
             var existing = FindExisting(build);
             bool alreadyInstalled = existing is not null;
-            bool fixLayout = !keepInstalled && alreadyInstalled && LauncherWorkshopStore.IsPandaMartLayoutFix(existing!, targetItem);
-            bool isOutdated = !keepInstalled && alreadyInstalled && LauncherWorkshopStore.HasModUpdate(existing!, targetVersion);
+            bool keepVersion = keepInstalled || (build.IsCustom && (!customAllowed || customRequirements is { Available: false }));
+            bool fixLayout = !keepVersion && alreadyInstalled && LauncherWorkshopStore.IsPandaMartLayoutFix(existing!, targetItem);
+            bool isOutdated = !keepVersion && alreadyInstalled && LauncherWorkshopStore.HasModUpdate(existing!, targetVersion);
             bool defaultChecked = isManagingExisting
                 ? alreadyInstalled
-                : isRecommended;
+                : isRecommended && !(customSelected && custom is not null);
 
             var metaParts = new List<string>();
             if (!string.IsNullOrWhiteSpace(build.Version))
                 metaParts.Add(build.Version);
             if (alreadyInstalled)
             {
-                if (keepInstalled)
+                if (keepVersion)
                     metaParts.Add((existing!.Enabled ? loc("workshopModRepoInstalled", "已安装")
                         : loc("workshopModRepoInstalledDisabled", "已安装（已禁用）")) + $" v{existing.Version}");
                 else if (fixLayout)
@@ -304,9 +341,19 @@ internal static class WorkshopModDialogs
                     metaParts.Add(loc("workshopModRepoInstalled", "已安装"));
             }
 
-            var mode = LauncherWorkshopStore.ResolveDeployMode(installLayout, build.Repo, build.Directory);
+            var mode = build.IsCustom ? customMode : LauncherWorkshopStore.ResolveDeployMode(installLayout, build.Repo, build.Directory);
             bool canInstall = true;
-            if (mode == ResolvedModDeployMode.VisePlugins)
+            if (build.IsCustom)
+            {
+                canInstall = customAllowed && customRequirements is not { Available: false };
+                metaParts.Add(customAllowed ? (mode == ResolvedModDeployMode.DllLoaderDir
+                    ? Path.Combine(build.Directory, "DLL_Loader", "dlls") : Path.Combine(build.Directory, "mods")) : build.Directory);
+                if (!customAllowed) metaParts.Add(CustomUnsupported(language));
+                else if (targetItem is not null && !recommendedSet.Contains(build.Repo))
+                    metaParts.Add(loc("workshopPreviewUnverified", "作者未声明支持此仓库。"));
+                if (customRequirements is { } status) metaParts.Add(status.Text);
+            }
+            else if (mode == ResolvedModDeployMode.VisePlugins)
             {
                 string? prefix = LauncherWorkshopStore.VisePrefix(build.Directory);
                 bool fetch = prefix is null && viseRuntime is not null &&
@@ -333,7 +380,7 @@ internal static class WorkshopModDialogs
                 });
                 if (!canInstall) defaultChecked = alreadyInstalled;
             }
-            if (mode == ResolvedModDeployMode.ProxyRoot && viseRuntime is not null)
+            else if (mode == ResolvedModDeployMode.ProxyRoot && viseRuntime is not null)
             {
                 canInstall = alreadyInstalled || LauncherWorkshopStore.CanAddViseRuntime(build, viseRuntime);
                 if (!canInstall) defaultChecked = false;
@@ -363,10 +410,11 @@ internal static class WorkshopModDialogs
                 defaultChecked = alreadyInstalled;
                 metaParts.Clear();
             }
+            var heading = conflict is null ? TargetLabel(build, loc) : DescribeConflict(conflict, catalog ?? [], language, loc);
             var textStack = new StackPanel { Spacing = 2 };
             textStack.Children.Add(new TextBlock
             {
-                Text = conflict is null ? build.Repo : DescribeConflict(conflict, catalog ?? [], language, loc),
+                Text = heading,
                 FontSize = 13,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = titleBrush,
@@ -396,7 +444,8 @@ internal static class WorkshopModDialogs
                 VerticalContentAlignment = VerticalAlignment.Center,
             };
             AutomationProperties.SetAutomationId(box, "ModTargetRepo_" + LauncherPaths.SafeSegment(build.Repo));
-            AutomationProperties.SetName(box, conflict is null ? build.Repo : DescribeConflict(conflict, catalog ?? [], language, loc));
+            AutomationProperties.SetName(box, heading);
+            if (build.IsCustom) AutomationProperties.SetHelpText(box, string.Join(" · ", metaParts));
 
             entries.Add((build, existing, box, canInstall));
             var row = new StackPanel { Spacing = 6 };
@@ -435,7 +484,10 @@ internal static class WorkshopModDialogs
             };
         }
 
-        if (hasRecommendationFilter)
+        if (custom is not null)
+            listContainer.Children.Add(BuildRepoRow(custom, isRecommended: false));
+
+        if (hasRecommendationFilter && (matchingBuilds.Count > 0 || custom is null))
         {
             listContainer.Children.Add(new TextBlock
             {
@@ -451,7 +503,7 @@ internal static class WorkshopModDialogs
             foreach (var b in matchingBuilds)
                 listContainer.Children.Add(BuildRepoRow(b, isRecommended: true));
         }
-        else if (hasRecommendationFilter)
+        else if (hasRecommendationFilter && custom is null)
         {
             listContainer.Children.Add(new TextBlock
             {

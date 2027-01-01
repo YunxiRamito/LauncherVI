@@ -5,6 +5,10 @@ namespace LauncherVI;
 // Only the isolated fixture may replace individual services.
 internal static partial class LauncherWorkshopStore
 {
+    internal const string CustomModRepo = "@local";
+    private const string XboxGameFile = "game_scarlett_master.exe";
+    internal static string CustomModExecutable { get; set; } = "";
+
     internal static IDisposable? TryBeginModUpdate() => LauncherRuntime.PortOperation.TryEnterUpdate();
 
     internal static bool SkipModVersion(string id, string version)
