@@ -7,6 +7,63 @@ void Check(bool condition, string description)
     ++checks;
 }
 
+var leftOwner = new LauncherUpdateCoordinator(() => 1);
+var rightOwner = new LauncherUpdateCoordinator(() => 1);
+int leftEvents = 0, rightEvents = 0;
+leftOwner.Downloads.ActivityChanged += () => leftEvents++;
+rightOwner.Downloads.ActivityChanged += () => rightEvents++;
+using (var left = leftOwner.Track("repo", "A"))
+using (var right = rightOwner.Track("repo", "B"))
+using (var idleA = new CancellationTokenSource())
+using (var idleB = new CancellationTokenSource())
+using (left.BindDownload())
+using (var bodyA = new LauncherDownloadGate.Body(idleA, TimeSpan.FromSeconds(10)))
+{
+    using (right.BindDownload())
+    using (var bodyB = new LauncherDownloadGate.Body(idleB, TimeSpan.FromSeconds(10)))
+    {
+        leftOwner.Downloads.SetPaused(right.Id, true);
+        Check(!rightOwner.Downloads.IsPaused(right.Id) && leftEvents == 1 && rightEvents == 1,
+            "foreign task ID cannot control another coordinator");
+        leftOwner.Downloads.SetPaused(left.Id, true);
+        Check(leftOwner.Downloads.IsPaused(left.Id) && !rightOwner.Downloads.IsPaused(right.Id),
+            "first coordinator pause must not affect second");
+        leftOwner.Downloads.SetPaused(left.Id, false);
+        rightOwner.Downloads.SetPaused(right.Id, true);
+        Check(!leftOwner.Downloads.IsPaused(left.Id) && rightOwner.Downloads.IsPaused(right.Id),
+            "second coordinator pause must not affect first");
+        leftOwner.Downloads.SetPaused(left.Id, true);
+    }
+    Check(!rightOwner.Downloads.CanPause(right.Id) && leftOwner.Downloads.IsPaused(left.Id),
+        "closing second transfer preserves first pause");
+    leftOwner.Downloads.SetPaused(left.Id, false);
+    Check(leftOwner.Downloads.CanPause(left.Id) && !leftOwner.Downloads.IsPaused(left.Id),
+        "first transfer can resume independently");
+}
+
+Check(leftEvents == 2 && rightEvents == 2, "transfer events go only to their owning coordinator");
+using (var idle = new CancellationTokenSource())
+{
+    var old = leftOwner.Downloads.Bind("shared");
+    using var oldBody = new LauncherDownloadGate.Body(idle, TimeSpan.FromSeconds(10));
+    ExecutionContext? captured = ExecutionContext.Capture();
+    leftOwner.Downloads.SetPaused("shared", true);
+    var pendingRead = oldBody.ReadAsync(Stream.Null, new byte[1]).AsTask();
+    Check(!pendingRead.IsCompleted, "old response paused before rebinding");
+    using var current = leftOwner.Downloads.Bind("shared");
+    using var currentBody = new LauncherDownloadGate.Body(idle, TimeSpan.FromSeconds(10));
+    Check(await pendingRead.WaitAsync(TimeSpan.FromSeconds(2)) == 0, "replacement releases old waiter");
+    leftOwner.Downloads.SetPaused("shared", true);
+    old.Dispose();
+    oldBody.Dispose();
+    ExecutionContext.Run(captured!, _ =>
+    {
+        using var late = new LauncherDownloadGate.Body(idle, TimeSpan.FromSeconds(10));
+        Check(!LauncherDownloadGate.IsBound, "late context cannot reopen disposed binding");
+    }, null);
+    Check(leftOwner.Downloads.IsPaused("shared"), "stale stream cannot remove a new binding");
+}
+
 var batch = new LauncherUpdateCoordinator(() => 1);
 using var batchStop = new CancellationTokenSource();
 IEnumerable<(int, string, string)> Interrupted(bool cancel)
@@ -119,6 +176,38 @@ using (var installed = tasks.Track("repo", "Installed", parent: parent.Token))
     installed.Complete(true);
 Check(tasks.GetSnapshots().Single(t => t.Kind == "repo") is { IsCancelled: false, IsError: false },
     "completed install survives parent cancellation");
+var pool = new LauncherUpdateCoordinator(() => 1);
+using var slow = pool.Track("repo", "slow");
+using var peer = pool.Track("repo", "peer");
+using var resume = new ManualResetEventSlim();
+var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+using var callback = slow.Token.Register(() =>
+{
+    entered.TrySetResult();
+    resume.Wait(TimeSpan.FromSeconds(6));
+    throw new IOException();
+});
+var cancelling = Task.Run(() => pool.Cancel(slow.Id));
+try
+{
+    await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+    Check(await cancelling.WaitAsync(TimeSpan.FromSeconds(2)) && slow.Token.IsCancellationRequested,
+        "cancel returns while subscriber is blocked");
+    Check(!slow.TryHandoff("verified"), "blocked cancellation rejects verified handoff");
+    using var accepted = pool.Track("launcher", "accepted");
+    Check(accepted.TryHandoff("verified") && !pool.Cancel(accepted.Id),
+        "handoff rejects later cancellation");
+    Check(pool.Cancel(peer.Id) && peer.Token.IsCancellationRequested, "peer remains cancellable");
+}
+finally { resume.Set(); }
+bool notified = false;
+pool.Changed += () => throw new IOException();
+pool.Changed += () => notified = true;
+using var listener = new BrokenListener();
+System.Diagnostics.Trace.Listeners.Add(listener);
+try { slow.Cancelled("cancelled"); }
+finally { System.Diagnostics.Trace.Listeners.Remove(listener); }
+Check(notified, "observer and logger failures do not suppress a healthy observer");
 Console.WriteLine($"Task center checks passed: {checks}");
 
 // The production slot pool reads this value only when a download claims a slot.
@@ -128,4 +217,11 @@ namespace LauncherVI.Engine
     {
         public static int NormalizeMaxConcurrency(int value) => value;
     }
+}
+
+
+sealed class BrokenListener : System.Diagnostics.TraceListener
+{
+    public override void Write(string? message) => throw new IOException();
+    public override void WriteLine(string? message) => throw new IOException();
 }

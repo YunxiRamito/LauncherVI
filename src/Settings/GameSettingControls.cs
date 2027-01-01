@@ -12,8 +12,8 @@ internal sealed class GameSettingControls(WindowSettings access)
     private sealed record Override(string Label, Action<LauncherSettings>? Remove, bool Selected = false);
     internal sealed record PinControl(Button Button, Action Refresh);
 
-    internal static bool ReadOnly(PortProfileOption option) =>
-        GameSettingsSession.IsRunning && option.Target is "ini" or "sidecar-ini";
+    internal bool ReadOnly(PortProfileOption option) =>
+        access.Game.IsRunning && option.Target is "ini" or "sidecar-ini";
 
     internal bool? EditPin(string repo, PortLaunchProfile profile, PortProfileOption option, string value)
     {
@@ -113,7 +113,7 @@ internal sealed class GameSettingControls(WindowSettings access)
             bool pinned = GameSettingPins.PinnedValue(profile, option, access.Current.PortProfileValuesFor(repo)) is not null;
             bool valid = pinned || GameSettingPins.CanPinValue(profile, option, value);
             string tip = text(pinned ? "gamePinRelease" : valid ? "gamePinAction" : "gamePinPick");
-            pin.IsEnabled = valid && !GameSettingsSession.IsRunning;
+            pin.IsEnabled = valid && !access.Game.IsRunning;
             if (pin.Content is FontIcon icon)
             {
                 icon.Glyph = pinned ? "\uE72E" : "\uE785"; // Segoe Fluent Icons: Lock / Unlock
@@ -130,7 +130,7 @@ internal sealed class GameSettingControls(WindowSettings access)
                 sourceBadge.Content = badgeLabel;
                 sourceBadge.BorderBrush = isReadOnly ? muted : accent;
                 sourceBadge.Foreground = isReadOnly ? muted : accent;
-                sourceBadge.IsEnabled = !isReadOnly && !GameSettingsSession.IsRunning && (manageOverrides is not null || pinned);
+                sourceBadge.IsEnabled = !isReadOnly && !access.Game.IsRunning && (manageOverrides is not null || pinned);
                 string badgeTip = isReadOnly
                     ? text("gamePinRunning")
                     : TextOr(text, "gamePinBadgeManageTip", locale,
@@ -144,7 +144,7 @@ internal sealed class GameSettingControls(WindowSettings access)
         Update();
         sourceBadge.Click += (_, _) =>
         {
-            if (!active() || GameSettingsSession.IsRunning || !sourceBadge.IsLoaded) return;
+            if (!active() || access.Game.IsRunning || !sourceBadge.IsLoaded) return;
             if (manageOverrides is not null)
             {
                 manageOverrides();
@@ -156,7 +156,7 @@ internal sealed class GameSettingControls(WindowSettings access)
         };
         pin.Click += (_, _) =>
         {
-            if (!active() || GameSettingsSession.IsRunning || !pin.IsLoaded) return;
+            if (!active() || access.Game.IsRunning || !pin.IsLoaded) return;
             var settings = access.Current;
             bool remove = GameSettingPins.PinnedValue(profile, option, settings.PortProfileValuesFor(repo)) is not null;
             string? value = remove ? null : current();
@@ -216,12 +216,12 @@ internal sealed class GameSettingControls(WindowSettings access)
         string locale, Func<string, string> text, string? settingsFileName = null)
     {
         int count = Sources(repo, profile, locale, text).Count;
-        bool same = GameSettingsSession.IsRunning && string.Equals(repo, GameSettingsSession.Repo, StringComparison.OrdinalIgnoreCase);
+        bool same = access.Game.IsRunning && string.Equals(repo, access.Game.Repo, StringComparison.OrdinalIgnoreCase);
         var lines = new List<string>();
-        if (same && GameSettingsSession.SafeMode) lines.Add(text("gamePinSafe"));
-        else if (same && GameSettingsSession.Recovery) lines.Add(text("gamePinRecovery"));
-        if (GameSettingsSession.IsRunning && profile.Storage.SettingsIni is not null) lines.Add(text("gamePinRunning"));
-        else if (!GameSettingsSession.IsRunning && !string.IsNullOrWhiteSpace(settingsFileName))
+        if (same && access.Game.SafeMode) lines.Add(text("gamePinSafe"));
+        else if (same && access.Game.Recovery) lines.Add(text("gamePinRecovery"));
+        if (access.Game.IsRunning && profile.Storage.SettingsIni is not null) lines.Add(text("gamePinRunning"));
+        else if (!access.Game.IsRunning && !string.IsNullOrWhiteSpace(settingsFileName))
         {
             string modeSummary = count > 0
                 ? string.Format(System.Globalization.CultureInfo.CurrentCulture,
@@ -240,7 +240,7 @@ internal sealed class GameSettingControls(WindowSettings access)
                     settingsFileName);
             lines.Add(modeSummary);
         }
-        else if (!GameSettingsSession.IsRunning && profile.Storage.SettingsIni is null)
+        else if (!access.Game.IsRunning && profile.Storage.SettingsIni is null)
         {
             lines.Add(TextOr(text, "portProfileSummaryLauncher", locale,
                 "当前保存至启动器配置 · 下次启动游戏时生效",
@@ -249,10 +249,10 @@ internal sealed class GameSettingControls(WindowSettings access)
                 "ランチャー設定に保存 · 次回のゲーム起動時に適用"));
         }
 
-        if (same && GameSettingsSession.Overrides.Count > 0 && !GameSettingsSession.SafeMode)
+        if (same && access.Game.Overrides.Count > 0 && !access.Game.SafeMode)
         {
             var names = profile.AllOptions().Where(o => GameSettingPins.CanPin(profile, o)
-                && GameSettingsSession.Overrides.ContainsKey(GameSettingPins.EnvKey(profile, o)))
+                && access.Game.Overrides.ContainsKey(GameSettingPins.EnvKey(profile, o)))
                 .Select(o => o.Label(locale)).Distinct().ToArray();
             if (names.Length > 0) lines.Add(text("gamePinRuntime") + " · " + string.Join(", ", names));
         }
@@ -263,14 +263,14 @@ internal sealed class GameSettingControls(WindowSettings access)
         AutomationProperties.SetName(manage, tooltip);
         ToolTipService.SetToolTip(manage, tooltip + Environment.NewLine + text("gamePinShare"));
         manage.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        manage.IsEnabled = !GameSettingsSession.IsRunning;
+        manage.IsEnabled = !access.Game.IsRunning;
     }
 
     internal async Task<bool?> ManageAsync(XamlRoot root, LauncherDialogTheme theme, string repo,
         PortLaunchProfile profile, string locale, Func<string, string> text, Func<bool> active)
     {
         var items = Sources(repo, profile, locale, text);
-        if (items.Count == 0 || GameSettingsSession.IsRunning) return null;
+        if (items.Count == 0 || access.Game.IsRunning) return null;
         var body = new StackPanel { Spacing = 8 };
         body.Children.Add(LauncherDialog.Text(text("gamePinBody"), theme));
         bool independent = access.Current.HasRepoParamsOverride(repo);
@@ -296,7 +296,7 @@ internal sealed class GameSettingControls(WindowSettings access)
         }
         Update();
         if (await LauncherDialog.ShowSerializedAsync(dialog) != ContentDialogResult.Primary ||
-            !active() || GameSettingsSession.IsRunning) return null;
+            !active() || access.Game.IsRunning) return null;
         var selected = checks.Where(item => item.Check.IsChecked == true).Select(item => item.Remove).ToArray();
         return access.Profiles.EditProfile(repo, draft =>
         {

@@ -1,3 +1,4 @@
+using LauncherVI;
 using LauncherVI.Engine;
 
 int count = 0;
@@ -6,6 +7,23 @@ void Check(bool ok, string message)
     if (!ok) throw new Exception(message);
     count++;
 }
+
+Check(await KnownGoodRun.ProbeAsync(() => true, default), "available comparison");
+Check(!await KnownGoodRun.ProbeAsync(() => false, default), "missing comparison");
+Check(!await KnownGoodRun.ProbeAsync(() => throw new UnauthorizedAccessException(), default), "denied comparison");
+using (var stop = new CancellationTokenSource())
+{
+    stop.Cancel();
+    int calls = 0;
+    Check(!await KnownGoodRun.ProbeAsync(() => ++calls > 0, stop.Token) && calls == 0, "closed before probe");
+}
+var releaseProbe = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+try
+{
+    Check(!await KnownGoodRun.ProbeAsync(() => releaseProbe.Task.GetAwaiter().GetResult(), default)
+        .WaitAsync(TimeSpan.FromSeconds(3)), "blocked comparison does not suppress crash dialog");
+}
+finally { releaseProbe.TrySetResult(true); }
 
 const int deviceLost = unchecked((int)0x887A0005);
 Check(LaunchExitPolicy.IsStartupFailure(deviceLost, 90, true, false, null), "slow failure before first window");
@@ -32,6 +50,15 @@ const string repo = "test/example";
 var source = new LauncherSettings();
 source.Precompile.CacheMode = "perPort";
 source.Installed[repo] = new InstalledPort { Repo = repo, Version = "1", PortDir = "A" };
+{
+    bool Ready(string? id, string version = "1", bool busy = false, bool missing = false, bool blocked = false) =>
+        LaunchRequest.CanContinue(new(id, version), "custom", busy, source, () => missing,
+            (key, wanted) => blocked || key != id || wanted != version);
+    Check(Ready(repo) && Ready(repo, ""), "continue installed version");
+    Check(!Ready(null) && !Ready(" ") && !Ready("custom") && !Ready("missing"), "continue requires installed repository");
+    Check(!Ready(repo, "2") && !Ready(repo, busy: true) && !Ready(repo, missing: true) &&
+        !Ready(repo, blocked: true), "continue respects deployment, launch, path and version gates");
+}
 source.Params.ExtraArgs.Add("unrelated");
 source.SetPortProfileValue(repo, "resolution", "1080");
 source.SetPortProfileValue(repo, "path", "secret");
@@ -44,7 +71,109 @@ Check(trial.Matches(repo, "1") && !trial.Matches("other", "1") && !trial.Matches
 var pinned = trial with { ExpectedDirectory = "A" };
 Check(pinned.Matches(new InstalledPort { Repo = repo, Version = "1", PortDir = "A" }) &&
     !pinned.Matches(new InstalledPort { Repo = repo, Version = "1", PortDir = "B" }), "do not trial on a different build");
+{
+    var ports = new LauncherPortOperation();
+    var settings = new LauncherSettings();
+    settings.Installed[repo] = source.Installed[repo];
+    settings.Launch.SingleInstance = true;
+    settings.Launch.OneClickLaunch = true;
+    LaunchRequest? captured = null;
+    foreach (string scenario in new[] { "replace", "switch", "cancel", "busy", "ready" })
+    {
+        var admission = new LaunchAdmission();
+        var live = settings;
+        var selection = new LaunchSelection(repo, "1");
+        var refresh = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var stop = new CancellationTokenSource();
+        int launched = 0;
+        Task<LaunchRequestResult> Admit() => LaunchRequest.AdmitAsync(admission, ports, () => selection, () => live,
+            null, () => false, () => false, () => refresh.Task, () => false, request =>
+            {
+                Check(ports.IsBusy && request.Repo == repo && request.Version == "1", "admitted request owns lease");
+                launched++;
+                return Task.CompletedTask;
+            }, stop.Token);
+        var click = Admit();
+        Check(!ports.IsBusy && await Admit() == LaunchRequestResult.Blocked, "no lease or reentry during refresh");
+        if (scenario == "replace") live = new LauncherSettings();
+        if (scenario == "switch") selection = new(repo, "2");
+        if (scenario == "cancel") stop.Cancel();
+        using (scenario == "busy" ? ports.TryEnterUpdate() : null)
+        {
+            refresh.SetResult();
+            var expected = scenario switch
+            {
+                "ready" => LaunchRequestResult.Completed,
+                "busy" => LaunchRequestResult.Busy,
+                _ => LaunchRequestResult.Blocked
+            };
+            Check(await click == expected && launched == (scenario == "ready" ? 1 : 0) && !admission.Waiting,
+                "admission through launch " + scenario);
+        }
+    }
+    foreach (var during in new[] { "switch", "replace", "cancel" })
+    {
+        var currentSettings = settings;
+        var currentSelection = new LaunchSelection(repo, "1");
+        using var stop = new CancellationTokenSource();
+        bool Running()
+        {
+            if (during == "cancel") stop.Cancel();
+            if (during == "replace") currentSettings = new();
+            if (during == "switch") currentSelection = new(repo, "2");
+            return false;
+        }
+        var admitted = await LaunchRequest.AdmitAsync(new(), ports, () => currentSelection,
+            () => currentSettings, null, () => false, () => false, () => Task.CompletedTask, Running,
+            _ => throw new InvalidOperationException("stale launch after process check " + during), stop.Token);
+        Check(admitted == LaunchRequestResult.Blocked && !ports.IsBusy, "reject stale process check " + during);
+    }
+    foreach (var route in new[] { "@local", repo })
+    {
+        int attempts = 0;
+        Task<LaunchRequestResult> Start() => LaunchRequest.RunAsync(ports, new(route, "1"), settings, null,
+            () => false, request => request.DispatchAsync("@local", () => ++attempts,
+                (generation, operation) => Visit(generation, operation, true),
+                (generation, selected) => Visit(generation, selected.Operation, false)));
+        Task Visit(int generation, IDisposable lease, bool custom)
+        {
+            using var write = ports.TryEnterLaunchWrite(lease);
+            Check(write != null && custom == (route == "@local") && generation == attempts, "route owns launch write");
+            return generation == 1 ? Task.FromException(new IOException()) : Task.CompletedTask;
+        }
+        try { await Start(); throw new Exception("missing failure"); }
+        catch (IOException) { }
+        Check(!ports.IsBusy && await Start() == LaunchRequestResult.Completed && attempts == 2 && !ports.IsBusy,
+            "failed dispatch can retry " + route);
+    }
+    Task<LaunchRequestResult> Run(string name, string version, LaunchTrial? replay = null, bool running = false) =>
+        LaunchRequest.RunAsync(ports, new(name, version), settings, replay, () => running,
+            request => { captured = request; return Task.CompletedTask; });
+    Check(await Run("", "") == LaunchRequestResult.SelectRepository && !ports.IsBusy, "picker releases lock");
+    Check(await Run(repo, "2", pinned) == LaunchRequestResult.SelectionChanged && !ports.IsBusy, "wrong version");
+    Check(await Run(repo, "", pinned with { ExpectedDirectory = "B" }) == LaunchRequestResult.SelectionChanged,
+        "wrong trial directory");
+    Check(await Run(repo, "", running: true) == LaunchRequestResult.AlreadyRunning && captured == null, "single instance");
+    using (ports.TryEnterUpdate())
+        Check(await Run(repo, "") == LaunchRequestResult.Busy, "update prevents launch");
+    var pending = new TaskCompletionSource();
+    var active = LaunchRequest.RunAsync(ports, new(repo, ""), settings, pinned, () => false,
+        request => { captured = request; return pending.Task; });
+    Check(ports.IsBusy && await Run(repo, "") == LaunchRequestResult.Busy &&
+        captured is { Version: "1", OneClick: true, InstallAction: null }, "pin trial while busy");
+    pending.SetException(new IOException());
+    try { await active; throw new Exception("lost launch failure"); }
+    catch (IOException) { Check(!ports.IsBusy, "fault releases port"); }
+    Check(await Run(repo, "2") == LaunchRequestResult.Completed && captured?.InstallAction == "launchSwitchVersion",
+        "switch after fault");
+    Check(await Run("missing", "") == LaunchRequestResult.Completed && captured?.InstallAction == "launchDeployNow",
+        "first deployment");
+}
 var projected = trial.Project(source, profile)!;
+int priorProfile = source.Saves.Profile;
+source.Saves.Profile = 7;
+Check(projected.Saves.Profile != source.Saves.Profile, "trial graphics projection cannot track live saves");
+source.Saves.Profile = priorProfile;
 Check(projected.GetPortProfileValue(repo, "resolution") == "1440", "projected graphics");
 var resolved = new LaunchPlan { Env = new() { ["resolution"] = "1440" } };
 Check(trial.Conflict(profile, source.Params, resolved) == null, "resolved environment matches");
@@ -112,6 +241,22 @@ Check(upscale.Conflict(vodka, input.Params, plan) is null, "matching explicit va
 var baseline = new KnownGoodRun(repo, "1", "mock", values,
     [new("foo", "Foo", "1", true), new("bar", "Bar", "1", false)], DateTimeOffset.UtcNow.AddHours(-1), 360);
 var current = baseline with { Mods = [new("foo", "Foo", "1", false), new("baz", "Baz", "2", false)] };
+{
+    var snapshot = new RecoveryTarget(repo, "1", "A");
+    Check(snapshot.Matches(source.Installed[repo]) && !snapshot.Matches(null), "review installation identity");
+    Check(!snapshot.Matches(new InstalledPort { Repo = repo, Version = "2", PortDir = "A" }) &&
+        !snapshot.Matches(new InstalledPort { Repo = repo, Version = "1", PortDir = "B" }), "stale recovery target");
+    var prior = baseline with { Graphics = new() { ["resolution"] = "1440", ["path"] = "secret" } };
+    var review = RecoveryReview.Compare(prior, current, profile, "A");
+    Check(review.Trial?.Values.Count == 1 && review.Trial.Values["resolution"] == "1440" &&
+        review.Trial.ExpectedDirectory == "A" && review.Changes[0] is { Key: "path", Usable: false },
+        "only graphics replayable, order stable");
+    Check(RecoveryReview.Compare(prior with { Profile = "other" }, current, profile, "A").Trial is null,
+        "different profile is view only");
+    var classic = baseline with { Profile = LaunchTrial.Classic, Graphics = new() { ["fps"] = "0" } };
+    Check(RecoveryReview.Compare(classic, classic with { Graphics = new() }, null, "A").Trial is null,
+        "invalid classic fps is view only");
+}
 Check(baseline.ModChanges(current).Count() == 3, "disable, remove, install");
 Check(!baseline.ModChanges(baseline with { Mods = null }).Any(), "unknown inventory is not a removal");
 

@@ -9,6 +9,7 @@
     <Compile Include="../../src/Theme/LauncherWallpaperEngine.cs" />
     <Compile Include="../../src/Theme/HiddenVisualPolicy.cs" />
     <Compile Include="../../src/Theme/LauncherWallpaperStore.cs" />
+    <Compile Include="../../src/Theme/WallpaperAccentSession.cs" />
     <Compile Include="../../src/Theme/LauncherThemeFilePicker.cs" />
   </ItemGroup>
 </Project>

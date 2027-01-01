@@ -265,7 +265,7 @@ public sealed partial class SettingsPane
             if (!latest.SequenceEqual(expected)) throw new IOException();
         }
         if (result != ContentDialogResult.Primary || !active()) return;
-        if (GameSettingsSession.IsRunning && scope != PortableConfiguration.Preferences)
+        if (_access.Game.IsRunning && scope != PortableConfiguration.Preferences)
         {
             await TransferNoticeAsync(root, _text("workshopPresetGameRunning"));
             return;
@@ -281,7 +281,7 @@ public sealed partial class SettingsPane
             if (scope == PortableConfiguration.Preferences)
             {
                 RefreshNotifications();
-                LauncherInfoWindowClient.Current?.Pump();
+                NotificationClient?.Pump();
             }
         }
         if (active()) await TransferNoticeAsync(root, _text("transferDone"));

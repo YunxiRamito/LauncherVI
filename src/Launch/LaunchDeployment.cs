@@ -8,7 +8,7 @@ internal sealed record LaunchDeployment(RepositoryInstallResult Result, Installe
     bool Local, bool Cancelled)
 {
     internal static async Task<LaunchDeployment?> InstallAsync(LauncherJob job, string repo, string wanted,
-        LauncherSettings settings, WindowSettings settingsSession, RepositoryAccess repositories,
+        LauncherSettings settings, (string Repo, string Version) selection, WindowSettings settingsSession, RepositoryAccess repositories,
         LauncherUpdateCoordinator updateCoordinator, LauncherText text, RepositoryDownloadTrace download,
         RepositoryProgress progress, Func<string?> accessToken, Func<IDisposable> beginBatch,
         Action<string> onDownload, Func<Exception, Task> catalogFailure, Action<Exception> timeout,
@@ -19,14 +19,15 @@ internal sealed record LaunchDeployment(RepositoryInstallResult Result, Installe
         bool deploymentCancelled = false;
         InstalledBuild? local;
         InstalledPort? registered = null;
-        void Register(InstalledBuild build) =>
-            registered = repositories.Registration.Commit(build, select: true, resetExtras: true);
+        void Register(InstalledBuild build, CancellationToken selectionToken) =>
+            registered = repositories.Registration.Commit(build, select: true, resetExtras: true,
+                selectionCancellation: selectionToken, expectedSelection: selection);
         using (await updateCoordinator.AcquireRepoWriteLockAsync(repo, token))
         {
             local = await LauncherRepositoryInstall.FindVerifiedLocalAsync(repositories.Current, settingsSession.Current,
                 repo, wanted, token).ConfigureAwait(true);
             token.ThrowIfCancellationRequested();
-            if (local is not null) Register(local);
+            if (local is not null) Register(local, token);
         }
         if (local is not null)
             result = new RepositoryInstallResult(RepositoryInstallFailure.None, string.Empty, local)
@@ -53,7 +54,7 @@ internal sealed record LaunchDeployment(RepositoryInstallResult Result, Installe
             using var coordTask = updateCoordinator.Track("repo", repoLabel, wanted ?? string.Empty, repo,
                 isUpdate: false, parent: token);
             onDownload(coordTask.Id);
-            using var downloadScope = LauncherDownloadGate.Bind(coordTask.Id);
+            using var downloadScope = coordTask.BindDownload();
             coordTask.ReportStatus(text.Get("workshopDownloading"));
             using var coordCts = CancellationTokenSource.CreateLinkedTokenSource(token, coordTask.Token);
             var combinedProgress = new Progress<(long Received, long Total)>(p =>
@@ -71,7 +72,7 @@ internal sealed record LaunchDeployment(RepositoryInstallResult Result, Installe
                         {
                             coordTask.ReportStatus(text.Get("updatesInstalling"));
                             return updateCoordinator.AcquireRepoWriteLockAsync(repo, coordCts.Token);
-                        }, commitSettings: Register)
+                        }, commitSettings: build => Register(build, coordCts.Token))
                     .ConfigureAwait(true);
                 coordTask.Complete(result.Ok, result.Ok ? text.Get("updatesDone") : result.Message);
                 deploymentCancelled = coordTask.Token.IsCancellationRequested;

@@ -116,7 +116,7 @@ public sealed partial class SettingsPane
         desktop.Visibility = item.IsDesktopCurrent ? Visibility.Visible : Visibility.Collapsed;
         desktop.Background = (Brush)ContentArea.Resources["DetailAccent"];
         ((TextBlock)button.FindName("DesktopText")).Foreground = (Brush)ContentArea.Resources["DetailOnAccent"];
-        bool rounded = LauncherDialogTheme.RoundedFromResources();
+        bool rounded = LauncherCornerStyle.RoundedFor(this);
         button.CornerRadius = new CornerRadius(rounded ? 6 : 0);
         ((Grid)button.FindName("TileImage")).CornerRadius = new CornerRadius(rounded ? 4 : 0);
         desktop.CornerRadius = ((Border)button.FindName("KindBadge")).CornerRadius = new CornerRadius(rounded ? 4 : 0);

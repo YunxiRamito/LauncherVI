@@ -11,6 +11,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Reference Include="Microsoft.WinUI" HintPath="$(LauncherBin)/Microsoft.WinUI.dll" Private="false" />
+    <Reference Include="WinRT.Runtime" HintPath="$(LauncherBin)/WinRT.Runtime.dll" Private="false" />
     <Reference Include="LauncherVI.PluginApi" HintPath="$(LauncherBin)/LauncherVI.PluginApi.dll" />
     <AssemblyMetadata Include="LauncherVIHost" Value="$(LauncherBin)/LauncherVI.dll" />
   </ItemGroup>

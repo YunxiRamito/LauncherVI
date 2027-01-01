@@ -71,7 +71,7 @@ internal static partial class Program
                 "the stricter catalogue requirement persists without changing the source archive");
             Assert(current.TryLoadInstalled(out var available, out var blocked) &&
                 available.Single().Id == peer.Id &&
-                blocked.Single() == new LauncherThemePackIncompatibility(id, "远山", "3.0") &&
+                blocked.Single() is { DisplayName: "远山", MinLauncherVersion: "3.0", ManifestDigest.Length: 64 } && blocked.Single().Id == id &&
                 current.LoadInstalled().Single().Id == peer.Id, "downgrade keeps other themes selectable");
             await AssertThrowsAsync<LauncherThemePackVersionException>(
                 () => current.UpgradeArchiveAsync(target, id), "a stale update cannot overwrite an unavailable theme");

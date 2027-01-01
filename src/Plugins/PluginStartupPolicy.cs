@@ -1,7 +1,7 @@
+using System.IO;
 using LauncherVI.Plugins;
-// 严格模式已暂时注释停用
-// using Microsoft.Win32.SafeHandles;
-// using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 
 namespace LauncherVI;
@@ -16,12 +16,56 @@ internal static class PluginStartupPolicy
         string.Equals(folderName, manifest.Id, StringComparison.OrdinalIgnoreCase) &&
         string.Equals(manifest.EntryAssembly, "LauncherV.Danmaku.dll", StringComparison.OrdinalIgnoreCase);
 
-    /* 严格模式已暂时注释停用：保留代码以便后续按需恢复。
+    internal sealed class Compatibility
+    {
+        private readonly string _root;
+        private readonly Dictionary<string, Consent> _initial = new(StringComparer.OrdinalIgnoreCase);
+
+        internal Compatibility(string directory)
+        {
+            _root = Path.Combine(directory, "plugin-compatibility");
+            try
+            {
+                if ((File.GetAttributes(_root) & FileAttributes.ReparsePoint) != 0) return;
+                foreach (var folder in Directory.EnumerateDirectories(_root))
+                {
+                    string id = Path.GetFileName(folder);
+                    if (Valid(id) && (File.GetAttributes(folder) & FileAttributes.ReparsePoint) == 0 &&
+                        ReadConsent(folder) is { } grant)
+                        _initial[id] = grant;
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                _initial.Clear();
+            }
+        }
+
+        private static bool Valid(string identity) => identity.Length == 64 && identity.All(Uri.IsHexDigit);
+        private string Folder(string identity) => Path.Combine(_root, identity);
+        internal bool Requested(string identity) => Valid(identity) && HasConsent(Folder(identity));
+
+        internal bool Set(string identity, bool allow)
+        {
+            if (!Valid(identity)) return false;
+            _initial.Remove(identity);
+            return TrySetConsent(Folder(identity), allow);
+        }
+
+        internal bool Allowed(string identity)
+        {
+            if (!_initial.TryGetValue(identity, out var initial)) return false;
+            if (ReadConsent(Folder(identity)) == initial) return true;
+            _initial.Remove(identity);
+            return false;
+        }
+    }
+
     private const string ConsentFile = "plugins-dll-consent.v1";
 
     // Keep the v1 marker byte-compatible. Each grant atomically replaces it. On Windows
     // distinguish two grants even when the filesystem gives both the same timestamp.
-    private readonly record struct Consent(DateTime Written, uint Volume, uint IndexHigh, uint IndexLow);
+    internal readonly record struct Consent(DateTime Written, uint Volume, uint IndexHigh, uint IndexLow);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct FileInformation
@@ -37,7 +81,7 @@ internal static class PluginStartupPolicy
 
     internal static bool HasConsent(string directory) => ReadConsent(directory).HasValue;
 
-    private static Consent? ReadConsent(string directory)
+    internal static Consent? ReadConsent(string directory)
     {
         try
         {
@@ -77,72 +121,14 @@ internal static class PluginStartupPolicy
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
-    */
-
-    // 严格模式已暂时注释停用
-    // internal static bool Strict(bool forced, bool optedIn, bool readFailed) =>
-    //     forced || !optedIn || readFailed;
-    internal static bool Strict(bool forced, bool optedIn, bool readFailed) => false;
 
     internal static bool IsDeclarative(PluginManifest manifest) =>
         string.IsNullOrWhiteSpace(manifest.EntryAssembly) && string.IsNullOrWhiteSpace(manifest.EntryType);
 
-    // 严格模式已暂时注释停用：会话保持非严格状态并放行 DLL 入口。
-    internal sealed class Session
+    internal sealed class Session(bool declarativeOnly, bool readFailed)
     {
-        /*
-        private readonly Func<string> _directory;
-        private readonly bool _readFailed;
-        private readonly Consent? _startup;
-
-        internal bool StrictForced { get; }
-        internal bool StrictMode { get; }
-        internal bool CompatibilityRequested { get; private set; }
-        internal bool DllEntryBlocked { get; private set; }
-
-        internal Session(Func<string> directory, bool forced, bool readFailed)
-        {
-            _directory = directory;
-            _readFailed = readFailed;
-            _startup = ReadConsent(directory());
-            CompatibilityRequested = _startup.HasValue;
-            StrictForced = forced;
-            StrictMode = DllEntryBlocked = Strict(forced, CompatibilityRequested, readFailed);
-        }
-
-        internal bool TrySetCompatibility(bool allowed)
-        {
-            if (StrictForced || (allowed && _readFailed)) return false;
-            if (!allowed) DllEntryBlocked = true;
-            if (!TrySetConsent(_directory(), allowed)) return false;
-            CompatibilityRequested = allowed;
-            return true;
-        }
-
-        internal bool AllowsEntry(PluginManifest manifest)
-        {
-            if (IsDeclarative(manifest)) return true;
-            if (DllEntryBlocked) return false;
-            var current = ReadConsent(_directory());
-            if (current.HasValue && current == _startup) return true;
-            DllEntryBlocked = true;
-            CompatibilityRequested = current.HasValue;
-            return false;
-        }
-        */
-
-        internal bool StrictForced => false;
-        internal bool StrictMode => false;
-        internal bool CompatibilityRequested => true;
-        internal bool DllEntryBlocked => false;
-
-        internal Session(Func<string> directory, bool forced, bool readFailed)
-        {
-        }
-
-        internal bool TrySetCompatibility(bool allowed) => true;
-
-        internal bool AllowsEntry(PluginManifest manifest) => true;
+        internal bool AllowsEntry(PluginManifest manifest) =>
+            IsDeclarative(manifest) || (!declarativeOnly && !readFailed);
     }
 
     // File.Exists also returns false for access errors. Only absence is a clean first run.

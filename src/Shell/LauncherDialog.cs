@@ -28,7 +28,7 @@ internal readonly record struct LauncherDialogTheme(
 
     internal static LauncherDialogTheme FromPalette(LauncherPalette palette, bool rounded) =>
         new(palette.Surface, palette.Line, palette.Text, palette.Text, palette.Muted, palette.AccentStrong,
-            palette.AccentText, palette.IsDark, LauncherCornerStyle.ThemeRounded ?? rounded) { ControlAccent = palette.Accent };
+            palette.AccentText, palette.IsDark, rounded) { ControlAccent = palette.Accent };
 
     /// <summary>设置页只有画刷：暗色按卡片底色的亮度推断，圆角默认跟主窗口一致。</summary>
     internal static LauncherDialogTheme FromBrushes(Brush surface, Brush line, Brush title, Brush text, Brush muted,
@@ -45,7 +45,7 @@ internal readonly record struct LauncherDialogTheme(
             accentColor,
             ContrastOn(accentColor),
             Luminance(card) < 0.45,
-            LauncherCornerStyle.ThemeRounded ?? rounded);
+            rounded);
     }
 
     /// <summary>外壳把 ControlCornerRadius 写成 0 就是直角模式，弹窗跟着走。</summary>
@@ -70,7 +70,7 @@ internal readonly record struct LauncherDialogTheme(
 /// </summary>
 internal static class LauncherDialog
 {
-    private static readonly SemaphoreSlim _dialogGate = new(1, 1);
+
 
     /// <summary>
     /// 串行展示应用内 <see cref="ContentDialog"/>：WinUI 3 同一时间只允许打开一个弹窗，
@@ -85,15 +85,30 @@ internal static class LauncherDialog
     /// 供需要区分「用户主动取消」与「弹窗展示失败」的调用方（如遥测授权提示）使用。
     /// </summary>
     internal static async Task<ContentDialogResult?> TryShowSerializedAsync(ContentDialog dialog, string logCategory = "ui",
-        Func<bool>? canShow = null)
+        Func<bool>? canShow = null, CancellationToken cancellation = default)
     {
-        await _dialogGate.WaitAsync().ConfigureAwait(true);
+        var owner = dialog.XamlRoot;
+        if (owner == null) return null;
+        var gate = LauncherCornerStyle.State(owner.Content)?.Dialogs;
+        if (gate != null)
+        {
+            try { await gate.WaitAsync(cancellation).ConfigureAwait(true); }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return null; }
+        }
         try
         {
             // Navigation or a catalog refresh can retire the caller while a prior dialog owns the gate.
-            if (dialog.XamlRoot is null || canShow?.Invoke() == false)
+            if (!ReferenceEquals(owner, dialog.XamlRoot) || canShow?.Invoke() == false)
                 return null;
-            return await dialog.ShowAsync();
+            if (cancellation.IsCancellationRequested) return null;
+            var dispatcher = dialog.DispatcherQueue;
+            using var registration = cancellation.Register(() => dispatcher.TryEnqueue(() =>
+            {
+                try { dialog.Hide(); }
+                catch (Exception error) when (error is COMException or InvalidOperationException) { }
+            }));
+            var result = await dialog.ShowAsync();
+            return cancellation.IsCancellationRequested ? null : result;
         }
         catch (Exception error) when (error is COMException or InvalidOperationException or UnauthorizedAccessException)
         {
@@ -102,7 +117,7 @@ internal static class LauncherDialog
         }
         finally
         {
-            _dialogGate.Release();
+            gate?.Release();
         }
     }
 
@@ -118,7 +133,7 @@ internal static class LauncherDialog
             Background = new SolidColorBrush(theme.Surface),
             BorderBrush = new SolidColorBrush(theme.Line),
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(theme.Rounded ? LauncherCornerStyle.ThemeRadius ?? 10 : 0),
+            CornerRadius = new CornerRadius(LauncherCornerStyle.State(root.Content)?.Resolve(theme.Rounded, 10) ?? (theme.Rounded ? 10 : 0)),
             // Forms with a native scrolling presenter must not share a title visual across templates.
             Title = useNativeTitle ? title : new TextBlock
             {
@@ -208,7 +223,7 @@ internal static class LauncherDialog
     internal static void ApplyFlyoutPalette(Flyout flyout, LauncherDialogTheme theme)
     {
         if (new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast) return;
-        flyout.FlyoutPresenterStyle = PresenterStyle(typeof(FlyoutPresenter), theme);
+        flyout.FlyoutPresenterStyle = PresenterStyle(typeof(FlyoutPresenter), theme, LauncherCornerStyle.State(flyout.Target));
         if (flyout.Content is FrameworkElement content)
         {
             content.RequestedTheme = theme.IsDark ? ElementTheme.Dark : ElementTheme.Light;
@@ -221,7 +236,7 @@ internal static class LauncherDialog
     {
         if (new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast) return;
         var originalStyle = flyout.MenuFlyoutPresenterStyle;
-        flyout.MenuFlyoutPresenterStyle = PresenterStyle(typeof(MenuFlyoutPresenter), theme);
+        flyout.MenuFlyoutPresenterStyle = PresenterStyle(typeof(MenuFlyoutPresenter), theme, LauncherCornerStyle.State(flyout.Target));
         var text = new SolidColorBrush(theme.Text);
         var hover = new SolidColorBrush(LauncherPalette.Mix(theme.Surface, theme.ControlAccent, 0.14));
         var pressed = new SolidColorBrush(LauncherPalette.Mix(theme.Surface, theme.ControlAccent, 0.22));
@@ -261,14 +276,14 @@ internal static class LauncherDialog
         flyout.Closed += Reset;
     }
 
-    private static Style PresenterStyle(Type type, LauncherDialogTheme theme) => new(type)
+    private static Style PresenterStyle(Type type, LauncherDialogTheme theme, WindowChromeState? state) => new(type)
     {
         Setters =
         {
             new Setter { Property = Control.BackgroundProperty, Value = new SolidColorBrush(theme.Surface) },
             new Setter { Property = Control.BorderBrushProperty, Value = new SolidColorBrush(theme.Line) },
             new Setter { Property = Control.ForegroundProperty, Value = new SolidColorBrush(theme.Text) },
-            new Setter { Property = Control.CornerRadiusProperty, Value = new CornerRadius(theme.Rounded ? LauncherCornerStyle.ThemeRadius ?? 8 : 0) },
+            new Setter { Property = Control.CornerRadiusProperty, Value = new CornerRadius(state?.Resolve(theme.Rounded, 8) ?? (theme.Rounded ? 8 : 0)) },
         },
     };
 

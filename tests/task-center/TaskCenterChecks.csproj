@@ -8,5 +8,6 @@
   <ItemGroup>
     <Compile Include="../../src/Engine/LauncherUpdateCoordinator.cs" Link="LauncherUpdateCoordinator.cs" />
     <Compile Include="../../src/Launch/LaunchExtraQueue.cs" />
+    <Compile Include="../../src/Engine/LauncherDownloadGate.cs" />
   </ItemGroup>
 </Project>

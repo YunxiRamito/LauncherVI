@@ -4,6 +4,14 @@ namespace LauncherVI;
 
 public partial class App : Application
 {
+    private static string SkinEditorPath()
+    {
+        string? directory = Environment.GetEnvironmentVariable("LAUNCHER_APPEARANCE_DIR");
+        const string name = "skin-layouts.json";
+        return !string.IsNullOrEmpty(directory) && Path.IsPathFullyQualified(directory)
+            ? Path.Combine(directory, name) : Engine.LauncherSettingsPaths.Current(name);
+    }
+
     internal static void RecoverWorkshop()
     {
         LauncherWorkshopRegistry.Default().AdoptLegacyExtras();
@@ -20,8 +28,19 @@ public partial class App : Application
     internal static bool HasUnhandledCrashOccurred => Volatile.Read(ref _unhandledCrashOccurred) != 0;
     internal static Exception? StartupResourceError { get; private set; }
 
-    public App()
+    private readonly bool _widgetWorker;
+    public App() : this(false) { }
+
+    internal App(bool widgetWorker)
     {
+        _widgetWorker = widgetWorker;
+#if DEBUG
+        // The dotnet host lives outside the app folder, so its default resource index is unrelated.
+        if (string.Equals(System.IO.Path.GetFileName(Environment.ProcessPath), "dotnet.exe", StringComparison.OrdinalIgnoreCase))
+            ResourceManagerRequested += (_, args) => args.CustomResourceManager =
+                new Microsoft.Windows.ApplicationModel.Resources.ResourceManager(
+                    System.IO.Path.Combine(AppContext.BaseDirectory, "LauncherVI.pri"));
+#endif
         try { InitializeComponent(); }
         catch (Exception error) when (LauncherStartupRepair.IsMissingResource(error))
         {
@@ -30,6 +49,7 @@ public partial class App : Application
             StartupResourceError = error;
             return;
         }
+        if (_widgetWorker) return;
         UnhandledException += (_, args) =>
         {
             HandleUnhandledCrash("xaml", args.Exception, triggerRollbackIfPending: true);
@@ -189,8 +209,11 @@ public partial class App : Application
         }
     }
 
+    private readonly ThreadLocal<SemaphoreSlim> _dialogs = new(() => new(1, 1));
+
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
+        if (_widgetWorker) return;
         if (StartupResourceError is null)
         {
             try
@@ -228,27 +251,77 @@ public partial class App : Application
         LauncherProtocol.EnsureCurrentUserRegistration();
         if (!UpdateHealth.IsUpdateHealthProbeActive())
             App.RecoverWorkshop();
+        var preferences = new PreferenceAccess(() => LauncherAccountClient.CurrentSession, () => LauncherOnlineStatus.AccountRouting,
+                () => LauncherOnlineStatus.Current, () => LauncherOnlineStatus.NetworkToken,
+                () => { var site = LauncherConnectionRuntime.SiteRouteDecision; return (site.EffectiveSource, site.Automatic); },
+                LauncherAccountClient.GetPreferencesAsync, LauncherAccountClient.SavePreferencesAsync);
         var window = new MainWindow(
-            new(() => Program.Runtime.Settings, Program.Runtime.Save, Engine.LauncherSettingsStore.Reload,
+            new(() => Program.Runtime.Settings, Engine.LauncherSettingsStore.ReloadLive,
                 Engine.LauncherSettingsStore.TryCommit, Engine.LauncherSettingsChanges.PersistSaveSelection,
                 () => Engine.LauncherSettingsStore.Load(persistMigration: false).DiskRevision),
+            new(() => LauncherData.ServiceOrigin("LAUNCHER_TRAFFIC_ORIGIN", "https://vi.ramirinko.top"),
+                LauncherBuildInfo.DisplayVersion, LauncherData.Json, LauncherData.RequestAsync, LauncherData.GetPublicAsync),
+            new(LauncherConfiguration.FetchAsync, LauncherData.GetAsync),
+            owner => new(LauncherWidgetSettingsStore.Load, () => LauncherWidgetSettingsStore.ResetPositions(out _),
+                error => owner.Report("widgets.settings", error)),
+            new(() => LauncherDashboardCardsPreferences.Load(), LauncherDashboardCardsClient.FetchAsync),
+            new(LauncherSingleInstance.NotificationProbe, LauncherSingleInstance.RunServerAsync),
+            (network, token) => Engine.LauncherNotices.FetchAsync(network.CreateHandler(LauncherNetworkScope.PublicWebsite), token),
+            Engine.LauncherUpdates.CheckAsync,
+            lifetime => new((repo, logo, token) => Engine.LauncherIcons.EnsureAsync(repo, logo,
+                Program.Runtime.Settings.Cloud.DashboardUrl, token), lifetime, repo => Engine.LauncherIcons.Resolve(repo)),
+            () => LauncherTrayPreferences.CloseAction(), action => LauncherTrayPreferences.SaveCloseAction(action),
+            () => Ai.LauncherAiSettingsStore.Load().ShowHomeQuickButton, () => LauncherUninstallRegistry.SyncDisplayVersion(),
+            update => new(update, UpdateHealth.IsUpdateHealthProbeActive(),
+                token => UpdateHealth.ReportUpdateHealthIfRequestedAsync(token, RecoverWorkshop),
+                (probe, token) => UpdateMaintenance.PromoteAsync(probe, () => HasUnhandledCrashOccurred, token),
+                () => HasUnhandledCrashOccurred, UpdateMaintenance.ConfigureFeed, UpdateMaintenance.ReclaimAsync),
+            () => Engine.LauncherPaths.DataDir,
+            () => Path.Combine(Engine.LauncherPaths.DataDir, "run-history.json"),
+            new(() => Engine.LauncherHttpAccess.Client, () => Path.Combine(Engine.LauncherPaths.CacheDir, "theme-packs")),
+            new(SkinEditorPath, Engine.LauncherPaths.WriteAllTextAtomic),
+            new(Path.Combine(Engine.LauncherPaths.DataDir, "launcher-notices.seen"),
+                Engine.LauncherPaths.WriteAllTextAtomic, error => Engine.LauncherLog.Write("notices", $"公告历史读写失败：{error.GetType().Name}")),
+            LauncherWindowBoundsStore.Load, LauncherWindowBoundsStore.Save,
             ManagedSettings.Create(), new LaunchRecovery(WorkshopRunInventory.Read),
-            new(Engine.LauncherSettingsChanges.MarkPipelineWarmed, Engine.LauncherSettingsChanges.PersistPrecompile,
+            new Engine.CrashDumpMaintenance(() => Engine.LauncherInstalledBuilds.Load().Select(b => b.FileName)),
+            (module, changed) => new ModStatusQuery(LauncherWorkshopStore.LoadDeployedBuilds,
+                () => LauncherWorkshopRegistry.Default().ReadInventory(),
+                check => _ = module.RunAsync("mod.entry", () => Task.Run(check, module.Token)),
+                module.Token, () => module.TryRun("mod.changed", changed)),
+            new(Engine.LauncherSettingsChanges.MarkPipelineWarmed, Engine.LauncherSettingsChanges.SetPrecompileUnsupported,
                 Engine.LauncherSettingsStore.TryRecordLaunch,
                 Engine.LauncherSettingsStore.RecordLaunchedDirectory, Engine.LauncherSettingsChanges.SaveCustomRepository,
                 Engine.LauncherSettingsChanges.EditExtras),
             new(Engine.LauncherSettingsChanges.SetUpdateMode, Engine.LauncherSettingsChanges.SetUpdateSource,
                 Engine.LauncherSettingsChanges.SkipLauncherVersion),
             new(Engine.LauncherSettingsStore.RetryScoutWithdrawal, Engine.LauncherSettingsStore.CommitScoutChoice,
-                Engine.LauncherSettingsChanges.EditScoutSync),
-            new(Program.Runtime.GameExePath, Program.Runtime.SelectGameDirectory),
+                Engine.LauncherSettingsChanges.EditScoutSync, LauncherTelemetryClient.UpdateStarScoutConsentAsync,
+                LauncherBenchmarkCollector.GetHardwareSpec, LauncherTelemetryClient.ReportHardwareAsync),
+            new(Program.Runtime.GameExePath, path => Engine.LauncherSettingsChanges.SelectGameDirectory(Program.Runtime.Settings, path)),
             new(Program.Runtime.Repositories,
+                new(() => LauncherOnlineStatus.Current.Mode == OnlineMode.Offline,
+                    token => Task.Run(() => Engine.LauncherRepositoryContractCache.LoadOffline(), token),
+                    (current, token) => LaunchCatalog.FetchAsync(Engine.LauncherHttpAccess.Client, current, token)),
+                token => new Engine.RepositoryDownloader(Engine.LauncherHttpAccess.Client).FetchCatalogAsync(token),
                 () => Program.Runtime.Catalog, Program.Runtime.AdapterFor, Program.Runtime.RegisterInstalledPort,
                 port => Engine.LauncherSettingsStore.SaveInstallation(port),
                 new(Program.Runtime.UpdateCoordinator.AcquireRepoWriteLockAsync, () => Program.Runtime.Settings,
                     Engine.LauncherSettingsStore.InstalledVersionsForUpdate, Engine.LauncherSettingsStore.TryCommit,
                     Program.Runtime.AdapterFor, Program.Runtime.RegisterInstalledPort)),
-            Program.Runtime.PortOperation, Program.Runtime.UpdateCoordinator, Program.Runtime.Jobs);
+            Program.Runtime.PortOperation, Program.Runtime.UpdateCoordinator, Program.Runtime.Jobs, _dialogs.Value!,
+            preferences, new(preferences, LauncherAccountClient.GetPersonalCenterUriAsync,
+                LauncherAccountClient.OpenAuthorizationPageAsync),
+            new(preferences.Session, preferences.Network, () => LauncherOnlineStatus.AccountsDisabled,
+                LauncherAccountClient.SignInAsync, LauncherAccountClient.OpenAuthorizationPageAsync,
+                LauncherAccountClient.RevokeAsync, AccountRestore.RunAsync),
+            new(() => LauncherOnlineStatus.Current, preferences.Network, LauncherOnlineStatus.SetManualOffline,
+                LauncherOnlineStatus.TryBeginReconnect, token => LauncherConnectionRuntime.RecheckSiteRoutesAsync(token, force: true)),
+            LauncherOnlineStatus.ForWindow(),
+            () => new System.Net.Http.HttpClient(OnlineOperation.Guard(LauncherConnectionHttp.CreateHandler(
+                LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite))) { Timeout = Timeout.InfiniteTimeSpan },
+            new(preferences.Session, LauncherAccountClient.AccessTokenFor, LauncherAccountClient.TryForgetToken,
+                LauncherAccountClient.RenewWithOutcomeAsync, LauncherAccountClient.RenewalLeadTime));
         _window = window;
         if (attempt is { } boot && Updates.UpdateWatchdog.TryGetCurrentInstallDirectory() is { } install)
         {

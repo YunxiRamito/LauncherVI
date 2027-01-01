@@ -22,8 +22,10 @@ public sealed partial class PluginsPane : UserControl
 {
     private Engine.LauncherJobManager _jobManager = null!;
     private Engine.LauncherPortOperation _deployment = null!;
-    internal void AttachServices(Engine.LauncherJobManager jobManager, Engine.LauncherPortOperation deployment)
+    private GameSettingsSession _gameSession = null!;
+    internal void AttachServices(Engine.LauncherJobManager jobManager, Engine.LauncherPortOperation deployment, GameSettingsSession game)
     {
+        _gameSession = game;
         _jobManager = jobManager;
         _deployment = deployment;
     }
@@ -76,7 +78,6 @@ public sealed partial class PluginsPane : UserControl
         _textSource = text;
         _text = text.Get;
         HeadingText.Text = _text("pluginsHeading");
-        // UpdatePluginMode(); // 严格模式已暂时注释停用
         InstallLabel.Text = _text("pluginsInstall");
         OpenFolderLabel.Text = _text("pluginsOpenFolder");
         AutomationProperties.SetName(InstallButton, InstallLabel.Text);
@@ -145,58 +146,6 @@ public sealed partial class PluginsPane : UserControl
         Refresh();
     }
 
-    /* 严格模式切换入口已暂时注释停用
-    private bool _changingMode;
-
-    private void UpdatePluginMode()
-    {
-        if (_host is not { } host) return;
-        ModeDescription.Text = _text(host.StrictForced ? "pluginsModeForced" :
-            host.PluginSettingsReadFailed ? "pluginsModeReadFailed" :
-            host.StrictMode ? "pluginsModeStrict" : "pluginsModeLegacy");
-        if (!host.StrictForced && !host.PluginSettingsReadFailed && host.DllEntryBlocked &&
-            (host.CompatibilityRequested || !host.StrictMode))
-            ModeDescription.Text += " " + _text(host.CompatibilityRequested ? "pluginsNextLegacy" : "pluginsNextStrict");
-        ChangeMode.Content = _text(host.CompatibilityRequested ? "pluginsUseStrict" : "pluginsUseLegacy");
-        ChangeMode.IsEnabled = !_changingMode && !host.StrictForced &&
-            (!host.PluginSettingsReadFailed || host.CompatibilityRequested);
-    }
-
-    private async void ChangeMode_Click(object sender, RoutedEventArgs args)
-    {
-        if (_changingMode || _host is not { } host || host.StrictForced || XamlRoot is not { } root) return;
-        _changingMode = true;
-        ChangeMode.IsEnabled = false;
-        try
-        {
-            bool allow = !host.CompatibilityRequested;
-            if (allow)
-            {
-                var dialog = LauncherDialog.Create(root, DialogTheme, _text("pluginsUseLegacy"),
-                    LauncherDialog.Text(_text("pluginsModeRisk"), DialogTheme),
-                    primaryButtonText: _text("pluginsConfirmLegacy"), closeButtonText: _text("cancel"),
-                    defaultButton: ContentDialogButton.Close);
-                if (await LauncherDialog.ShowSerializedAsync(dialog, "plugins") != ContentDialogResult.Primary ||
-                    host != _host || root != XamlRoot) return;
-            }
-            if (host.TrySetCompatibility(allow)) StatusText.Text = string.Empty;
-            else ShowModeFailure();
-        }
-        catch (Exception error) when (error is not OutOfMemoryException) { ShowModeFailure(); }
-        finally
-        {
-            _changingMode = false;
-            UpdatePluginMode();
-        }
-
-        void ShowModeFailure()
-        {
-            StatusText.Text = _text("pluginsModeFailure");
-            StatusText.Visibility = Visibility.Visible;
-        }
-    }
-    */
-
     private string? _lastRenderedSignature;
 
     private string ComputeRenderSignature()
@@ -217,8 +166,7 @@ public sealed partial class PluginsPane : UserControl
             return;
         if (PluginList.Children.Count > 0 && _lastRenderedSignature == ComputeRenderSignature())
         {
-            // UpdatePluginMode(); // 严格模式已暂时注释停用
-            return;
+                return;
         }
         Refresh();
     }
@@ -228,7 +176,6 @@ public sealed partial class PluginsPane : UserControl
     {
         if (PluginList is null)
             return;
-        // UpdatePluginMode(); // 严格模式已暂时注释停用
         _lastRenderedSignature = ComputeRenderSignature();
 
         string? restore = XamlRoot is { } root && Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(root) is Control focused &&
@@ -517,6 +464,31 @@ public sealed partial class PluginsPane : UserControl
         panel.Children.Add(BuildMenuAction(_text("pluginsOpenFolder"),
             $"PluginMenu_{plugin.Manifest.Id}_openFolder", () => OpenPluginFolder(plugin)));
 
+        if (!plugin.NativeWidget && plugin.Identity.Length > 0 && plugin.Manifest.EntryAssembly.Length > 0 &&
+            _host is { } host)
+        {
+            bool allow = !host.LegacyRequested(plugin);
+            panel.Children.Add(BuildMenuAction(_text(allow ? "pluginsUseLegacy" : "pluginWorkerOne"),
+                $"PluginMenu_{plugin.Manifest.Id}_legacy", async () =>
+                {
+                    if (XamlRoot is not { } root) return;
+                    try
+                    {
+                        if (allow)
+                        {
+                            var dialog = LauncherDialog.Create(root, DialogTheme, displayName,
+                                LauncherDialog.Text(_text("pluginLegacyOneRisk"), DialogTheme),
+                                primaryButtonText: _text("pluginsConfirmLegacy"), closeButtonText: _text("cancel"),
+                                defaultButton: ContentDialogButton.Close);
+                            if (await LauncherDialog.ShowSerializedAsync(dialog, "plugins") != ContentDialogResult.Primary ||
+                                host != _host || root != XamlRoot) return;
+                        }
+                        StatusText.Text = host.RequestLegacy(plugin, allow)
+                            ? _text("pluginRestartOne") : _text("pluginsModeFailure");
+                    }
+                    catch (Exception) { StatusText.Text = _text("pluginsModeFailure"); }
+                }));
+        }
         bool enabled = plugin.Enabled;
         panel.Children.Add(BuildMenuAction(
             enabled ? _text("pluginsDisableAction") : _text("pluginsEnableAction"),
@@ -594,7 +566,7 @@ public sealed partial class PluginsPane : UserControl
     {
         if (_restartingLauncher || XamlRoot is not { } root)
             return;
-        if (_deployment.IsBusy || GameSettingsSession.IsRunning || _jobManager.Active().Count > 0)
+        if (_deployment.IsBusy || _gameSession.IsRunning || _jobManager.Active().Count > 0)
         {
             StatusText.Text = _text("shaderCleanupBusy");
             return;
@@ -625,7 +597,7 @@ public sealed partial class PluginsPane : UserControl
                 SoundRequested?.Invoke(this, "back");
                 return;
             }
-            if (_deployment.IsBusy || GameSettingsSession.IsRunning || _jobManager.Active().Count > 0)
+            if (_deployment.IsBusy || _gameSession.IsRunning || _jobManager.Active().Count > 0)
             {
                 StatusText.Text = _text("shaderCleanupBusy");
                 return;
@@ -685,7 +657,7 @@ public sealed partial class PluginsPane : UserControl
         LauncherCornerStyle.Sweep(body);
         TrackPluginEditor(body);
         var theme = LauncherDialogTheme.FromBrushes(_cardBrush, _lineBrush, _textBrush, _textBrush, _mutedBrush,
-            _accentBrush, LauncherDialogTheme.RoundedFromResources());
+            _accentBrush, LauncherCornerStyle.RoundedFor(this));
         var dialog = LauncherDialog.Create(root, theme, settings.TitleFor(UiLanguage),
             LauncherDialog.Scroll(body, Math.Clamp(root.Size.Height - 196, 150, 490)),
             closeButtonText: _text("close"), defaultButton: ContentDialogButton.Close, useNativeTitle: true);

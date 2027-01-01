@@ -23,12 +23,14 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
 {
     private RepositoryAccess _repos = null!;
     private GameSettingControls _gameControls = null!;
+    private readonly GameSettingsSession.Subscription _gameSubscription = new();
     private WindowSettings _access = null!;
     internal void AttachServices(RepositoryAccess repos, WindowSettings access)
     {
         _repos = repos;
         _access = access;
         _gameControls = new(access);
+        if (IsLoaded) _gameSubscription.Bind(access.Game, SessionChanged);
     }
 
     private const double MinPaneWidth = 340;
@@ -74,8 +76,8 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
     public LaunchParamsFlyoutPane()
     {
         InitializeComponent();
-        Loaded += (_, _) => GameSettingsSession.Changed += SessionChanged;
-        Unloaded += (_, _) => GameSettingsSession.Changed -= SessionChanged;
+        Loaded += (_, _) => _gameSubscription.Bind(_access?.Game, SessionChanged);
+        Unloaded += (_, _) => _gameSubscription.Clear();
         if (FlyoutMotion)
         {
             LauncherButtonMotion.AttachFade(FlyoutPinNote);

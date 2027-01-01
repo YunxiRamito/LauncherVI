@@ -87,7 +87,9 @@ internal sealed class PluginAccountService : IPluginAccount
     /// added per request. Returns null when the player is not signed in, so a caller can
     /// fall back to <see cref="IHttpAccess.CreateClient"/> without asking twice.
     /// </summary>
-    public HttpClient? CreateAuthorizedClient()
+    public HttpClient? CreateAuthorizedClient() => CreateClient(null);
+
+    internal HttpClient? CreateClient(LauncherSessionState.Snapshot? bound)
     {
         var (profile, token) = Snapshot();
         if (profile is null || token.Length == 0)
@@ -104,7 +106,12 @@ internal sealed class PluginAccountService : IPluginAccount
         handler.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate |
             DecompressionMethods.Brotli;
 
-        var gate = new AccountAuthHandler(handler, RequestToken, SiteOrigins(), HandleAuthRejectedAsync,
+        string? Authorize(LauncherSessionState.Snapshot login)
+        {
+            if (bound != null && !bound.SameLogin(login)) throw new HttpRequestException("Login changed");
+            return RequestToken(login);
+        }
+        var gate = new AccountAuthHandler(handler, Authorize, SiteOrigins(), HandleAuthRejectedAsync,
             () => PreferencesUpdated?.Invoke(this, EventArgs.Empty));
         var client = new HttpClient(OnlineOperation.Guard(gate), disposeHandler: true)
         {

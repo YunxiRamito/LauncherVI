@@ -52,10 +52,10 @@ public sealed partial class MainWindow
         if (PagePreset == SkinMotionPreset.None) FinishPageMotion();
         if (LoadingPreset == SkinMotionPreset.None) StopLaunchExpansion();
         if (ThemePlayback.HasLauncherRun && !UseSkinIntroMedia)
-            _ = ThemePlayback.HideAsync();
+            _ = _modules.Theme.CompleteAsync("theme.hide", () => ThemePlayback.HideAsync());
         if (_launchLoadingScreenOpen && !UseSkinLoadingMedia)
         {
-            if (_themePreviewCancellation is not null) _ = ReturnFromLaunchLoadingAsync();
+            if (_themePreviewCancellation is not null) _ = _modules.Theme.RunAsync("ReturnFromLaunchLoading", () => ReturnFromLaunchLoadingAsync());
             else ThemePlayback.UseStaticLoading();
         }
     }
@@ -80,7 +80,7 @@ public sealed partial class MainWindow
             }
             dispatcher.TryEnqueue(() =>
             {
-                if (!_closed && _windowActive && !_hiddenInTray && !IsWindowMinimized() && !GameSettingsSession.IsRunning)
+                if (!_closed && _windowActive && !_hiddenInTray && !IsWindowMinimized() && !_settingsSession.Game.IsRunning)
                     PlayThemeSound(state == LauncherJobState.Done ? "success" : "error");
             });
         }

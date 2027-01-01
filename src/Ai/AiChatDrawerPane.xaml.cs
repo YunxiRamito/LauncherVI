@@ -67,6 +67,7 @@ public sealed partial class AiChatDrawerPane : UserControl
     private int _conversationGeneration;
     private long _draftRevision;
     private long _turnRevision;
+    private Func<object> _loginIdentity = null!;
     private int _quotaGeneration;
     private bool _isPreparingSkills;
     private EventHandler<LauncherAiSettings>? _settingsChangedHandler;
@@ -119,8 +120,10 @@ public sealed partial class AiChatDrawerPane : UserControl
     private Engine.LauncherPortOperation _deployment = null!;
 
     internal void AttachServices(WindowSettings settings, ManagedSettings managed, Engine.LauncherJobManager jobs, Engine.LauncherPortOperation deployment,
-        RepositoryAccess repositories, GameDirectoryAccess game, Func<PortWatchSnapshot?> ranking, AiProtocolClient.RenewSession renew)
+        RepositoryAccess repositories, GameDirectoryAccess game, Func<PortWatchSnapshot?> ranking, AiProtocolClient.RenewSession renew,
+        Func<object> loginIdentity)
     {
+        _loginIdentity = loginIdentity;
         _managed = managed;
         _tools = new(new Engine.SaveAccess(deployment, settings.Read), jobs, repositories.Catalog, game.GameReady, managed);
         _orchestrator = new(_tools, (name, args, token) => AiV2Actions.ExecuteAsync(name, args,
@@ -733,13 +736,15 @@ public sealed partial class AiChatDrawerPane : UserControl
     private async Task RefreshHeaderQuotaAsync(bool preserveError = false)
     {
         if (NeedsAcknowledgement || OfficialPaused || _settings.Mode != AiServiceMode.Official) return;
+        var login = _loginIdentity();
         int generation = ++_quotaGeneration;
         _quotaRequest?.Cancel();
         using var cts = _quotaRequest = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         try
         {
             var q = await AiProtocolClient.GetOfficialQuotaAsync(cts.Token, _orchestrator.Renew).ConfigureAwait(true);
-            if (generation != _quotaGeneration || OfficialPaused || _settings.Mode != AiServiceMode.Official) return;
+            if (generation != _quotaGeneration || cts.IsCancellationRequested || OfficialPaused ||
+                _settings.Mode != AiServiceMode.Official || !ReferenceEquals(login, _loginIdentity())) return;
             _lastQuota = q;
             UpdateHeaderBadges();
             if (string.Equals(q.ErrorCode, "auth_required", StringComparison.Ordinal))

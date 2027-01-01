@@ -11,3 +11,15 @@ internal static class ShaderOutcome
         return required ? PrecompileOutcome.Aborted : PrecompileOutcome.Skipped;
     }
 }
+
+// All callbacks run on the launch synchronization context.
+internal sealed class ShaderSession(Func<bool> current, CancellationToken token) : IDisposable
+{
+    private bool _finished;
+    internal bool Active => !_finished && !token.IsCancellationRequested && current();
+    internal void Check()
+    {
+        if (!Active) throw new OperationCanceledException(token);
+    }
+    public void Dispose() => _finished = true;
+}

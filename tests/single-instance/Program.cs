@@ -3,12 +3,47 @@ using LauncherVI;
 
 if (Environment.GetEnvironmentVariable("VI_CHECK_ID") is null)
 {
+    if (ProtocolRequests.PageResult("settings", "settings/general") != "page_opened" ||
+        ProtocolRequests.PageResult("plugins", "settings/plugins") != "page_opened" ||
+        ProtocolRequests.PageResult(null, null) != "unverified" ||
+        ProtocolRequests.PickerResult("abc", true, "ABC") != "picker_opened" ||
+        ProtocolRequests.PickerResult("abc", false, "abc") != "unverified" ||
+        ProtocolRequests.PickerResult(null, true, null) != "unverified")
+        throw new Exception("Protocol route outcome mismatch");
     var queue = new ProtocolRequests();
     var open = new LauncherProtocolRequest(LauncherProtocolActivation.OpenPage, "settings");
     var reload = new LauncherProtocolRequest(LauncherProtocolActivation.ReloadSettings);
     if (!queue.Accept(open, 0) || queue.Accept(open with { Target = "SETTINGS" }, 1199) ||
         !queue.Accept(open, 1200) || !queue.Accept(reload, 1201) || !queue.Accept(reload, 1202))
         throw new Exception("protocol deduplication");
+    var route = new ProtocolRequests();
+    var history = new List<string>();
+    var navigation = new ProtocolRequests.Navigation(() => throw new Exception(), () => throw new Exception(),
+        (kind, target) => history.Add(kind + target), (_, _) => Task.CompletedTask, () => "settings/general",
+        (id, version, token) => id == "test" && version == "v1" && !token.IsCancellationRequested ? Task.CompletedTask : throw new Exception(), () => (true, "test"), (_, _) => Task.FromResult("deleted"), () => true);
+    Task Dispatch(LauncherProtocolRequest request, bool blocked = false) => route.RunAsync(default, _ => { },
+        n => route.DispatchAsync(request, n, blocked, navigation, history.Add));
+    await Dispatch(open);
+    await Dispatch(reload, true);
+    await Dispatch(new(LauncherProtocolActivation.Mod, "1"));
+    var pause = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    CancellationToken pageToken = default;
+    navigation = navigation with { Page = (_, token) => { pageToken = token; return pause.Task; }, CurrentPage = () => throw new Exception("stale read") };
+    var late = Dispatch(open);
+    var replacement = Dispatch(reload);
+    pause.SetResult();
+    await Task.WhenAll(late, replacement).WaitAsync(TimeSpan.FromSeconds(3));
+    if (!history.SequenceEqual(["page_opened", "failed", "mod1", "reloaded"]))
+        throw new Exception("protocol outcome after supersession");
+    if (!pageToken.IsCancellationRequested) throw new Exception("view missed cancellation");
+    history.Clear();
+    await Dispatch(new(LauncherProtocolActivation.DownloadRepo, "test", "v1"));
+    await Dispatch(new(LauncherProtocolActivation.DownloadRepo, " "));
+    await Dispatch(new(LauncherProtocolActivation.DeleteRepo, null));
+    await Dispatch(new(LauncherProtocolActivation.DeleteRepo, "test"));
+    if (!history.SequenceEqual(["picker_opened", "invalid_repo_id", "invalid_repo_id", "deleted"]))
+        throw new Exception("repository protocol dispatch");
+    Console.WriteLine("PASS protocol routing, required updates and stale responses");
     var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     var seen = new List<int>();
     Task Send() => queue.RunAsync(default, _ => { }, n =>
@@ -20,7 +55,17 @@ if (Environment.GetEnvironmentVariable("VI_CHECK_ID") is null)
     gate.SetResult();
     await Task.WhenAll(batch).WaitAsync(TimeSpan.FromSeconds(3));
     if (!seen.SequenceEqual([1, 3])) throw new Exception("obsolete navigation ran");
-    Console.WriteLine("PASS protocol deduplication, reload and replacement");
+    using var closing = new CancellationTokenSource();
+    var active = queue.RunAsync(closing.Token, _ => { }, n => Task.Delay(Timeout.Infinite, queue.TokenFor(n)));
+    int previous = queue.Generation;
+    var newer = queue.RunAsync(closing.Token, _ => { }, n => Task.Delay(Timeout.Infinite, queue.TokenFor(n)));
+    await active.WaitAsync(TimeSpan.FromSeconds(3));
+    if (!queue.TokenFor(previous).IsCancellationRequested || queue.TokenFor(queue.Generation).IsCancellationRequested ||
+        newer.IsCompleted) throw new Exception("invalid protocol ownership");
+    closing.Cancel();
+    await newer.WaitAsync(TimeSpan.FromSeconds(3));
+    if (!queue.TokenFor(queue.Generation).IsCancellationRequested) throw new Exception("retired request still active");
+    Console.WriteLine("PASS protocol deduplication, reload, replacement and in-flight cancellation");
 }
 
 const string health = "--launchervi-health-v1";

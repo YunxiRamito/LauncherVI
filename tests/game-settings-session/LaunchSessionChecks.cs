@@ -30,6 +30,15 @@ internal static class LaunchSessionChecks
         var clock = new Clock();
         var plugin = new Observer();
         var legacy = new PluginLaunchNotifications(plugin, (_, error) => throw error);
+        legacy.Started(new() { RepositoryId = "previous" });
+        legacy.Exited(new() { RepositoryId = "previous" });
+        check(plugin.Events.Count == 0, "late legacy registration ignores an unannounced attempt");
+        legacy.Launching(new() { RepositoryId = "announced" });
+        legacy.Exited(new() { RepositoryId = "announced" });
+        legacy.Exited(new() { RepositoryId = "announced" });
+        check(plugin.Events.SequenceEqual(["prepare announced", "exit announced"]),
+            "the next legacy attempt closes exactly once");
+        plugin.Events.Clear();
         var callbacks = legacy.Legacy ?? throw new InvalidOperationException();
         var sessions = new LaunchSessions(clock, callbacks.OnGameLaunching, callbacks.OnGameStarted,
             callbacks.OnGameExited, legacy.Notify);
@@ -87,8 +96,8 @@ internal static class LaunchSessionChecks
         background.AttachGame(older, 14);
         var foreground = sessions.Begin(new() { RepositoryId = "foreground" }, recovery: true);
         foreground.AttachGame(new Process(), 15);
-        check(GameSettingsSession.Recovery && foreground.Finish(0) && sessions.Current == older &&
-            !GameSettingsSession.Recovery && sessions.Plugin is null, "restore previous stop target without replaying plugins");
+        check(sessions.Game.Recovery && foreground.Finish(0) && sessions.Current == older &&
+            !sessions.Game.Recovery && sessions.Plugin is null, "restore previous stop target without replaying plugins");
         background.Finish(0);
 
         var wrapper = Begin("wrapper");
@@ -106,7 +115,7 @@ internal static class LaunchSessionChecks
         noGame.AttachWrapper(new Process());
         noGame.AbortPreparation();
         check(noGame.TryWatch() && !noGame.Finish(0) && sessions.Plugin is null, "wrapper exit skips maintenance");
-        check(sessions.Current is null && !GameSettingsSession.IsRunning, "all process ownership released");
+        check(sessions.Current is null && !sessions.Game.IsRunning, "all process ownership released");
         CheckConcurrentObservers(check);
         Engine.MirrorChecks.Run(check);
     }

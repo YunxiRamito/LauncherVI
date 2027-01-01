@@ -23,17 +23,26 @@ namespace LauncherVI;
 /// </summary>
 internal class PluginHttpAccess : IHttpAccess
 {
-    public HttpClient CreateClient() => CreateClient(useCookies: true);
+    internal sealed record Route(LauncherProxyMode Mode, Uri? Address);
+    private readonly Func<Route> _route;
+    internal PluginHttpAccess() : this(CurrentRoute) { }
+    internal PluginHttpAccess(Func<Route> route) => _route = route;
+    internal static Route CurrentRoute()
+    {
+        var (mode, address) = LauncherConnectionRuntime.Settings.ProxyFor(LauncherNetworkScope.PublicWebsite);
+        return new(mode, address);
+    }
 
-    internal static HttpClient CreateImageClient() => CreateClient(useCookies: false);
+    public HttpClient CreateClient() => CreateClient(_route(), useCookies: true);
 
-    private static HttpClient CreateClient(bool useCookies)
+    internal static HttpClient CreateImageClient() => CreateClient(CurrentRoute(), useCookies: false);
+
+    private static HttpClient CreateClient(Route route, bool useCookies)
     {
         // A new handler per client: proxy settings are read at creation, so a player who
         // changes 连接 settings gets the new route on the plugin's next reconnect instead
         // of never. Redirects stay off — a plugin that wants to follow one says so.
-        var handler = LauncherConnectionHttp.CreateHandler(
-            LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);
+        var handler = LauncherConnectionHttp.CreateHandler((route.Mode, route.Address));
 
         handler.UseCookies = useCookies;
         if (useCookies)
@@ -52,8 +61,7 @@ internal class PluginHttpAccess : IHttpAccess
 
     public string DescribeRoute()
     {
-        var (mode, address) = LauncherConnectionRuntime.Settings
-            .ProxyFor(LauncherNetworkScope.PublicWebsite);
+        var (mode, address) = _route();
         return mode switch
         {
             // The System case keeps Address null on purpose: Windows resolves it.

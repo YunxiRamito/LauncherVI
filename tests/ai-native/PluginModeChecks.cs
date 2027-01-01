@@ -14,14 +14,6 @@ namespace LauncherVI;
 // no executable payload. Only a strict host is ever asked to scan for plugins.
 public sealed partial class PluginsPane
 {
-    internal static Task CheckPluginModesAsync(Window window)
-    {
-        // 严格模式及其 UI 入口已暂时注释停用
-        Program.Record("plugin mode checks skipped (strict mode disabled)");
-        return Task.CompletedTask;
-    }
-
-    /* 严格模式 UI 检查已暂时注释停用
     internal static async Task CheckPluginModesAsync(Window window)
     {
         string data = Path.Combine(Program.Root, "fixture");
@@ -36,7 +28,8 @@ public sealed partial class PluginsPane
             EntryAssembly = "absent.dll", EntryType = "Absent" };
         Directory.CreateDirectory(Path.Combine(folder, id));
         File.WriteAllText(Path.Combine(folder, id, "plugin.json"), JsonSerializer.Serialize(manifest));
-        string marker = Path.Combine(data, "plugins-dll-consent.v1");
+        const string identity = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        string marker = Path.Combine(data, "plugin-compatibility", identity, "plugins-dll-consent.v1");
         string list = Path.Combine(data, "plugins-disabled.json");
 
         var palette = LauncherPalette.Create(new Windows.UI.ViewManagement.UISettings(), false, false);
@@ -44,13 +37,14 @@ public sealed partial class PluginsPane
         static SolidColorBrush Brush(Windows.UI.Color color) => new(color);
         pane.ApplyPalette(Brush(palette.Surface), Brush(palette.Line), Brush(palette.Text), Brush(palette.Muted),
             Brush(palette.AccentStrong), Brush(palette.AccentSoft), Brush(palette.OnAccentSoft));
-        window.Content = pane;
+        var container = new Grid();
+        container.Children.Add(pane);
+        window.Content = container;
         window.AppWindow.IsShownInSwitchers = false;
         window.AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(-30000, -30000, 1040, 760));
         window.AppWindow.Show(false);
         await WaitAsync(() => pane.IsLoaded && pane.XamlRoot != null, "plugin pane");
 
-        var resources = LauncherData.ReadResource<Dictionary<string, Dictionary<string, string>>>("LauncherVI.Strings");
         int failures = 0;
         foreach (string language in new[] { "zh-CN", "zh-Hant", "en", "ja" })
         {
@@ -63,82 +57,58 @@ public sealed partial class PluginsPane
                 Program.Record($"FAIL {language} {step}");
             }
 
-            string Text(string key) => resources[language].GetValueOrDefault(key) ?? "missing " + key;
-            bool Mode(string key, string button, bool enabled = true, string? next = null) =>
-                pane.ModeDescription.Text == Text(key) + (next is null ? "" : " " + Text(next)) &&
-                pane.ChangeMode.Content as string == Text(button) && pane.ChangeMode.IsEnabled == enabled;
             var services = new LauncherPluginServices(() => language, () => "Test", () => throw new InvalidOperationException(),
                 () => throw new InvalidOperationException(), new());
             var text = new LauncherText(CultureInfo.GetCultureInfo(language), language);
             pane.ApplyLocalization(text);
-            File.WriteAllText(list, "[]");
-            File.Delete(marker);
-            var strict = new LauncherPluginHost(services);
-            if (!strict.StrictMode) throw new InvalidOperationException("Unexpected initial grant.");
-            strict.ScanForNew();
-            pane.AttachHost(strict);
-            pane.UpdateLayout();
-            Check(Mode("pluginsModeStrict", "pluginsUseLegacy"), "strict");
-            var status = FindStatus(pane.PluginList, "PluginStatus_" + id);
-            Check(status != null && status.Text == Text("pluginsStateBlocked") &&
-                pane.DescribeState(strict.Plugins.Single()) == Text("pluginsStateBlocked") &&
-                ToolTipService.GetToolTip(status) is null, "blocked row and details");
-
-            async Task ConfirmAsync(bool allow)
+            File.WriteAllText(list, JsonSerializer.Serialize(new[] { id }));
+            var host = new LauncherPluginHost(services);
+            host.ScanForNew(initiallyDisabled: true);
+            var plugin = host.Plugins.Single();
+            if (!plugin.UserDisabled) throw new InvalidOperationException("Expected disabled fixture");
+            plugin.Identity = identity; // No DLL is loaded by this UI test.
+            pane.AttachHost(host);
+            async Task ActionAsync(bool grant, bool confirm = false)
             {
-                await PressAsync(pane.ChangeMode);
+                pane.StatusText.Text = "";
+                var menu = (StackPanel)pane.BuildMoreMenu(plugin, id);
+
+                container.Children.Add(menu);
+                await WaitAsync(() => menu.IsLoaded, "plugin menu");
+                var button = menu.Children.OfType<Button>().Single(b =>
+                    AutomationProperties.GetAutomationId(b) == $"PluginMenu_{id}_legacy");
+                Check(button.Content as string == text.Get(grant ? "pluginsUseLegacy" : "pluginWorkerOne"), "action");
+
+                await PressAsync(button);
+                container.Children.Remove(menu);
+                if (!grant) return;
                 ContentDialog? Dialog() => VisualTreeHelper.GetOpenPopupsForXamlRoot(pane.XamlRoot)
                     .Where(p => p.IsOpen).Select(p => p.Child).OfType<ContentDialog>().FirstOrDefault();
                 await WaitAsync(() => Dialog() is { IsLoaded: true }, "risk dialog");
                 var dialog = Dialog()!;
-                Check(dialog.DefaultButton == ContentDialogButton.Close && !pane.ChangeMode.IsEnabled &&
-                    (dialog.Title as TextBlock)?.Text == Text("pluginsUseLegacy") &&
-                    (dialog.Content as TextBlock)?.Text == Text("pluginsModeRisk") &&
-                    dialog.PrimaryButtonText == Text("pluginsConfirmLegacy") && dialog.CloseButtonText == Text("cancel"),
+                Check(dialog.DefaultButton == ContentDialogButton.Close &&
+                    (dialog.Title as TextBlock)?.Text == id &&
+                    (dialog.Content as TextBlock)?.Text == text.Get("pluginLegacyOneRisk") &&
+                    dialog.PrimaryButtonText == text.Get("pluginsConfirmLegacy") && dialog.CloseButtonText == text.Get("cancel"),
                     "risk text and default cancel");
-                await AiChatDrawerPane.ClickDialogAsync(dialog, allow);
-                await WaitAsync(() => Dialog() is null && pane.ChangeMode.IsEnabled, "dialog close");
+                await AiChatDrawerPane.ClickDialogAsync(dialog, confirm);
+                await WaitAsync(() => Dialog() is null && (!confirm || pane.StatusText.Text.Length > 0), "dialog close");
             }
 
-            await ConfirmAsync(false);
-            Check(!File.Exists(marker) && Mode("pluginsModeStrict", "pluginsUseLegacy"), "cancel keeps strict");
-            Directory.CreateDirectory(marker); // The marker cannot replace a directory.
-            await ConfirmAsync(true);
-            Check(pane.StatusText.Text == Text("pluginsModeFailure") && !strict.CompatibilityRequested,
-                "failed grant reports error");
+            await ActionAsync(true);
+            Check(!host.LegacyRequested(plugin), "cancel");
+            await ActionAsync(true, true);
+            Check(host.LegacyRequested(plugin) && pane.StatusText.Text == text.Get("pluginRestartOne"), "grant");
+            await ActionAsync(false);
+            Check(!File.Exists(marker) && pane.StatusText.Text == text.Get("pluginRestartOne"), "revoke");
+            File.WriteAllText(marker, "invalid");
+            Check(!host.LegacyRequested(plugin), "invalid consent");
+            File.Delete(marker);
+            Directory.CreateDirectory(marker);
+            await ActionAsync(true, true);
+            Check(!host.LegacyRequested(plugin) && pane.StatusText.Text == text.Get("pluginsModeFailure"), "write denied");
             Directory.Delete(marker);
-            await ConfirmAsync(true);
-            Check(Mode("pluginsModeStrict", "pluginsUseStrict", next: "pluginsNextLegacy") &&
-                PluginStartupPolicy.HasConsent(data), "grant needs restart");
-            Check(pane.StatusText.Visibility == Visibility.Collapsed, "retry clears save error");
-            strict.Shutdown();
-
-            var compatible = new LauncherPluginHost(services);
-            pane.AttachHost(compatible);
-            Check(Mode("pluginsModeLegacy", "pluginsUseStrict"), "fresh compatible session");
-            await PressAsync(pane.ChangeMode);
-            Check(Mode("pluginsModeLegacy", "pluginsUseLegacy", next: "pluginsNextStrict") &&
-                !File.Exists(marker) && compatible.DllEntryBlocked, "revoke blocks new code until restart");
-            await ConfirmAsync(true);
-            Check(Mode("pluginsModeLegacy", "pluginsUseStrict", next: "pluginsNextLegacy") &&
-                compatible.DllEntryBlocked && PluginStartupPolicy.HasConsent(data), "regrant needs restart");
-            compatible.Shutdown();
-
-            File.WriteAllText(list, "null");
-            var unreadable = new LauncherPluginHost(services);
-            pane.AttachHost(unreadable);
-            Check(Mode("pluginsModeReadFailed", "pluginsUseStrict"), "bad settings never promise compatibility");
-            await PressAsync(pane.ChangeMode);
-            Check(Mode("pluginsModeReadFailed", "pluginsUseLegacy", enabled: false) &&
-                !File.Exists(marker) && File.ReadAllText(list) == "null", "bad settings permit revocation only");
-            unreadable.Shutdown();
-            File.WriteAllText(list, "[]");
-            Environment.SetEnvironmentVariable("LAUNCHER_VI_DECLARATIVE_ONLY", "1");
-            var forced = new LauncherPluginHost(services);
-            Environment.SetEnvironmentVariable("LAUNCHER_VI_DECLARATIVE_ONLY", null);
-            pane.AttachHost(forced);
-            Check(Mode("pluginsModeForced", "pluginsUseLegacy", enabled: false), "forced strict");
-            forced.Shutdown();
+            host.Shutdown();
             Program.Record($"{language} plugin checks {total - (failures - before)}/{total}");
         }
         if (failures != 0) throw new InvalidOperationException($"{failures} plugin mode checks failed.");
@@ -166,13 +136,4 @@ public sealed partial class PluginsPane
         }
         finally { button.Click -= Clicked; }
     }
-
-    private static TextBlock? FindStatus(DependencyObject root, string id)
-    {
-        if (root is TextBlock label && AutomationProperties.GetAutomationId(label) == id) return label;
-        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
-            if (FindStatus(VisualTreeHelper.GetChild(root, i), id) is { } found) return found;
-        return null;
-    }
-    */
 }

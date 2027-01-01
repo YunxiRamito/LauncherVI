@@ -59,7 +59,7 @@ public sealed partial class LaunchParamsPane
     private void SessionChanged()
     {
         if (_activeProfile is null || IsPageActive?.Invoke() == false) return;
-        if (GameSettingsSession.IsRunning)
+        if (_access.Game.IsRunning)
         {
             RefreshDependsOnStates();
             _activeFilter?.Invoke();
@@ -1170,7 +1170,7 @@ public sealed partial class LaunchParamsPane
             || _activeRepo != _access.Current.Ui.SelectedRepo) return;
         PortProfileOption option = binding.Option;
         string target = option.Target.ToLowerInvariant();
-        if (GameSettingControls.ReadOnly(option) || (GameSettingsSession.IsRunning
+        if (_gameControls.ReadOnly(option) || (_access.Game.IsRunning
             && VodkaConsolePreset.Supports(_activeRepo, profile, option))) return;
         if (_gameControls.EditPin(_activeRepo, profile, option, newValue) is bool pinned)
         {
@@ -1272,7 +1272,7 @@ public sealed partial class LaunchParamsPane
     private async void ConfirmResetSearchablePageAsync(PortLaunchProfile profile)
     {
         if (_resetPageDialogOpen || _pendingProfileRows is not null) return;
-        if (GameSettingsSession.IsRunning || profile != _activeProfile || _activeRepo != _access.Current.Ui.SelectedRepo) return;
+        if (_access.Game.IsRunning || profile != _activeProfile || _activeRepo != _access.Current.Ui.SelectedRepo) return;
         if (XamlRoot is not { } root) return;
 
         var stored = _access.Current.PortProfileValuesFor(_activeRepo);
@@ -1325,7 +1325,7 @@ public sealed partial class LaunchParamsPane
                 SoundRequested?.Invoke(this, "back");
                 return;
             }
-            if (!IsLoaded || _pendingProfileRows is not null || GameSettingsSession.IsRunning
+            if (!IsLoaded || _pendingProfileRows is not null || _access.Game.IsRunning
                 || profile != _activeProfile || repo != _activeRepo || repo != _access.Current.Ui.SelectedRepo)
                 return;
             ResetSearchablePageToDefaults(profile);
@@ -1339,7 +1339,7 @@ public sealed partial class LaunchParamsPane
     private void ResetSearchablePageToDefaults(PortLaunchProfile profile)
     {
         if (_pendingProfileRows is not null) return;
-        if (GameSettingsSession.IsRunning || profile != _activeProfile || _activeRepo != _access.Current.Ui.SelectedRepo) return;
+        if (_access.Game.IsRunning || profile != _activeProfile || _activeRepo != _access.Current.Ui.SelectedRepo) return;
         SoundRequested?.Invoke(this, "selected");
         var settings = _access.Current;
         bool touchedIni = false;
@@ -1453,7 +1453,7 @@ public sealed partial class LaunchParamsPane
         for (int index = first; index < _activeOptionBindings.Count; index++)
         {
             OptionBinding binding = _activeOptionBindings[index];
-            bool readOnly = GameSettingControls.ReadOnly(binding.Option) || (GameSettingsSession.IsRunning
+            bool readOnly = _gameControls.ReadOnly(binding.Option) || (_access.Game.IsRunning
                 && VodkaConsolePreset.Supports(_activeRepo, _activeProfile, binding.Option));
             bool enabled = !readOnly && LauncherPortProfiles.EvaluateCondition(binding.Option.DependsOn, Lookup);
             if (_pinButtons.TryGetValue(binding.Option.Key, out var pin))

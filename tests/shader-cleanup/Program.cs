@@ -24,6 +24,31 @@ void Check(bool ok, string name)
     checks++;
 }
 
+{
+    var policy = new LauncherSettings();
+    policy.Precompile.AutoPruneCache = true;
+    policy.Ui.SelectedRepo = repo;
+    using var stop = new CancellationTokenSource();
+    using var entered = new ManualResetEventSlim();
+    using var release = new ManualResetEventSlim();
+    int reads = 0;
+    var maintenance = new ShaderMaintenance(_ =>
+    {
+        entered.Set();
+        if (!release.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException();
+        return [];
+    }, _ => ++reads == 1 ? throw new IOException("save path") : root);
+    Task<bool> Run() => maintenance.RunAsync("probe", policy, () => false, () => false, stop.Token);
+    try { Run().GetAwaiter().GetResult(); }
+    catch (IOException) { }
+    Check(!maintenance.Active, "release gate on path failure");
+    var running = Run();
+    Check(entered.Wait(TimeSpan.FromSeconds(5)) && maintenance.Active && !Run().GetAwaiter().GetResult(), "reject overlap");
+    stop.Cancel();
+    release.Set();
+    Check(!running.GetAwaiter().GetResult() && !maintenance.Active, "cancel before shader prune");
+}
+
 string Write(string dir, string name)
 {
     Directory.CreateDirectory(dir);
@@ -31,6 +56,11 @@ string Write(string dir, string name)
     File.WriteAllText(file, "fixture");
     return file;
 }
+
+var cancelledRoot = Path.Combine(root, "pre-cancel");
+var cancelledFile = Write(Path.Combine(cancelledRoot, "shaders"), "recent.dxil");
+var stopped = LauncherShaderCleanup.PruneOldest([cancelledRoot], 1, shouldStop: () => true);
+Check(stopped.Files == 0 && File.Exists(cancelledFile), "pre-cancelled prune must keep the first file");
 
 void Register(string version) => LauncherInstalledBuilds.Record(new()
 {
@@ -48,6 +78,28 @@ var shared = await ShaderCleanupPlan.CreateAsync(settings);
 Check(shared.Affected.SequenceEqual([new(repo, "v2"), new(repo, "v1"), new(repo, "v3")]),
     "shared cache users include warm records and registered versions, exclude unrelated installs");
 string compiled = Write(Path.Combine(shared.Directory, "shaders"), "a.dxil");
+{
+    var manual = new ShaderMaintenance(_ => [], _ => "");
+    var ports = new LauncherPortOperation();
+    using var stop = new CancellationTokenSource();
+    Task<ShaderMaintenance.Outcome> Run(Func<ShaderCleanupPlan, Task<bool>> confirm) =>
+        manual.ClearAsync(ports, () => settings, LauncherSettingsStore.TryCommit, repo, () => true,
+            () => false, _ => { }, confirm, stop.Token);
+    Check((await Run(async _ =>
+    {
+        Check(manual.Clearing && ports.IsBusy, "manual cleanup owns lease during confirmation");
+        Check((await Run(_ => throw new Exception())).MessageKey == "shaderCleanupBusy", "reject reentrant cleanup");
+        return false;
+    })).Status == "cancelled", "decline leaves cache untouched");
+    try { await Run(_ => throw new IOException()); }
+    catch (IOException) { }
+    Check(!ports.IsBusy && !manual.Clearing && File.Exists(compiled), "failed confirmation releases lease");
+    Check((await Run(_ => { settings.Ui.SelectedRepo = other; return Task.FromResult(true); })).Status == "target_changed",
+        "selection change during approval");
+    settings.Ui.SelectedRepo = repo;
+    Check((await Run(_ => { stop.Cancel(); return Task.FromResult(true); })).Status == "cancelled" &&
+        File.Exists(compiled) && !ports.IsBusy && !manual.Clearing, "shutdown prevents deletion");
+}
 string userFile = Write(Path.Combine(shared.Directory, "shaders"), "notes.txt");
 string untouched = Write(Path.Combine(LauncherPrecompile.PortCacheDir(settings, other), "shaders"), "b.dxil");
 
@@ -131,6 +183,27 @@ File.AppendAllText(LauncherPaths.SettingsFile, " ");
 Check(!standard.InvalidateMarks(LauncherSettingsStore.TryCommit) && settings.Precompile.Compiled.ContainsKey(repo), "save conflict preserves retry");
 File.WriteAllText(LauncherPaths.SettingsFile, previous);
 Check(standard.InvalidateMarks(LauncherSettingsStore.TryCommit) && !settings.Precompile.Compiled.ContainsKey(repo), "retry mark commit");
+{
+    settings.MarkShaderCompiled(repo, "v2");
+    SaveFixture();
+    var ports = new LauncherPortOperation();
+    var manual = new ShaderMaintenance(_ => [], _ => "");
+    Task<ShaderMaintenance.Outcome> Run(bool conflict) => manual.ClearAsync(ports, () => settings,
+        LauncherSettingsStore.TryCommit, repo, () => true, () => false, _ => { }, plan =>
+        {
+            Check(plan.Directory == standard.Directory, "confirmed current cache root");
+            if (conflict) File.AppendAllText(LauncherPaths.SettingsFile, " ");
+            return Task.FromResult(true);
+        }, default);
+    string original = File.ReadAllText(LauncherPaths.SettingsFile);
+    var failed = await Run(true);
+    Check(failed is { Status: "operation_failed", Saved: false, Cleanup.Files: 1 } &&
+        !File.Exists(locked) && settings.Precompile.Compiled.ContainsKey(repo), "cleanup reports persistence conflict");
+    File.WriteAllText(LauncherPaths.SettingsFile, original);
+    Check((await Run(false)) is { Status: "unchanged", Saved: true } &&
+        !settings.Precompile.Compiled.ContainsKey(repo) && !ports.IsBusy, "retry persists without extra deletion");
+    Write(Path.Combine(standard.Directory, "shaders"), "locked.dxil");
+}
 var beforeReload = await ShaderCleanupPlan.CreateAsync(settings);
 LauncherSettingsStore.Reload();
 Check(await beforeReload.ClearIfCurrentAsync(settings, () => LauncherSettingsStore.Current, () => true) is null && File.Exists(locked), "replaced settings");

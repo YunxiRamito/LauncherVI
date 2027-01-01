@@ -40,63 +40,8 @@ internal delegate void ExtraLog(string line, string level);
 /// 并且把结果记成"已结算"，问题才不会复发。
 /// </para>
 /// </summary>
-internal static class RepositoryExtras
+internal static partial class RepositoryExtras
 {
-    /// <summary>设置里每条 extras 的结算状态键前缀；后面直接接契约里的 id。</summary>
-    internal const string StateKeyPrefix = "extra.";
-
-    /// <summary>「记住我的选择」标记：值为 <c>1</c> 时下次启动不再弹清单，直接按上次的勾选处理。</summary>
-    internal const string RememberKey = StateKeyPrefix + "remember";
-
-    /// <summary>上次勾选的 extras id（逗号分隔），与 <see cref="RememberKey"/> 配套。</summary>
-    internal const string ChosenKey = StateKeyPrefix + "chosen";
-
-    /// <summary>上次明确取消勾选的 extras id（逗号分隔）；新出现的条目则按类别默认处理。</summary>
-    internal const string UnchosenKey = StateKeyPrefix + "unchosen";
-
-    /// <summary>把逗号分隔的 id 串解析成集合（空串得到空集合）。</summary>
-    internal static HashSet<string> ParseIdList(string? value) =>
-        new((value ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
-            StringComparer.OrdinalIgnoreCase);
-
-    internal static HashSet<string>? MigrationExclusions(IReadOnlyDictionary<string, string> profile)
-    {
-        if (profile.GetValueOrDefault(RememberKey) != "1") return null;
-        return ParseIdList(profile.GetValueOrDefault(UnchosenKey))
-            .Where(id => id.StartsWith("mod:", StringComparison.OrdinalIgnoreCase))
-            .Select(id => id[4..]).ToHashSet(StringComparer.OrdinalIgnoreCase);
-    }
-
-    /// <summary>remember / chosen / unchosen are user preferences, not per-component install state.</summary>
-    internal static bool IsExtraPreferenceKey(string key) =>
-        string.Equals(key, RememberKey, StringComparison.OrdinalIgnoreCase)
-        || string.Equals(key, ChosenKey, StringComparison.OrdinalIgnoreCase)
-        || string.Equals(key, UnchosenKey, StringComparison.OrdinalIgnoreCase);
-
-    /// <summary>
-    /// Removes component settlement states from a launch profile while keeping the persisted
-    /// remember/chosen/unchosen preferences. When <paramref name="onlyIds"/> is given, only
-    /// those component states are removed.
-    /// </summary>
-    internal static bool RemoveExtraStates(Dictionary<string, string> profile, IEnumerable<string>? onlyIds = null)
-    {
-        HashSet<string>? targetKeys = onlyIds is null
-            ? null
-            : new HashSet<string>(onlyIds.Select(StateKey), StringComparer.OrdinalIgnoreCase);
-        bool removed = false;
-        foreach (string key in profile.Keys.ToList())
-        {
-            bool isState = key.StartsWith(StateKeyPrefix, StringComparison.OrdinalIgnoreCase)
-                && (targetKeys is not null || !IsExtraPreferenceKey(key));
-            if (isState && (targetKeys is null || targetKeys.Contains(key)))
-            {
-                profile.Remove(key);
-                removed = true;
-            }
-        }
-        return removed;
-    }
-
     /// <summary>结算状态：用户跳过，永不再自动装。</summary>
     internal const string SkipState = "skip";
 
@@ -118,8 +63,6 @@ internal static class RepositoryExtras
 
     /// <summary>端口自己的下载子命令最长跑多久（老契约里它可能要下几百 MB）。</summary>
     private static readonly TimeSpan CommandTimeout = TimeSpan.FromMinutes(20);
-
-    internal static string StateKey(string id) => StateKeyPrefix + id;
 
     /// <summary>用户点过"跳过"。</summary>
     internal static bool IsSkipState(string? state) =>
@@ -1083,6 +1026,13 @@ internal static class RepositoryExtras
         return total;
     }
 
+    internal static bool ShouldSkipForWindows(RepositoryExtra extra) =>
+        OperatingSystem.IsWindows() && ShouldSkipForWindows(extra, Environment.OSVersion.Version.Build);
+
+    // Build 19045 still needs the optional SDK. Never suppress a required runtime or a mod.
+    internal static bool ShouldSkipForWindows(RepositoryExtra extra, int build) =>
+        build > 19045 && !extra.Required && !extra.IsMod && extra.Id.Equals("d3d12", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
     /// 按已识别显卡厂商跳过明显用不到的厂商超分包（例如 NVIDIA 卡且未选 FSR 时跳过 fsr，
     /// 纯 AMD/Intel 卡跳过 dlss），避免启动前下载或弹窗误导用户等待数百 MB 无用组件。
@@ -1129,7 +1079,7 @@ internal static class RepositoryExtras
 
         RepositoryExtra? extra = version.Extras.FirstOrDefault(
             item => string.Equals(item.Id, extraId, StringComparison.OrdinalIgnoreCase));
-        if (extra is null || !extra.IsActionable)
+        if (extra is null || !extra.IsActionable || ShouldSkipForWindows(extra))
             return ExtraReadiness.NotApplicable;
 
         string target = LauncherVersionContract.Expand(extra.Target, context);

@@ -167,10 +167,10 @@ public sealed partial class SettingsPane
         WallpaperStatusText.Visibility = string.IsNullOrWhiteSpace(message) ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    internal void ApplyImportedWallpaper(ImportedWallpaperResult imported)
+    internal bool ApplyImportedWallpaper(ImportedWallpaperResult imported)
     {
         _closeAccentEditor();
-        Commit(_appearance with
+        bool saved = Commit(_appearance with
         {
             WallpaperMode = "custom",
             AccentMode = "wallpaper",
@@ -179,7 +179,12 @@ public sealed partial class SettingsPane
             WallpaperKind = imported.Kind == WallpaperMediaKind.Video ? "video" : "image",
             WallpaperTitle = imported.Title,
         });
-        SetWallpaperStatus(string.Format(CultureInfo.CurrentCulture, _text("wallpaperImportedFormat"), imported.Title));
+        if (saved)
+            SetWallpaperStatus(string.Format(CultureInfo.CurrentCulture, _text("wallpaperImportedFormat"), imported.Title));
+        else
+            SetWallpaperStatus(_text("appearanceSaveUnavailable"), error: true);
+        // A failed write can leave a live session-only preview using this copy.
+        return saved || string.Equals(_appearance.WallpaperSource, imported.StoredFileName, StringComparison.OrdinalIgnoreCase);
     }
 
     private async Task ScanWallpaperEngineAsync(bool force)

@@ -5,7 +5,7 @@ namespace LauncherVI;
 
 /// <summary>
 /// 仅 Debug 构建存在的更新演示入口：签名更新源还没配好时，用它验证
-/// 设置页「更新」面板的各个状态、弹窗外观、「稍后」写入 SkippedTag 以及配色跟随主题。
+/// 设置页「更新」面板的各个状态、弹窗外观、模拟忽略状态 以及配色跟随主题。
 /// Release 构建里这段代码会被完全编译掉。
 /// 触发方式：启动前设置环境变量 <c>LAUNCHER_UPDATE_DEMO</c>：
 /// <c>1</c> 弹窗演示；<c>panel</c> 只填面板；<c>latest</c> / <c>failed</c> / <c>ignored</c>
@@ -24,7 +24,7 @@ public sealed partial class MainWindow
         if (mode is not ("1" or "panel" or "latest" or "failed" or "ignored" or "checking" or "downloading"))
             return;
 
-        await Task.Delay(TimeSpan.FromSeconds(4), _modules.Token).ConfigureAwait(true);
+        await Task.Delay(TimeSpan.FromSeconds(4), _modules.Update.Token).ConfigureAwait(true);
         if (_closed)
             return;
 
@@ -58,8 +58,8 @@ public sealed partial class MainWindow
 
         // 不构造 UpdateRelease（它的构造函数在 Updates 程序集里是 internal）：
         // 演示只验证弹窗与「稍后」写入，安装路径由真实检查流程覆盖。
-        using var action = CancellationTokenSource.CreateLinkedTokenSource(_modules.Token);
-        await ShowUpdateDialogAsync(demoVersion, action, _demoUpdateNotes).ConfigureAwait(true);
+        using var action = CancellationTokenSource.CreateLinkedTokenSource(_modules.Update.Token);
+        await ShowUpdateDialogAsync(demoVersion, action, _demoUpdateNotes, preview: true).ConfigureAwait(true);
     }
 
     /// <summary>够长的演示日志：验证面板里的滚动与「展开全文 / 收起」。</summary>

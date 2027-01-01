@@ -8,9 +8,29 @@ internal readonly record struct LaunchParameterTarget(string Repo, bool Independ
         new(settings.Ui.SelectedRepo, settings.HasRepoParamsOverride(settings.Ui.SelectedRepo));
 }
 
+// Only compare fields the dialog will overwrite. A catalog selection leaves the local profile intact.
+internal sealed class CustomRepositoryBaseline(UiSettings ui)
+{
+    private readonly string _repo = ui.SelectedRepo;
+    private readonly string _version = ui.SelectedVersion;
+    private readonly string _executable = ui.CustomRepositoryExecutable;
+    private readonly string[] _arguments = [.. ui.CustomRepositoryArguments];
+    private readonly bool _passThrough = ui.CustomRepositoryPassLaunchParams;
+    private readonly Dictionary<string, string> _environment = new(ui.CustomRepositoryEnvironment, StringComparer.OrdinalIgnoreCase);
+
+    internal bool Matches(UiSettings current, bool local) =>
+        current.SelectedRepo == _repo && current.SelectedVersion == _version &&
+        (!local || (current.CustomRepositoryExecutable == _executable &&
+            current.CustomRepositoryPassLaunchParams == _passThrough &&
+            current.CustomRepositoryArguments.SequenceEqual(_arguments) &&
+            current.CustomRepositoryEnvironment.Count == _environment.Count &&
+            current.CustomRepositoryEnvironment.All(pair =>
+                _environment.TryGetValue(pair.Key, out var value) && value == pair.Value)));
+}
+
 // Serialized by the window's scout-sync semaphore. A receipt is only valid for
 // the same account and the same consent object, never across a reload or refusal.
-internal sealed class ScoutSyncReceipt
+internal sealed class ScoutSyncReceipt(Func<TelemetrySettings, Action<TelemetrySettings>, bool> commit)
 {
     private (TelemetrySettings Choice, long Uid, Action<TelemetrySettings> Apply)? _pending;
 
@@ -24,7 +44,7 @@ internal sealed class ScoutSyncReceipt
     {
         if (_pending is not { } receipt) return true;
         if (ReferenceEquals(receipt.Choice, choice) && receipt.Uid == uid &&
-            !LauncherSettingsChanges.EditScoutSync(choice, receipt.Apply)) return false;
+            !commit(choice, receipt.Apply)) return false;
         _pending = null;
         return true;
     }
@@ -32,48 +52,32 @@ internal sealed class ScoutSyncReceipt
 
 internal static class LauncherSettingsChanges
 {
-    // Slot preferences must not persist unrelated edits still pending in the UI.
-    internal static bool SetSlotNote(LauncherSettings owner, string key, string? previous, string note) =>
+    internal static bool SelectGameDirectory(LauncherSettings owner, string? path) =>
         LauncherSettingsStore.TryCommit(draft =>
         {
             if (!ReferenceEquals(owner, LauncherSettingsStore.Current) ||
-                owner.Saves.LocalSlotNotes.GetValueOrDefault(key) != previous ||
-                draft.Saves.LocalSlotNotes.GetValueOrDefault(key) != previous) return false;
-            if (note.Length == 0) draft.Saves.LocalSlotNotes.Remove(key);
-            else draft.Saves.LocalSlotNotes[key] = note;
+                (owner.GameDir, owner.GameExe, owner.DeployRoot, owner.ShaderRoot) !=
+                (draft.GameDir, draft.GameExe, draft.DeployRoot, draft.ShaderRoot)) return false;
+            draft.SetGameDirectory(path);
             return true;
-        }, (live, draft) => live.Saves.LocalSlotNotes = draft.Saves.LocalSlotNotes);
+        }, (live, draft) => live.SetGameDirectory(draft.GameDir));
 
-    internal static bool SetReservedSlots(LauncherSettings owner, string scope, int previous, int mask) =>
-        LauncherSettingsStore.TryCommit(draft =>
+    internal static bool SetPrecompileUnsupported(LauncherSettings expected, string repo, string version, bool unsupported)
+    {
+        void Apply(LauncherSettings settings)
         {
-            if (!ReferenceEquals(owner, LauncherSettingsStore.Current) ||
-                owner.Saves.ReservedManualSlots.GetValueOrDefault(scope) != previous ||
-                draft.Saves.ReservedManualSlots.GetValueOrDefault(scope) != previous) return false;
-            if (mask == 0) draft.Saves.ReservedManualSlots.Remove(scope);
-            else draft.Saves.ReservedManualSlots[scope] = mask;
-            return true;
-        }, (live, draft) => live.Saves.ReservedManualSlots = draft.Saves.ReservedManualSlots);
-
-    internal static bool PersistPrecompile(LauncherSettings expected, string repo, bool completion) =>
-        LauncherSettingsStore.TryCommit(draft =>
+            if (unsupported) settings.MarkPrecompileUnsupported(repo, version);
+            else settings.Precompile.Unsupported.Remove(repo);
+        }
+        return LauncherSettingsStore.TryCommit(draft =>
         {
-            if (!ReferenceEquals(expected, LauncherSettingsStore.Current) || repo.Length == 0) return false;
-            if (!completion)
-            {
-                if (expected.Precompile.Unsupported.TryGetValue(repo, out string? unsupported))
-                    draft.Precompile.Unsupported[repo] = unsupported;
-                else
-                    draft.Precompile.Unsupported.Remove(repo);
-                return true;
-            }
-            if (!expected.Precompile.Compiled.TryGetValue(repo, out string? compiled)) return false;
-            draft.Precompile.Compiled[repo] = compiled;
-            if (expected.Precompile.PipelineWarm.TryGetValue(repo, out string? warm))
-                draft.Precompile.PipelineWarm[repo] = warm;
-            draft.Stats.LastPrecompileAt = expected.Stats.LastPrecompileAt;
+            if (!ReferenceEquals(expected, LauncherSettingsStore.Current) || repo.Length == 0 || version.Length == 0 ||
+                expected.Precompile.Unsupported.GetValueOrDefault(repo) != draft.Precompile.Unsupported.GetValueOrDefault(repo) ||
+                (!unsupported && !draft.IsPrecompileUnsupported(repo, version))) return false;
+            Apply(draft);
             return true;
-        }, static (_, _) => { });
+        }, (live, _) => Apply(live));
+    }
 
     internal static bool MarkPipelineWarmed(LauncherSettings expected, string repo, string version, string directory) =>
         LauncherSettingsStore.TryCommit(draft =>
@@ -125,23 +129,19 @@ internal static class LauncherSettingsChanges
     internal static bool SkipLauncherVersion(string version) =>
         EditUpdatePreference(updates => updates.SkippedTag = version.Trim());
 
-    internal static bool SkipModVersion(string id, string version) =>
-        LauncherSettingsStore.TryCommit(draft =>
-        {
-            draft.Updates.SkippedModVersions[id] = version;
-            return true;
-        }, (live, _) => live.Updates.SkippedModVersions[id] = version);
-
-    internal static bool SaveCustomRepository(string repo, string version, string? executable,
+    internal static bool SaveCustomRepository(CustomRepositoryBaseline baseline, string repo, string version, string? executable,
         string[] arguments, bool passThrough, Dictionary<string, string> environment) =>
         LauncherSettingsStore.TryCommit(draft =>
         {
+            bool local = executable != null;
+            if (!baseline.Matches(LauncherSettingsStore.Current.Ui, local) || !baseline.Matches(draft.Ui, local))
+                return false;
             draft.Ui.SelectedRepo = repo;
             draft.Ui.SelectedVersion = version;
             if (executable != null)
             {
                 draft.Ui.CustomRepositoryExecutable = executable;
-                draft.Ui.CustomRepositoryArguments = arguments;
+                draft.Ui.CustomRepositoryArguments = [.. arguments];
                 draft.Ui.CustomRepositoryPassLaunchParams = passThrough;
                 draft.Ui.CustomRepositoryEnvironment = new(environment, StringComparer.OrdinalIgnoreCase);
             }

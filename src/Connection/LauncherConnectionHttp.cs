@@ -140,9 +140,12 @@ internal static class LauncherConnectionHttp
     }
 
     internal static SocketsHttpHandler CreateHandler(LauncherConnectionSettings settings, LauncherNetworkScope scope)
+        => CreateHandler(settings.ProxyFor(scope));
+
+    internal static SocketsHttpHandler CreateHandler((LauncherProxyMode Mode, Uri? Address) proxy)
     {
         var handler = CreateDirectHandler();
-        var (mode, address) = settings.ProxyFor(scope);
+        var (mode, address) = proxy;
         if (mode == LauncherProxyMode.Disabled)
             return handler;
         handler.Proxy = new AnonymousProxy(mode == LauncherProxyMode.System

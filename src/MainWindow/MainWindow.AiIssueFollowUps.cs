@@ -10,14 +10,14 @@ public sealed partial class MainWindow
     /// </summary>
     private async Task RefreshAiIssueFollowUpsAsync()
     {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_modules.Token);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_modules.AI.Token);
         timeout.CancelAfter(TimeSpan.FromSeconds(8));
         try
         {
             await AiChatDrawer.RefreshIssueFollowUpsAsync(timeout.Token).ConfigureAwait(true);
             if (_closed) return;
         }
-        catch (OperationCanceledException) when (!_modules.Token.IsCancellationRequested)
+        catch (OperationCanceledException) when (!_modules.AI.Token.IsCancellationRequested)
         {
             // A slow public endpoint must not delay the first frame.
         }

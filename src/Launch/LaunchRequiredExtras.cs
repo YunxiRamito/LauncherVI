@@ -17,6 +17,13 @@ internal sealed class LaunchRequiredExtras(
         VersionContractContext context, bool deploying,
         Func<IReadOnlyDictionary<string, string>, IReadOnlyDictionary<string, string>, Task<bool>> optional)
     {
+        bool Active()
+        {
+            token.ThrowIfCancellationRequested();
+            return !closed();
+        }
+
+        if (!Active()) return false;
         var required = version.Extras.Where(item => item.Required)
             .Select(item => (Extra: item, Target: LauncherVersionContract.Expand(item.Target, context))).ToArray();
         if (version.InvalidRequiredExtras)
@@ -28,6 +35,7 @@ internal sealed class LaunchRequiredExtras(
         if (required.Length > 0)
         {
             var validation = await RepositoryExtras.ValidateRequiredTargetsAsync(required, installed.PortDir, token);
+            if (!Active()) return false;
             if (!validation.Valid)
             {
                 string reasonKey = validation.Failure switch
@@ -58,19 +66,19 @@ internal sealed class LaunchRequiredExtras(
                 token.ThrowIfCancellationRequested();
                 if (closed()) return false;
                 var check = await RepositoryExtras.CheckRequiredFilesAsync(extra, target, token, installed.PortDir);
-                token.ThrowIfCancellationRequested();
+                if (!Active()) return false;
                 if (!check.Installed)
                 {
                     missingNames.Add(localized(extra.Titles, extra.Id));
                     missingKeys.Add(extra.Id + "\0" + RepositoryExtras.InstalledState(extra, target));
                 }
             }
-            return await requiredExtras.ConfirmAdoptedAsync(repo, installed.Version, installed.PortDir, missingKeys, () =>
+            return await requiredExtras.ConfirmAdoptedAsync(repo, installed.Version, installed.PortDir, missingKeys, async () =>
             {
                 string list = string.Join("、", missingNames);
                 job.Log($"已纳管的本地版本缺少必需运行库（{list}），为避免覆盖手动文件，不自动写入", "warn");
-                return askAdopted(list, token);
-            });
+                return Active() && await askAdopted(list, token) && Active();
+            }) && Active();
         }
 
         var resolved = LauncherVersionContract.ResolveSettings(version, context);
@@ -78,6 +86,8 @@ internal sealed class LaunchRequiredExtras(
         if ((deploying || version.Extras.Any(item => !item.Required))
             && !await optional(resolved, environment))
             return false;
+
+        if (!Active()) return false;
 
         // Check after optional writes. Neither a remembered opt-out nor dismissing the optional
         // picker may suppress a required check, including before starting precompilation.
@@ -90,21 +100,29 @@ internal sealed class LaunchRequiredExtras(
             async Task<RepositoryExtraInstallOutcome> InstallAsync()
             {
                 string caption = string.Format(CultureInfo.CurrentCulture, strings.Get("requiredExtraProgress"), name);
-                start(caption);
+                if (!Active()) throw new LaunchSupersededException(token);
                 try
                 {
-
+                    start(caption);
                     loading(caption);
                     using var extraTask = updates.Track("extra", name, repo, repo,
                         isUpdate: false, parent: token);
-                    using var downloadScope = LauncherDownloadGate.Bind(extraTask.Id);
+                    using var downloadScope = extraTask.BindDownload();
                     extraTask.ReportStatus(caption);
                     using var extraCts = CancellationTokenSource.CreateLinkedTokenSource(token, extraTask.Token);
+                    extraCts.Token.ThrowIfCancellationRequested();
+                    if (!Active()) throw new LaunchSupersededException(token);
                     var result = await RepositoryExtras.EnsureAsync(extra, target, Path.Combine(installed.PortDir, installed.Exe),
                         installed.PortDir, environment, (line, level) => job.Log(line, level),
                         (text, percent) => extraTask.ReportStatus(RepositoryExtras.LocalizeProgress(text, strings.Get), percent),
                         extraCts.Token, repo, installed.Version, settings().Ui.LogMode);
-                    extraTask.Complete(result.Ok, result.Ok ? strings.Get("updatesDone") : result.Message);
+                    string status = result.Ok ? strings.Get("updatesDone") : result.Message;
+                    if (extraCts.IsCancellationRequested || closed())
+                    {
+                        extraTask.Cancelled(strings.Get("consoleStateCancelled"));
+                        throw new LaunchSupersededException(token);
+                    }
+                    extraTask.Complete(result.Ok, status);
                     mirrorQuota = result.MirrorQuota;
                     if (!result.Ok) job.Log($"必需运行库 {extra.Id} 安装失败：{result.Message}", "error");
                     return result;
@@ -113,8 +131,13 @@ internal sealed class LaunchRequiredExtras(
             }
 
             var status = await requiredExtras.EnsureAsync(repo, installed.Version, extra, target,
-                installed.PortDir, InstallAsync, prompt => askRequired(name, prompt, token, mirrorQuota), token);
-            if (closed() || status == RequiredExtraResult.Cancelled)
+                installed.PortDir, InstallAsync, async prompt =>
+                {
+                    if (!Active()) return RequiredExtraChoice.Cancel;
+                    var choice = await askRequired(name, prompt, token, mirrorQuota);
+                    return Active() ? choice : RequiredExtraChoice.Cancel;
+                }, token);
+            if (!Active() || status == RequiredExtraResult.Cancelled)
                 return false;
             if (status == RequiredExtraResult.ContinuedOnce)
             {
