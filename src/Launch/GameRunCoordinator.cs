@@ -9,7 +9,7 @@ internal sealed record GameRunRequest(LaunchSessions.Attempt Attempt, LauncherJo
     LauncherLarpLaunch.Output? LarpOutput, LaunchParamsSettings Parameters, bool ShowConsole);
 
 internal sealed record GameRunView(Action SafeMode, Action<string> Progress, Action RefreshStop,
-    Func<Task> Dismiss, Action Minimize);
+    Func<Task> Dismiss, Action Minimize, Func<int?, bool> PresentAudio);
 
 internal sealed record GameRunReporting(Func<bool> Consented, Func<ScoutCaptureFeedback, Task> Feedback,
     Func<Action, bool> Dispatch, Func<PersonalMetrics, Task> Metrics, Func<StarScoutReportHost> StartScout)
@@ -167,8 +167,18 @@ internal sealed class GameRunCoordinator(ModuleLifetime lifetime, LaunchSettings
             token, TimeProvider.System, current);
         if (started is not { } game) return false;
         var (startedProcess, runStartedAt) = game;
-        if (multiplayer != null) _ = lifetime.RunAsync("multiplayer.history", multiplayer.RecordAsync);
         if (nerrNative) job.Log("已识别 Nerr Native 游戏窗口。");
+        bool cnf = CnfStartupObserver.Matches(repo, plan.Exe);
+        bool cancelledAudio = false;
+        if (cnf)
+        {
+            // Start foreground sampling only after CNF has finished its one-time conversion.
+            lifetime.TryRun("launch.stop-button", view.RefreshStop);
+            var result = await ObserveCnfAsync(startedProcess, attempt, view, reporting.Dispatch, token);
+            windowObservation = result.Window;
+            cancelledAudio = result.Cancelled || token.IsCancellationRequested || attempt.Forced;
+        }
+        bool launched = !cnf || (windowObservation == StartupWindowObservation.Seen && !cancelledAudio);
         // 采样与退出观察共用同一次启动的版本和结局，准备任务取消不代表游戏已退出。
         Task feedbackClosed = Task.CompletedTask;
         var sampler = LauncherBenchmarkCollector.TrackGameRunAsync(
@@ -176,7 +186,7 @@ internal sealed class GameRunCoordinator(ModuleLifetime lifetime, LaunchSettings
             repo,
             runVersion,
             LauncherLaunch.DescribeArgv(plan.Args),
-            reporting.Consented,
+            launched ? reporting.Consented : static () => false,
             lifetime.Token,
             benchmarkFpsObserver,
             plan.Env,
@@ -193,22 +203,77 @@ internal sealed class GameRunCoordinator(ModuleLifetime lifetime, LaunchSettings
             await feedbackClosed.WaitAsync(lifetime.Token).ConfigureAwait(false);
         }
         lifetime.TryRun("launch.stop-button", view.RefreshStop);
-        lifetime.TryRun("launch.statistics", () =>
+        if (!launched)
         {
-            if (!writes.TryRecordLaunch())
-                LauncherLog.Write("launch", "游戏已启动，本次启动统计未保存。");
-        });
-        _ = lifetime.RunAsync("launch.telemetry", () =>
-            LauncherTelemetryClient.ReportGameLaunchAsync(repo, LauncherBuildInfo.DisplayVersion, lifetime.Token));
-        job.SetProgress(100, "started", plan.Exe);
-        job.Finish();
-        windowObservation = await GameWindowObserver.ObserveStartupWindowAsync(startedProcess, token);
+            // The exit watcher still owns crash diagnostics and process cleanup.
+            job.Finish(cancelledAudio ? LauncherJobState.Cancelled : LauncherJobState.Failed);
+        }
+        else
+        {
+            if (multiplayer != null) _ = lifetime.RunAsync("multiplayer.history", multiplayer.RecordAsync);
+            lifetime.TryRun("launch.statistics", () =>
+            {
+                if (!writes.TryRecordLaunch())
+                    LauncherLog.Write("launch", "游戏已启动，本次启动统计未保存。");
+            });
+            _ = lifetime.RunAsync("launch.telemetry", () =>
+                LauncherTelemetryClient.ReportGameLaunchAsync(repo, LauncherBuildInfo.DisplayVersion, lifetime.Token));
+            job.SetProgress(100, "started", plan.Exe);
+            job.Finish();
+        }
+        if (!cnf) windowObservation = await GameWindowObserver.ObserveStartupWindowAsync(startedProcess, token);
         token.ThrowIfCancellationRequested();
         if (reporting.Consented()) benchmarkFpsObserver.StartupWindow = windowObservation;
         if (!attempt.OwnsVisible(startedProcess)) return true;
         await run.CompleteStartupAsync(windowObservation == StartupWindowObservation.ExitedBeforeWindow,
-            () => !preparation.ForceStopped && !attempt.Abandoned(startedProcess) && LauncherProcess.IsRunningNoPump(startedProcess),
+            () => launched &&
+                !preparation.ForceStopped && !attempt.Abandoned(startedProcess) && LauncherProcess.IsRunningNoPump(startedProcess),
             () => writes.RecordLaunchedDirectory(repo, runPortDir), view.Dismiss, view.Minimize, token);
         return true;
+    }
+
+    private async Task<CnfStartupResult> ObserveCnfAsync(Process process, LaunchSessions.Attempt attempt,
+        GameRunView view, Func<Action, bool> dispatch, CancellationToken token)
+    {
+        void Reset()
+        {
+            attempt.PreparationClose = null;
+            if (attempt.OwnsVisible(process))
+                lifetime.TryRun("launch.audio-reset", () => { view.PresentAudio(null); view.RefreshStop(); });
+        }
+
+        async Task<bool> PresentAsync(int? percent, Func<Process, bool>? cancel)
+        {
+            var ack = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (!dispatch(() =>
+            {
+                if (ack.Task.IsCompleted || token.IsCancellationRequested || !attempt.OwnsVisible(process))
+                {
+                    ack.TrySetResult(false);
+                    return;
+                }
+                bool visible = false;
+                bool ok = lifetime.TryRun("launch.audio", () =>
+                {
+                    visible = view.PresentAudio(percent);
+                    var next = visible ? cancel : null;
+                    if (attempt.PreparationClose == next) return;
+                    attempt.PreparationClose = next;
+                    view.RefreshStop();
+                });
+                ack.TrySetResult(ok && visible);
+            })) return false;
+            // A queue can accept work and then stop pumping during shutdown.
+            try { return await ack.Task.WaitAsync(TimeSpan.FromSeconds(1), token).ConfigureAwait(false); }
+            catch (TimeoutException)
+            {
+                ack.TrySetResult(false);
+                dispatch(Reset);
+                return false;
+            }
+        }
+
+        try { return await CnfStartupObserver.ObserveAsync(process, PresentAsync, token); }
+        finally { Reset(); }
     }
 }

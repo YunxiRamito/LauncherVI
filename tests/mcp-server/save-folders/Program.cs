@@ -304,4 +304,42 @@ Check(LauncherSaves.ApplyPendingSlotAsync(activationSettings, activationRepo, ru
     File.ReadAllText(runtimeBlob) == "New game progress (55%)" && File.ReadAllText(Blob(librarySaves, importedId)) == progress,
     "later launch preparation preserves runtime progress and leaves the library copy alone");
 
+const string cnf = "recklessfish/cnf-v2";
+string nativeRoot = LauncherSaves.CnfSavesDir;
+string nativeVersion = Directory.CreateDirectory(Path.Combine(nativeRoot, "scid-test", Id(1)[9..], "v1")).FullName;
+using (var writer = new BinaryWriter(File.Create(Path.Combine(nativeVersion, "manifest"))))
+{
+    void Name(string value)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(value);
+        writer.Write(bytes.Length);
+        writer.Write(bytes);
+    }
+    Name("SARC0001");
+    Name("");
+    writer.Write(2);
+    Name("Save Game Data");
+    Name("Save Game Header");
+}
+Put(Path.Combine(nativeVersion, "0"), "native");
+File.WriteAllBytes(Path.Combine(nativeVersion, "1"), [.. new byte[0x24], .. System.Text.Encoding.Unicode.GetBytes(progress)]);
+var savedSelection = McpSaveTools.ReadSettings().Ui.SelectedRepo;
+var snapshot = McpSaveTools.ReadSettings();
+snapshot.Ui.SelectedRepo = cnf;
+snapshot.Saves.Dir = librarySaves;
+var nativeInventory = McpSaveTools.Describe(snapshot, [], default);
+Check((string?)nativeInventory["activeSavesDir"] == nativeRoot &&
+    (int?)nativeInventory["roots"]?[0]?["slotCount"] == 1 &&
+    (string?)nativeInventory["slots"]?[0]?["title"] == progress, "CNF inventory uses the native reader");
+snapshot.Saves.BackupDir = Path.Combine(root, "repo-backups");
+var regularBackup = McpSaveTools.Backup(snapshot, activationRepo, "", default);
+Check(regularBackup.Ok && regularBackup.SavesDir == librarySaves &&
+    Path.GetDirectoryName(regularBackup.File) == snapshot.Saves.BackupDir &&
+    LauncherSaves.InspectBackup(regularBackup.File).Status == "ok", "ordinary backup while CNF is selected");
+var nativeBackup = McpSaveTools.Backup(snapshot, cnf, "", default);
+Check(nativeBackup.Ok && nativeBackup.SavesDir == nativeRoot &&
+    Path.GetDirectoryName(nativeBackup.File) == Path.Combine(snapshot.Saves.BackupDir, "cnf-v2") &&
+    LauncherSaves.InspectBackup(nativeBackup.File).Status == "cnf" &&
+    McpSaveTools.ReadSettings().Ui.SelectedRepo == savedSelection, "CNF backup uses its own history without switching the UI");
+
 Console.WriteLine($"MCP save checks passed: {checks}");
