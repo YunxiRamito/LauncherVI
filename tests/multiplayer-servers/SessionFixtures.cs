@@ -91,7 +91,7 @@ namespace LauncherVI
 
     internal enum MultiplayerEnvironmentIssue
     {
-        None, GameMissing, SixMMissing, BuildMismatch, LegacyConflict, SixMInvalid, Inaccessible
+        None, GameMissing, SixMMissing, BuildMismatch, LegacyConflict, SixMInvalid, Inaccessible, ExtraMods
     }
 
     internal sealed record MultiplayerEnvironmentResult(MultiplayerEnvironmentIssue Issue, int? Build = null)
@@ -101,12 +101,13 @@ namespace LauncherVI
 
     internal static class MultiplayerEnvironment
     {
-        internal static Func<bool, MultiplayerEnvironmentResult>? OnInspect { get; set; }
+        internal static Func<bool, bool, MultiplayerEnvironmentResult>? OnInspect { get; set; }
         internal static MultiplayerEnvironmentResult Observed { get; set; } = new(MultiplayerEnvironmentIssue.None, 214);
-        internal static MultiplayerEnvironmentResult Inspect(string exe, bool ursa, CancellationToken token, int[]? allowed)
+        internal static MultiplayerEnvironmentResult Inspect(string exe, bool ursa, CancellationToken token, int[]? allowed,
+            bool fairPlay = false)
         {
             token.ThrowIfCancellationRequested();
-            return OnInspect?.Invoke(ursa) ?? Observed;
+            return OnInspect?.Invoke(ursa, fairPlay) ?? Observed;
         }
     }
 }

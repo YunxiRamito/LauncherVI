@@ -13,7 +13,8 @@ internal sealed record MultiplayerListing(string Id, Dictionary<string, string> 
     string[]? Questions = null, Dictionary<string, string>? Rules = null,
     Dictionary<string, string>? Description = null, bool AcceptApplications = false,
     long? ObservedAt = null, JsonElement? Cover = null, JsonElement? Trailer = null,
-    JsonElement? Poster = null, JsonElement? Video = null, JsonElement? Background = null)
+    JsonElement? Poster = null, JsonElement? Video = null, JsonElement? Background = null,
+    JsonElement? UrsaFairPlay = null)
 {
     // Directory media is optional. It never grants access to the associated server.
     internal MultiplayerMedia Media => new(MultiplayerMedia.Source(Trailer) ?? MultiplayerMedia.Source(Video),
@@ -34,6 +35,7 @@ internal sealed record MultiplayerListing(string Id, Dictionary<string, string> 
     internal bool Joinable => EffectiveState is "online" or "unknown";
     internal bool IsUrsa => Id == "ursa";
     internal bool RequiresUrsa => IsUrsa || RequiredPacks.Contains("community.ursa", StringComparer.OrdinalIgnoreCase);
+    internal bool RequiresFairPlay => RequiresUrsa && UrsaFairPlay?.ValueKind == JsonValueKind.True;
     internal bool Accepts(int build) => build is 214 or 215 && (!IsUrsa || build == 214) && Builds.Contains(build);
     internal int[] AllowedBuilds => Builds.Where(Accepts).ToArray();
     internal bool Supported => Protocol == 11 && Builds.Any(Accepts) && Repos.Any(MultiplayerServer.SupportsRepository) &&

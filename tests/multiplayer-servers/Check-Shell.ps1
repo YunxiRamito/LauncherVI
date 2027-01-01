@@ -133,7 +133,7 @@ $required = @(
     'mpselectRepo','mpstart','mpconnect','mpmanual','mpaddressHint','mpbadAddress','mpcustomName',
     'mpsearch','mpsearchEmpty','mpreset','mprefresh','mprows','mpfolder','mppopulation','mploading',
     'mpempty','mpunavailable','mpnotListed','mpcontinue','mpinspect','mpnameInvalid','mpunverified',
-    'mppreview','mppauseTrailer','mpplayTrailer','mpclosePreview','mptrailerTesting'
+    'mppreview','mppauseTrailer','mpplayTrailer','mpclosePreview','mptrailerTesting','mpfairPlay'
 )
 foreach ($key in $required) {
     if ($keys -cnotcontains $key) { throw "Missing command label $key" }

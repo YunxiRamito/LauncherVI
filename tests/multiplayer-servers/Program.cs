@@ -75,6 +75,21 @@ byte[] Wire(object value) => JsonSerializer.SerializeToUtf8Bytes(value, Multipla
 byte[] DirectoryData(params MultiplayerListing[] servers) => Wire(new { schemaVersion = 1, servers });
 Check(MultiplayerListing.Read(DirectoryData()).Length == 0 && MultiplayerListing.Read(DirectoryData(listing))[0].IsUrsa,
     "Decode schema v1");
+var row = JsonSerializer.SerializeToNode(listing, MultiplayerListing.Json)!.AsObject();
+MultiplayerListing ReadRow() => MultiplayerListing.Read(Wire(new { schemaVersion = 1, servers = new[] { row } }))[0];
+row.Remove("ursaFairPlay");
+Check(!ReadRow().RequiresFairPlay, "Legacy Ursa listings do not request a mod check");
+foreach (var value in new object?[] { null, false, "true", 1, new { enabled = true } })
+{
+    row["ursaFairPlay"] = JsonSerializer.SerializeToNode(value);
+    Check(!ReadRow().RequiresFairPlay, "Only a JSON boolean true requests a mod check");
+}
+row["ursaFairPlay"] = true;
+var optIn = ReadRow();
+Check((optIn with { RequiredPacks = [] }).RequiresFairPlay && (optIn with { Id = "community" }).RequiresFairPlay,
+    "Official Ursa and community listings requiring Ursa may opt in");
+Check(!(optIn with { Id = "community", RequiredPacks = [] }).RequiresFairPlay,
+    "A listing without Ursa cannot request a mod check");
 Expect<InvalidDataException>(() => MultiplayerListing.Read(DirectoryData(listing, listing)), "Duplicate ids");
 Expect<InvalidDataException>(() => MultiplayerListing.Read(DirectoryData(listing with { Id = "../x" })), "Invalid id");
 byte[] Connection(string id, string address, string? ticket = null, long? expiresAt = null) =>

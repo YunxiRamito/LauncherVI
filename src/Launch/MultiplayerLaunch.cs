@@ -28,7 +28,8 @@ internal sealed class MultiplayerLaunch(MultiplayerServer server, LaunchTarget t
         bool Valid() => !token.IsCancellationRequested && active() && current();
         async Task<bool> VerifiedAsync()
         {
-            var verified = await Task.Run(() => MultiplayerEnvironment.Inspect(exe, server.RequiresUrsa, token, [build]), token);
+            var verified = await Task.Run(() => MultiplayerEnvironment.Inspect(exe, server.RequiresUrsa, token,
+                [build], server.Listing?.RequiresFairPlay == true), token);
             return Valid() && verified.IsReady && verified.Build == build;
         }
 

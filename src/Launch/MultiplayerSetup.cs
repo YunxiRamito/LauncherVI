@@ -41,7 +41,7 @@ internal sealed class MultiplayerSetup(WindowSettings settings, RepositoryAccess
             if (!Current()) return MultiplayerProbe.Retry;
             var result = string.IsNullOrWhiteSpace(exe) ? new MultiplayerEnvironmentResult(MultiplayerEnvironmentIssue.GameMissing)
                 : await Task.Run(() => MultiplayerEnvironment.Inspect(exe, server.RequiresUrsa, token,
-                    server.Listing?.AllowedBuilds), token);
+                    server.Listing?.AllowedBuilds, server.Listing?.RequiresFairPlay == true), token);
             token.ThrowIfCancellationRequested();
             return new(target, exe, result, Current);
         }

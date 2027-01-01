@@ -15,6 +15,7 @@ internal enum MultiplayerEnvironmentIssue
     VehicleInvalid,
     MenuInvalid,
     LegacyConflict,
+    ExtraMods,
     Inaccessible,
 }
 
@@ -55,7 +56,7 @@ internal static class MultiplayerEnvironment
 
     // Run off the UI thread. Recheck on the resolved executable at launch, not a cached UI selection.
     internal static MultiplayerEnvironmentResult Inspect(string gameExe, bool isOfficial,
-        CancellationToken cancellationToken = default, int[]? allowedBuilds = null)
+        CancellationToken cancellationToken = default, int[]? allowedBuilds = null, bool fairPlay = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         try
@@ -91,7 +92,8 @@ internal static class MultiplayerEnvironment
             return Evaluate(isOfficial, ReadHash,
                 () => Present(Path.Combine(root, "mods/ursa_core.asi")) ||
                       Present(Path.Combine(root, "plugins/ursa_core.asi")),
-                () => HasChineseMenu(root, cancellationToken), allowedBuilds);
+                () => HasChineseMenu(root, cancellationToken), allowedBuilds,
+                fairPlay ? () => HasExtraMods(root, cancellationToken) : null);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
             or NotSupportedException or CryptographicException)
@@ -101,7 +103,7 @@ internal static class MultiplayerEnvironment
     }
 
     internal static MultiplayerEnvironmentResult Evaluate(bool isOfficial, Func<string, string?> readHash,
-        Func<bool> hasLegacy, Func<bool> hasMenu, int[]? allowedBuilds = null)
+        Func<bool> hasLegacy, Func<bool> hasMenu, int[]? allowedBuilds = null, Func<bool>? hasExtraMods = null)
     {
         var client = readHash("mods/sixm.dll");
         var host = readHash("mods/sixm_host.dll");
@@ -129,7 +131,33 @@ internal static class MultiplayerEnvironment
         foreach (var (file, digest) in Fleet)
             if (readHash(file) != digest)
                 return new(MultiplayerEnvironmentIssue.VehicleInvalid, build);
+        if (hasExtraMods?.Invoke() == true)
+            return new(MultiplayerEnvironmentIssue.ExtraMods, build);
         return new(MultiplayerEnvironmentIssue.None, build);
+    }
+
+    // The required DLLs have already passed the checks above. Match the local mod manager's
+    // top-level file scope; never load, rename or report the player's additional files.
+    internal static bool HasExtraMods(string root, CancellationToken cancellationToken)
+    {
+        int remaining = 4096;
+        foreach (string folder in new[] { "mods", "plugins" })
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            string directory = Path.Combine(root, folder);
+            if (!Present(directory, directory: true)) continue;
+            foreach (var item in new DirectoryInfo(directory).EnumerateFileSystemInfos())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (--remaining < 0) throw new IOException("Too many entries in multiplayer mod directories.");
+                if ((item.Attributes & FileAttributes.Directory) != 0 ||
+                    item.Extension.ToLowerInvariant() is not (".dll" or ".asi")) continue;
+                if (folder == "mods" && item.Name.ToLowerInvariant() is "sixm.dll" or "sixm_host.dll" or "ursabootstrap.dll")
+                    continue;
+                return true;
+            }
+        }
+        return false;
     }
 
     // Probe one segment at a time, without following links or treating access errors as missing files.
