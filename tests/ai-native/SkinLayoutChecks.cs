@@ -6,7 +6,7 @@ namespace LauncherVI;
 public sealed partial class SettingsPane
 {
     // Keep the real ScrollViewer detached, as on the first pass before Loaded.
-    internal void CheckFirstOverviewLayout()
+    internal async Task CheckFirstOverviewLayoutAsync(Window window)
     {
         static void Check(bool ok, string name)
         {
@@ -63,5 +63,26 @@ public sealed partial class SettingsPane
         Check(stale.Move(general with { SourcePanel = unrelated }, target, node) is null &&
             OverviewTiles.Children.SequenceEqual(original), "stale ownership cannot move a category");
         _isOpen = false;
+
+        // Once WinUI has connected a live parent, stale slots cannot adopt its children either.
+        var button = new Button();
+        var live = new Grid { Children = { button } };
+        window.Content = new Grid { Children = { live, target } };
+        window.AppWindow.IsShownInSwitchers = false;
+        window.AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(-30000, -30000, 720, 480));
+        window.AppWindow.Show(false);
+        await AiChatDrawerPane.Until(() => button.IsLoaded && button.Parent == live, "native parent connected");
+        var slot = new SkinLayoutSlot(button, button, SourcePanel: unrelated);
+        Check(stale.Move(slot, target, node) is null && live.Children.Contains(button),
+            "a live parent must agree with an explicitly supplied source");
+        using var mounted = new SkinLayoutScope();
+        var host = mounted.Move(slot with { SourcePanel = live }, target, node)
+            ?? throw new InvalidOperationException("Connected slot was not adopted");
+        target.Children.Add(host);
+        await AiChatDrawerPane.Until(() => button.Parent == host, "slot connected to new layout");
+        Check(stale.Move(slot with { SourcePanel = null }, target, node) is null && host.Children.Contains(button),
+            "another layout cannot steal an adopted child even without a supplied source");
+        mounted.Dispose();
+        Check(live.Children.Contains(button) && host.Children.Count == 0, "connected slot restored");
     }
 }

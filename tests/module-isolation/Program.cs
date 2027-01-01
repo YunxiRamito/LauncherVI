@@ -428,11 +428,11 @@ using (var exitHost = new ModuleManager(fault => exitFailures.Add(fault.Operatio
 {
     var exits = exitHost.GameLaunch;
     bool captured = false;
-    await GameExitTasks.CompleteAsync(exits, true, () => throw new IOException(),
-        () => { captured = true; return Task.CompletedTask; }, Task.FromException(new IOException()));
+    await GameExitTasks.WaitForDeferredExitAsync(GameExitTasks.Start(exits, () => throw new IOException(),
+        () => { captured = true; return Task.CompletedTask; }, Task.FromException(new IOException())));
     Check(captured && exitFailures.SequenceEqual(["game.report", "game.metrics"]), "exit failures preserve recovery");
     var slow = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    await GameExitTasks.CompleteAsync(exits, true, () => slow.Task, () => Task.CompletedTask, Task.CompletedTask)
+    await GameExitTasks.WaitForDeferredExitAsync(GameExitTasks.Start(exits, () => slow.Task, () => Task.CompletedTask, Task.CompletedTask))
         .WaitAsync(TimeSpan.FromSeconds(3));
     Check(!slow.Task.IsCompleted, "exit wait bounded despite pending report");
     slow.SetResult();

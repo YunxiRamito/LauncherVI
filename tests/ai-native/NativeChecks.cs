@@ -181,7 +181,7 @@ public partial class App : Application
             if (updates || cloud || packMenu || layout || Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_PLUGINS_ONLY") == "1")
             {
                 _host = new Window();
-                if (layout) new SettingsPane().CheckFirstOverviewLayout();
+                if (layout) await new SettingsPane().CheckFirstOverviewLayoutAsync(_host);
                 else if (updates) await UpdatePane.CheckPreferencesAsync(_host);
                 else if (cloud) await LauncherRepositoryPane.CheckCloudSavesAsync(_host);
                 else if (packMenu) await ModsPane.CheckPackMenuAsync(_host);
@@ -422,7 +422,7 @@ public sealed partial class AiChatDrawerPane
         }
     }
 
-    private static Button? FindButton(DependencyObject parent, string name)
+    internal static Button? FindButton(DependencyObject parent, string name)
     {
         if (parent is Button b && b.Name == name) return b;
         for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)

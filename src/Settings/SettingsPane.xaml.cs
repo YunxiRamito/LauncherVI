@@ -414,12 +414,12 @@ public sealed partial class SettingsPane : UserControl
             ThemePackPreviewIntroButton, ThemePackPreviewLoadingButton, MotionEffectsComboBox];
         _appearanceCards = [ThemeCard, WindowStyleCard, ThemeKeySoundCard];
         // 通用页的控件与卡片顺序与 GeneralSettingsContent 一致：
-        // 语言 → 窗口比例 → 记住窗口位置 → 界面缩放 → 托盘行为 → 内存清理 → 一键启动。
+        // 语言 → 窗口比例 → 记住窗口位置 → 界面缩放 → 托盘行为 → 游戏结束后 → 内存清理 → 一键启动。
         _generalAppearanceFields = [LanguageSelector,
             WindowRatioComboBox, RememberWindowBoundsToggle, UiScaleModeComboBox, UiScaleNumberBox,
-            TrayCloseComboBox, MemoryCleanupToggle, OneClickLaunchToggle];
+            TrayCloseComboBox, GameExitComboBox, MemoryCleanupToggle, OneClickLaunchToggle];
         _generalAppearanceCards = [LanguageCard, WindowRatioCard, RememberWindowBoundsCard, ScaleCard,
-            TrayBehaviorCard, MemoryCleanupCard, OneClickLaunchCard];
+            TrayBehaviorCard, GameExitCard, MemoryCleanupCard, OneClickLaunchCard];
         InitializePanelControls();
         _sliderRepeatTimer = DispatcherQueue.CreateTimer();
         _sliderRepeatTimer.Interval = TimeSpan.FromMilliseconds(50);
@@ -1255,6 +1255,12 @@ public sealed partial class SettingsPane : UserControl
         AutomationProperties.SetName(UiScaleNumberBox, _text("appearanceScalePercent"));
         AutomationProperties.SetLabeledBy(WindowRatioComboBox, WindowRatioLabel);
         AutomationProperties.SetName(RememberWindowBoundsToggle, RememberWindowBoundsLabel.Text);
+        GameExitLabel.Text = _text("settingsGameExitLabel");
+        GameExitDescription.Text = _text("settingsGameExitDescription");
+        GameExitSaveError.Message = _text("settingsGameExitSaveFailed");
+        SetItemText(GameExitComboBox, ["settingsGameExitShow", "settingsGameExitQuit"]);
+        AutomationProperties.SetLabeledBy(GameExitComboBox, GameExitLabel);
+        AutomationProperties.SetHelpText(GameExitComboBox, GameExitDescription.Text);
         MemoryCleanupLabel.Text = _text("memoryCleanupLabel");
         MemoryCleanupDescription.Text = _text("memoryCleanupDescription");
         AutomationProperties.SetName(MemoryCleanupToggle, MemoryCleanupLabel.Text);
@@ -1289,6 +1295,19 @@ public sealed partial class SettingsPane : UserControl
             comboBox.ItemsSource = options;
         if (!Equals(comboBox.SelectedValue, selectedValue))
             comboBox.SelectedValue = selectedValue;
+    }
+
+    private void GameExitComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args)
+    {
+        if (!_appearanceReady || GameExitComboBox.SelectedIndex is not (0 or 1))
+            return;
+        bool exit = GameExitComboBox.SelectedIndex == 1;
+        if (exit == _access.Current.Launch.ExitAfterGame)
+            return;
+        bool saved = _access.Edit(settings => settings.Launch.ExitAfterGame = exit);
+        if (!saved)
+            GameExitComboBox.SelectedIndex = _access.Current.Launch.ExitAfterGame ? 1 : 0;
+        GameExitSaveError.IsOpen = !saved;
     }
 
     private void MemoryCleanupToggle_Toggled(object sender, RoutedEventArgs args)
@@ -1374,6 +1393,8 @@ public sealed partial class SettingsPane : UserControl
             _ => 0,
         };
         RememberWindowBoundsToggle.IsOn = _appearance.RememberWindowBounds;
+        GameExitComboBox.SelectedIndex = _access.Current.Launch.ExitAfterGame ? 1 : 0;
+        GameExitSaveError.IsOpen = false;
         MemoryCleanupToggle.IsOn = _access.Current.Launch.CleanMemoryBeforeGame;
         OneClickLaunchToggle.IsOn = _access.Current.Launch.OneClickLaunch;
         SyncTrayCloseToggle();

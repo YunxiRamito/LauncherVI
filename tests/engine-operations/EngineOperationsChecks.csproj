@@ -20,6 +20,9 @@
     <EmbeddedResource Include="../../Resources/prologue.save" LogicalName="LauncherVI.Prologue" WithCulture="false" />
     <Compile Include="SaveFolderChecks.cs" />
     <Compile Include="WorkshopSaveChecks.cs" />
+    <Compile Include="CloudBackupChecks.cs" />
+    <Compile Include="../../src/Core/ModuleContracts.cs;../../src/Core/ModuleLifetime.cs;../../src/Core/ModuleManager.cs" />
+    <Compile Include="../../src/Save/CloudSaveSession.cs;../../src/Save/CloudSaveLaunch.cs" />
     <Compile Include="../../src/Save/CloudSaveRun.cs" Link="CloudSaveRun.cs" />
     <Compile Include="../../src/Engine/LauncherSaves.Workshop.cs" Link="LauncherSaves.Workshop.cs" />
     <Compile Include="SaveActivationChecks.cs" />
