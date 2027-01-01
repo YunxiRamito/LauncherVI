@@ -144,7 +144,9 @@ public sealed partial class LauncherConsolePane
     {
         Open(button, reduceMotion: true);
         await AiChatDrawerPane.Until(() => _loaded && OutputScroller.ViewportHeight > 0, "log surface ready");
-        StopPump();
+        // Freeze the fixture, not the pane's lifetime: StopPump also cancels the active read.
+        _pumpTimer?.Stop();
+        await AiChatDrawerPane.Until(() => !_pumping, "pending log read finished");
         await CheckFooterAsync();
         _previousLines.Clear();
         _currentLines.Clear();
