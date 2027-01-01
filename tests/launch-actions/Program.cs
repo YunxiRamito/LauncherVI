@@ -215,6 +215,10 @@ async Task CheckCleanupAsync()
         Precompile = { CacheMode = "perPort" },
     };
     settings.Installed[repo] = new() { Repo = repo, Version = active, PortDir = Path.Combine(root, "installed") };
+    const string engineHook = "SavageCore/EngineHook";
+    Check(LauncherPrecompile.VersionIsolatedCacheDir(settings, engineHook, old) == "" &&
+        LauncherPrecompile.VersionIsolatedCacheDir(settings, repo, old) == LauncherPrecompile.VersionScopedCacheDir(repo, old),
+        "EngineHook shares converted assets while other ports keep version-specific cleanup targets");
     var clock = new TestClock();
     var service = new OldShaderCleanup(clock);
     var gate = new LauncherPortOperation();
@@ -258,6 +262,9 @@ async Task CheckCleanupAsync()
     Check(Status(await Run(request with { Version = active })) == "current_or_registered",
         "The installed version cannot be selected for cleanup");
     settings.ShaderRoot = Path.Combine(root, "custom");
+    Check(LauncherPrecompile.VersionIsolatedCacheDir(settings, engineHook, old) == "" &&
+        LauncherPrecompile.PortCacheDir(settings, engineHook) == Path.Combine(settings.ShaderRoot, LauncherPaths.RepoSegment(engineHook)),
+        "A custom root keeps EngineHook in its own shared cache");
     Check(Status(await Run(request)) == "shared_or_custom_cache_protected", "Reject custom caches");
     settings.ShaderRoot = "";
     settings.Precompile.CacheMode = "shared";

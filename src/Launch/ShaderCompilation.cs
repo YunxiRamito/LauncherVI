@@ -16,16 +16,25 @@ internal static class ShaderCompilation
         Func<LauncherPrecompile.PrecompileRunResult, Task> fail, CancellationToken token)
     {
         string repo = installed.Repo;
+        var words = PrecompileText.FromSettings(settings.Ui.Language);
         var completion = new PrecompileCommit(access, settings, installed);
         bool current() => visible() && completion.Current;
         token.ThrowIfCancellationRequested();
         if (!current()) return PrecompileOutcome.Aborted;
-        job.SetProgress(VerifyBandEnd, "编译着色器");
+        job.SetProgress(VerifyBandEnd, title);
+        if (token.IsCancellationRequested || !current()) return PrecompileOutcome.Aborted;
 
         var warmup = ShaderWarmup.Prepare(job, adapter, settings, installed, version,
-            catalog, gamePaths, writes, out string? caption);
+            catalog, gamePaths, writes, out string? caption, out string? blockError);
+        token.ThrowIfCancellationRequested();
+        if (!current()) return PrecompileOutcome.Aborted;
         if (warmup is null)
         {
+            if (blockError is not null)
+            {
+                await fail(new(false, blockError, string.Empty, null));
+                return PrecompileOutcome.Aborted;
+            }
             if (caption is not null) captionChanged(caption);
             return PrecompileOutcome.Skipped;
         }
@@ -37,35 +46,43 @@ internal static class ShaderCompilation
             $"{repo} {installed.Version}", isUpdate: false, parent: token);
         using var shaderCancellation = CancellationTokenSource.CreateLinkedTokenSource(token, shaderTask.Token);
         token = shaderCancellation.Token;
-        using var session = new ShaderSession(current, token);
-        var progress = new Progress<PrecompileProgress>(value =>
+        LauncherPrecompile.PrecompileRunResult precompileResult;
+        // Stop accepting queued progress before showing an error or notifying task observers.
+        using (var session = new ShaderSession(current, token))
         {
-            if (!session.Active) return;
-            double percent = VerifyBandEnd + band * Math.Clamp(value.Percent, 0, 100) / 100;
-            string text = present(value);
-            if (!session.Active) return;
-            shaderTask.ReportStatus(text, value.Percent);
-            job.SetProgress(percent, "编译着色器", text);
+            var progress = new Progress<PrecompileProgress>(value =>
+            {
+                if (!session.Active) return;
+                double percent = VerifyBandEnd + band * Math.Clamp(value.Percent, 0, 100) / 100;
+                string text = present(value);
+                if (!session.Active) return;
+                shaderTask.ReportStatus(text, value.Percent);
+                if (session.Active) job.SetProgress(percent, value.Weighted ? words.Preparing : title, text);
+            });
 
-        });
+            if (contract is not null && LauncherLarpLaunch.IsPackage(contract.Exe))
+            {
+                var larpGpu = LauncherLarpLaunch.SelectGpu(LauncherGpuInventory.Detect());
+                await prepareHeap(contract, larpGpu, token)
+                    .ConfigureAwait(true);
+            }
 
-        if (contract is not null && LauncherLarpLaunch.IsPackage(contract.Exe))
-        {
-            var larpGpu = LauncherLarpLaunch.SelectGpu(LauncherGpuInventory.Detect());
-            await prepareHeap(contract, larpGpu, token)
-                .ConfigureAwait(true);
+            precompileResult = await warmup.RunAsync(job, adapter, settings, installed, stageStartedAt,
+                gamePaths, completion, progress, session, token).ConfigureAwait(true);
+            session.Check();
         }
-
-        // 日志模式：预编译进程自己开命令行窗口，输出直接给它，不再拉到启动器面板里。
-        var precompileResult = await warmup.RunAsync(job, adapter, settings, installed, stageStartedAt,
-            gamePaths, completion, progress, session, token).ConfigureAwait(true);
-        session.Check();
+        if (precompileResult.Cancelled)
+        {
+            shaderTask.Cancelled(precompileResult.Error);
+            job.Finish(LauncherJobState.Cancelled);
+            return PrecompileOutcome.Aborted;
+        }
         var outcome = ShaderOutcome.Resolve(precompileResult.Ok, contract?.RequireBeforeLaunch == true, token);
         if (!precompileResult.Ok)
         {
             string error = precompileResult.Error;
             shaderTask.Complete(false, error);
-            if (token.IsCancellationRequested)
+            if (token.IsCancellationRequested || !current())
                 return PrecompileOutcome.Aborted;
             // 预编译是优化而不是启动前置条件：默认记 warn 并继续启动游戏，不把「已预热」写进状态；
             // 只有契约显式声明 requireBeforeLaunch=true 时才拦住启动。
@@ -75,11 +92,10 @@ internal static class ShaderCompilation
                 return PrecompileOutcome.Aborted;
             }
             // An optional compiler failure does not consume a subsequent launch failure.
-            if (session.Active)
-                reports.ReportLaunchFailure("precompile", error, error: precompileResult.Cause,
-                    exitCode: precompileResult.ExitCode, repo: repo,
-                    operation: "Optional",
-                    elapsedSeconds: (DateTime.UtcNow - stageStartedAt).TotalSeconds);
+            reports.ReportLaunchFailure("precompile", error, error: precompileResult.Cause,
+                exitCode: precompileResult.ExitCode, repo: repo,
+                operation: "Optional",
+                elapsedSeconds: (DateTime.UtcNow - stageStartedAt).TotalSeconds);
             job.Log($"预编译未完成（{error}），本次跳过预编译并继续启动游戏（下次启动会自动重试）", "warn");
         }
         else shaderTask.Complete();
