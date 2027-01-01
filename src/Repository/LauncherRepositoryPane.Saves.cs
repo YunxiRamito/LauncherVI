@@ -662,6 +662,12 @@ public sealed partial class LauncherRepositoryPane
                 ShowSavesNotice("savesRestoreMultiRoot");
                 return;
             }
+            if (backupInfo.SuspiciouslyEmpty)
+            {
+                ShowSavesNoticeText(Loc("savesHistoryNoSlots", "未找到有效存档") + Environment.NewLine +
+                    Loc("savesFolderCanceled", "已取消存档操作。"));
+                return;
+            }
             if (backupInfo.Status is "invalid_zip" or "unreadable")
             {
                 ShowSavesNoticeText(Loc(
@@ -694,12 +700,6 @@ public sealed partial class LauncherRepositoryPane
                     backupInfo.FileCount,
                     LauncherPaths.FormatBytes(backupInfo.TotalUncompressedBytes)),
                 theme));
-            if (backupInfo.SuspiciouslyEmpty)
-            {
-                confirmBody.Children.Add(LauncherDialog.Text(
-                    Loc("savesRestoreConfirmEmptyWarning", "警告：该压缩包内未检测到有效存档槽位，继续还原可能清空或覆盖现有存档。"),
-                    theme with { Text = (_dangerBrush as SolidColorBrush)?.Color ?? theme.Accent }));
-            }
             confirmBody.Children.Add(LauncherDialog.Text(
                 cnf ? Get("savesCnfRestoreNote") : Loc("savesRestoreConfirmBackupNote", "还原会替换当前存档组的全部进度。备份中没有的槽位将从当前组移除。启动器会先备份现有进度，备份失败时停止还原。"),
                 theme with { Text = theme.Muted }, fontSize: 12));
