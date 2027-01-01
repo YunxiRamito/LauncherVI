@@ -594,8 +594,8 @@ public sealed partial class MainWindow
         using (var queued = CancellationTokenSource.CreateLinkedTokenSource(token))
         {
             var adopted = AskAdoptedMissingExtrasAsync("runtime", queued.Token);
-            var optional = ChooseExtrasAsync([new(new RepositoryExtra { Id = "optional" },
-                port.PortDir, false, "optional", "fixture", 0)], queued.Token);
+            var optional = ChooseExtrasAsync(new LaunchExtraPrompt("fixture", [new(new RepositoryExtra { Id = "optional" },
+                port.PortDir, false, "optional", "fixture", 0)], []), queued.Token);
             if (adopted.IsCompleted || optional.IsCompleted) throw new InvalidOperationException("Dialog queue bypassed");
             queued.Cancel();
             foreach (Task pending in new Task[] { adopted, optional })
