@@ -2,7 +2,7 @@
 #
 #   1) 运行时指纹 —— 自更新 zip 不带运行时，所以要能判断「清单假设的运行时」和
 #      「本机装着的运行时」是不是同一份。算法必须和 Updates\UpdateRuntimeIdentity.cs 完全一致：
-#      三个文件的 FileVersion 去掉空格后的构建号，逗号归一成点。
+#      三个 FileVersion 去掉构建号，逗号归一成点。WinUI 的本地化版本须先核对实发文件。
 #   2) 载荷分类 —— 安装包(payload)与更新包(app-only zip)的分工。分类只有三种结果：
 #      app / runtime / 未知（未知直接报错，构建失败）。这保证了以后新加的文件不会悄悄
 #      漏进更新包（更新完缺文件），也不会把几百 MB 运行时塞进 zip。
@@ -316,6 +316,35 @@ function ConvertTo-LauncherRuntimeVersion {
     return $head
 }
 
+# The signed 2.0.0–2.0.0.2 manifests identify this WinUI payload as 3.1.8.2503.
+# Windows reads 3.1.8.2607 from en-US even for the identical DLL. Check all 87
+# files against the original distribution before using its manifest value.
+function Get-LauncherWinUiVersion {
+    param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][string]$Reported)
+
+    $rootPath = (Resolve-Path -LiteralPath $Root).Path
+    $files = @(
+        Get-Item -LiteralPath (Join-Path $rootPath 'Microsoft.ui.xaml.dll')
+        Get-ChildItem -LiteralPath $rootPath -File -Depth 1 -Filter 'Microsoft.ui.xaml.dll.mui'
+    )
+    [string[]]$records = foreach ($file in $files) {
+        if (($file.Attributes -bor $file.Directory.Attributes) -band [IO.FileAttributes]::ReparsePoint) {
+            throw "WinUI 文件或目录是重解析点：$($file.Name)"
+        }
+        $relative = [IO.Path]::GetRelativePath($rootPath, $file.FullName).Replace('\', '/').ToLowerInvariant()
+        $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName -ErrorAction Stop).Hash
+        "$relative $hash"
+    }
+    [Array]::Sort($records, [StringComparer]::Ordinal)
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($records -join [char]10))
+    $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+    if ($records.Count -ne 87 -or $digest -cne 'D47D41648A1F61DF476F692390FFAA94AF40CC494D6BF2623E99F655F6E102D4' -or
+        $Reported -cnotin '3.1.8.2503', '3.1.8.2607') {
+        throw "WinUI 与现有热更新基线不符。请复核完整安装包迁移方案。文件数 $($records.Count)，版本 $Reported，SHA-256 $digest"
+    }
+    return '3.1.8.2503'
+}
+
 function Get-LauncherRuntimeIdentity {
     param([Parameter(Mandatory = $true)][string]$Root)
 
@@ -330,6 +359,7 @@ function Get-LauncherRuntimeIdentity {
         }
         $version = ConvertTo-LauncherRuntimeVersion ([Diagnostics.FileVersionInfo]::GetVersionInfo($path).FileVersion)
         if (-not $version) { throw "运行时指纹取不到版本号：$path" }
+        if ($component.Label -eq 'winui') { $version = Get-LauncherWinUiVersion -Root $Root -Reported $version }
         $parts.Add("$($component.Label)=$version")
     }
     return ($parts -join ';')

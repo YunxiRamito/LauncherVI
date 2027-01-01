@@ -39,6 +39,7 @@ string scratch = Path.Combine(temp, ".vi-update-" + Guid.NewGuid().ToString("N")
 Directory.CreateDirectory(scratch);
 try
 {
+    if (checkPackage) CheckLocalizedWinUi(dist, scratch);
     await CheckPublishedHelper(dist, scratch);
     await CheckTransaction(scratch, checkPackage ? args[2] : null);
     Console.WriteLine("PASS: published helper payload, independent self-contained startup, app-only overlay (runtime untouched), legacy info-host prune, production health protocol, rollback, and runtime identity");
@@ -48,6 +49,40 @@ finally
 {
     try { Directory.Delete(scratch, recursive: true); }
     catch (IOException error) { Console.Error.WriteLine($"Temporary test directory remains at {scratch}: {error.Message}"); }
+}
+
+static void CheckLocalizedWinUi(string dist, string scratch)
+{
+    const string signed = "3.1.8.2503";
+    const string english = "3.1.8.2607";
+    const string dll = "Microsoft.ui.xaml.dll";
+    string sample = Directory.CreateDirectory(Path.Combine(scratch, "winui")).FullName;
+    File.Copy(Path.Combine(dist, dll), Path.Combine(sample, dll));
+    foreach (string locale in new[] { "en-us", "zh-CN", "zh-TW", "ja-JP" })
+    {
+        string file = Path.Combine(dist, locale, dll + ".mui");
+        string reported = UpdateRuntimeIdentity.Normalize(FileVersionInfo.GetVersionInfo(file).FileVersion);
+        Require(reported == (locale == "en-us" ? english : signed), $"Unexpected released resource: {locale}");
+        Require(UpdateRuntimeIdentity.WinUiVersion(dist, reported) == signed, $"WinUI identity changed in {locale}");
+        Directory.CreateDirectory(Path.Combine(sample, locale));
+        File.Copy(file, Path.Combine(sample, locale, dll + ".mui"));
+    }
+    Require(!UpdateRuntimeIdentity.Matches(ReleasedRuntime.Replace(signed, english), ReleasedRuntime),
+        "localized strings alone cannot qualify for an update");
+    Require(UpdateRuntimeIdentity.WinUiVersion(sample, english) == signed, "missing localized test fixture");
+    foreach (string relative in new[] { dll, $"en-us/{dll}.mui", $"zh-CN/{dll}.mui" })
+    {
+        string copy = Path.Combine(sample, relative);
+        File.Delete(copy);
+        Require(UpdateRuntimeIdentity.WinUiVersion(sample, english) == "", $"accepted missing {relative}");
+        byte[] data = File.ReadAllBytes(Path.Combine(dist, relative));
+        data[^1] ^= 1;
+        File.WriteAllBytes(copy, data);
+        foreach (string reported in new[] { signed, english })
+            Require(UpdateRuntimeIdentity.WinUiVersion(sample, reported) == "", $"accepted modified {relative}");
+        File.Copy(Path.Combine(dist, relative), copy, overwrite: true);
+    }
+    Console.WriteLine("PASS: four WinUI locales resolve to the signed identity, missing or modified files rejected");
 }
 
 static async Task CheckPublishedHelper(string dist, string scratch)

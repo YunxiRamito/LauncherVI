@@ -21,6 +21,15 @@ internal sealed class UpdateInstall(LauncherPortOperation ports, Func<bool> curr
 
     internal enum Result { Stale, Busy, Offline, Started }
 
+    // Keep image and font reads off the dispatcher. Both callers recheck ownership after this await.
+    internal static Task ValidateRuntimeAsync(UpdateRelease release, CancellationToken token) =>
+        Task.Run(() =>
+        {
+            string installed = UpdateRuntimeIdentity.Capture(AppContext.BaseDirectory);
+            if (!UpdateRuntimeIdentity.Matches(installed, release.Runtime) || !release.HasRequiredFonts(AppContext.BaseDirectory))
+                throw new UpdateRuntimeChangedException(installed, release.Runtime);
+        }, token);
+
     internal static async Task RunExplicitAsync(UpdateOperation operation, UpdateRelease release, CancellationToken lifetime,
         Func<bool> current, Func<bool> clearSkip, Func<bool> ready,
         Func<CancellationToken, Action<int>, Action, Task<bool>> install,
@@ -68,7 +77,7 @@ internal sealed class UpdateInstall(LauncherPortOperation ports, Func<bool> curr
     }
 
     internal static async Task<Result> SelectAsync(UpdateRelease release, CancellationToken token,
-        Func<bool> current, Func<bool> busy, Action validateRuntime, Action stopBackground,
+        Func<bool> current, Func<bool> busy, Func<UpdateRelease, CancellationToken, Task> validateRuntime, Action stopBackground,
         Func<VerifiedUpdatePackage?> staged, Action clear, Func<CancellationToken> network,
         Func<string> directory, Func<string, Task<string>> download,
         Func<Selection, Task<Result>> install)
@@ -76,10 +85,12 @@ internal sealed class UpdateInstall(LauncherPortOperation ports, Func<bool> curr
         bool Active() => !token.IsCancellationRequested && current();
         if (!Active()) return Result.Stale;
         if (busy()) return Result.Busy;
-        validateRuntime();
-        if (!Active()) return Result.Stale;
+        var session = network();
+        await validateRuntime(release, token);
+        if (!Active() || session != network()) return Result.Stale;
+        if (busy()) return Result.Busy;
         stopBackground();
-        if (!Active()) return Result.Stale;
+        if (!Active() || session != network()) return Result.Stale;
 
         var package = staged();
         if (package?.Matches(release) == true)
@@ -93,7 +104,6 @@ internal sealed class UpdateInstall(LauncherPortOperation ports, Func<bool> curr
             }
         }
 
-        var session = network();
         if (session.IsCancellationRequested) return Result.Offline;
         string staging = directory();
         string path;

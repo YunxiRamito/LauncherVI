@@ -58,6 +58,8 @@ foreach ($line in [IO.File]::ReadAllLines((Join-Path $root 'bootstrap/LauncherVI
 $fileVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $appDir 'LauncherVI.exe')).FileVersion
 $fonts = Get-LauncherFontInventory -Payload $payload -Version $fileVersion -Channel 'preview'
 $runtime = Get-LauncherRuntimeIdentity -Root $appDir
+$reported = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $appDir 'Microsoft.ui.xaml.dll')).FileVersion
+Write-Host "PASS: released WinUI binary and 86 language resources match. Windows reports $(ConvertTo-LauncherRuntimeVersion $reported)."
 $zip = Join-Path $publishRoot "LauncherVI-$fileVersion.zip"
 $package = Write-LauncherAppOnlyZip -Payload $payload -Destination $zip
 Assert-LauncherAppOnlyZip -Path $zip -Payload $payload -FontInventory $fonts

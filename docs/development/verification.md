@@ -186,6 +186,10 @@ pwsh -NoProfile -File tools/Test-InstalledRuntime.ps1 -Configuration Release
 2. 复用安装器的打包函数生成完整的应用 ZIP，检查必需资源、字体与许可文件。逐项对比路径、长度和 SHA-256，拒绝运行时文件、重复项、缺失或多余的文件。
 3. 使用一次性测试密钥、隔离目录和无界面探针，依次模拟启动失败回滚、重试成功和备份回收。检查应用文件、保留的用户文件和运行时。脚本会打印输出位置，不需要正式签名密钥或线上更新源。该检查不覆盖安装器交互、真实桌面启动或历史版本实机升级。
 
+**WinUI 基线的来源**　Windows 的 [GetFileVersionInfo](https://learn.microsoft.com/windows/win32/api/winver/nf-winver-getfileversioninfow) 会合并语言资源中的字符串。2.0.0、2.0.0.1 和 2.0.0.2 三份完整发行包的 WinUI 主文件和 86 个语言文件逐项相同。美式英语显示 `3.1.8.2607`，其余 85 份资源显示 `3.1.8.2503`。固定版本字段均为 `3.1.8.0`，不能用它判断补丁是否相同。
+
+打包时对每个文件生成一行记录，依次写入相对路径（转小写，分隔符为 `/`）、一个空格和大写 SHA-256。按 ordinal 排序，用 LF 连接且末尾不加换行，对 UTF-8 字节计算 SHA-256。核对[打包端摘要](../../tools/LauncherPayload.ps1)时只用经过验收的历史版本。客户端通过[更新模块](../../Updates/UpdateRuntimeIdentity.cs)单独核对主 DLL、`en-us` 和 `zh-CN` 的长度与摘要。两个版本字符串不能互换。切换语言、资源缺失与等长篡改均应覆盖。另用 `dotnet run --project Updates/test/UpdateChecks.csproj -c Release -- $env:GTAVI_TMP --coordinator-only` 验证手动、静默下载在校验中途取消、切换网络和开始游戏时的行为。
+
 ### 真实托盘与延迟退出
 
 在有 Explorer 通知区的 Windows 桌面会话中，使用独立的临时目录发布 Debug 测试版本。保持目录权限不变。以下命令需匹配的 .NET 运行时。

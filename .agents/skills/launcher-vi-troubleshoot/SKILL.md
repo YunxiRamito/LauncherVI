@@ -366,7 +366,9 @@ foreach ($f in @('pending-update.json','rollback-state.json','update-helper.log'
     if (Test-Path $fp) { "--- $f ---"; Get-Content $fp -Tail 40 }
 }
 
-# 5) 核对本机运行时指纹（与 UpdateRuntimeIdentity.cs 算法一致）
+# 5) 查看 Windows 报告的原始版本。WinUI 的显示值会随语言变化。
+# 同一套 2.0 WinUI 文件可显示 3.1.8.2607 或 3.1.8.2503。新版更新组件还会校验文件摘要。
+# 旧版已拒绝热更新时，用含修复的完整安装包过渡，不改清单或语言文件。
 foreach ($pair in @(@('net','coreclr.dll'), @('winui','Microsoft.ui.xaml.dll'), @('sdk','Microsoft.Windows.SDK.NET.dll'))) {
     $dll = Join-Path $installDir $pair[1]
     $ver = if (Test-Path $dll) { ([Diagnostics.FileVersionInfo]::GetVersionInfo($dll).FileVersion.Split(' ')[0]).Replace(',', '.') } else { 'MISSING' }

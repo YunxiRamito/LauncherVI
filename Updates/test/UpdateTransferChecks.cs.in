@@ -133,9 +133,13 @@ namespace LauncherVI
         private static async Task CheckPackageSelectionAsync(string staging, UpdateRelease release, byte[] contents)
         {
             foreach (var mode in new[] { "cancel", "obsolete", "busy", "offline", "reuse", "changed",
-                "replace", "download", "disconnect", "withdraw" })
+                "replace", "download", "disconnect", "withdraw", "busy-during-check", "network-during-check", "cancel-during-check" })
             {
                 using var network = new CancellationTokenSource();
+                using var replacementNetwork = new CancellationTokenSource();
+                using var operation = new CancellationTokenSource();
+                if (mode == "cancel") operation.Cancel();
+                bool busy = mode == "busy", switched = false;
                 if (mode is "offline" or "reuse") network.Cancel();
                 string zip = Path.Combine(staging, $"{Guid.NewGuid():N}-{release.PackageFile}");
                 bool reuse = mode is "reuse" or "changed" or "replace";
@@ -145,9 +149,17 @@ namespace LauncherVI
                 bool active = mode != "obsolete";
                 try
                 {
-                    var result = await UpdateInstall.SelectAsync(release, new CancellationToken(mode == "cancel"),
-                        () => active, () => mode == "busy", () => { if (mode == "withdraw") active = false; },
-                        () => stopped++, () => staged, () => cleared++, () => network.Token, () => staging,
+                    var result = await UpdateInstall.SelectAsync(release, operation.Token,
+                        () => active, () => busy, async (selectedRelease, cancellation) =>
+                        {
+                            Check(ReferenceEquals(selectedRelease, release) && cancellation == operation.Token, "runtime check ownership");
+                            await Task.Yield();
+                            if (mode == "withdraw") active = false;
+                            if (mode == "busy-during-check") busy = true;
+                            if (mode == "network-during-check") switched = true;
+                            if (mode == "cancel-during-check") operation.Cancel();
+                        },
+                        () => stopped++, () => staged, () => cleared++, () => switched ? replacementNetwork.Token : network.Token, () => staging,
                         _ =>
                         {
                             downloads++;
@@ -165,14 +177,15 @@ namespace LauncherVI
                         });
                     Check(result == (mode switch
                     {
-                        "busy" => UpdateInstall.Result.Busy,
+                        "busy" or "busy-during-check" => UpdateInstall.Result.Busy,
                         "offline" => UpdateInstall.Result.Offline,
                         "download" or "reuse" => UpdateInstall.Result.Started,
                         _ => UpdateInstall.Result.Stale
                     }), $"selection result {mode}");
                 }
                 catch (UpdatePackageChangedException) when (mode is "changed" or "replace") { }
-                Check(stopped == (mode is "cancel" or "obsolete" or "busy" or "withdraw" ? 0 : 1) &&
+                Check(stopped == (mode is "cancel" or "obsolete" or "busy" or "withdraw" or
+                    "busy-during-check" or "network-during-check" or "cancel-during-check" ? 0 : 1) &&
                     cleared == (mode == "changed" ? 1 : 0) && installs == (reuse || mode == "download" ? 1 : 0) &&
                     downloads == (mode is "download" or "disconnect" ? 1 : 0) &&
                     File.Exists(zip) == (reuse || mode == "download"), $"selection side effects {mode}");
@@ -187,7 +200,7 @@ namespace LauncherVI
                 bool handoff = false;
                 var helper = new MemoryStream();
                 var result = await UpdateInstall.SelectAsync(release, default, () => true, () => false,
-                    () => { }, () => { }, () => staged, () => throw new Exception("replacement cleared"),
+                    (_, _) => Task.CompletedTask, () => { }, () => staged, () => throw new Exception("replacement cleared"),
                     () => new CancellationToken(true), () => staging, _ => throw new Exception("unexpected download"),
                     selected =>
                     {
@@ -478,7 +491,8 @@ namespace LauncherVI
                 catch (IOException error) when (reason == "exception" && error.Message == "predicate") { }
                 Check(!File.Exists(zip) && File.Exists(unrelated), $"wrong cleanup after {reason}");
             }
-            foreach (var mode in new[] { "success", "display", "cancel", "reenter", "stale", "network", "swapped", "failure", "replace" })
+            foreach (var mode in new[] { "success", "display", "cancel", "reenter", "stale", "network", "swapped", "failure", "replace",
+                "busy-during-check", "network-during-check", "cancel-during-check", "bad-runtime" })
             {
                 bool success = mode is "success" or "display";
                 Action<int>? delayed = null;
@@ -493,6 +507,15 @@ namespace LauncherVI
                 bool sessionChanged = false;
                 await BackgroundUpdate.RunAsync(operation, release, default,
                     () => sessionChanged ? sessionReplacement.Token : OnlineOperation.SessionToken, () => true, () => eligible,
+                    async (selectedRelease, token) =>
+                    {
+                        Check(ReferenceEquals(selectedRelease, release) && !token.IsCancellationRequested, "background check ownership");
+                        await Task.Yield();
+                        if (mode == "busy-during-check") eligible = false;
+                        if (mode == "network-during-check") sessionChanged = true;
+                        if (mode == "cancel-during-check") operation.Stop();
+                        if (mode == "bad-runtime") throw new UpdateRuntimeChangedException("other", release.Runtime);
+                    },
                     (_, progress) =>
                     {
                         delayed = progress;
@@ -523,10 +546,12 @@ namespace LauncherVI
                     _ => { if (mode == "display") throw new InvalidOperationException(); },
                     _ => displayErrors++, _ => failed++, () => { Check(!operation.Busy, "resume while busy"); resumed++; });
                 delayed?.Invoke(98);
-                Check(started == (mode == "reenter" ? 0 : 1) && accepted == (success ? 1 : 0)
-                    && failed == (mode == "failure" ? 1 : 0) && displayErrors == (mode == "display" ? 4 : 0) && File.Exists(zip) == (success),
+                bool skipped = mode is "reenter" or "busy-during-check" or "network-during-check" or "cancel-during-check" or "bad-runtime";
+                Check(started == (skipped ? 0 : 1) && accepted == (success ? 1 : 0)
+                    && failed == (mode is "failure" or "bad-runtime" ? 1 : 0) && displayErrors == (mode == "display" ? 4 : 0) && File.Exists(zip) == success,
                     $"background ownership {mode}");
                 Check(mode == "replace" ? operation.End(successor) && resumed == 0 && states.Count == 1 :
+                    mode == "cancel-during-check" ? !operation.Busy && resumed == 0 && states.Count == 1 :
                     !operation.Busy && resumed == 1 && states.Count == (success ? 3 : 2) &&
                     states.Last() == (success ? UpdateUiActivity.ReadyToInstall : UpdateUiActivity.Available),
                     $"background completion {mode}");
