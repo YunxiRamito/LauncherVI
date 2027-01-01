@@ -100,7 +100,7 @@ public sealed partial class MainWindow
         void Report(string caption, double? overall, double? measured = null) =>
             DispatcherQueue.TryEnqueue(() =>
             {
-                if (!_closed && gameGeneration == _stageGeneration)
+                if (!_closed && gameGeneration == _stageGeneration && Sessions.Active?.PreparationClose is null)
                     SetGameLaunchLoadingStatus(caption, _inlineLaunchLoading ? measured : overall);
             });
 
@@ -513,6 +513,30 @@ public sealed partial class MainWindow
                         _modules.GameLaunch.Token);
                     int gameGeneration = _stageGeneration;
                     var startupProgress = new GameStartupProgress(ShaderBandEnd, TimeProvider.System, repo, _text.Language);
+                    int? audioPercent = null;
+                    bool PresentAudio(int? percent)
+                    {
+                        if (!CanContinueGameExit(launchGeneration) || gameGeneration != _stageGeneration ||
+                            _returningFromLaunchLoading || !Root.IsLoaded) return false;
+                        bool visible = !_hiddenInTray && AppWindow.IsVisible && !IsWindowMinimized() &&
+                            (_launchLoadingScreenOpen ? ThemePlayback.IsOpen :
+                                _inlineLaunchLoading && !PreferencesPane.IsOpen && !_overlayPanelsOpen &&
+                                LaunchProgressCard.Visibility == Visibility.Visible &&
+                                _buttonInstallAction is null && _unifiedDownloadDepth == 0);
+                        if (!visible) percent = null;
+                        if (audioPercent == percent) return visible;
+                        audioPercent = percent;
+                        // CNF reports scanning as 0–900 and conversion as 900–1000.
+                        SetGameLaunchLoadingStatus(percent switch
+                        {
+                            null => _text.Get("launchStarting"),
+                            < 90 => GameText("首次启动，正在扫描游戏音频", "首次啟動，正在掃描遊戲音訊",
+                                "Scanning game audio for first launch", "初回起動用のゲーム音声を確認中"),
+                            _ => GameText("首次启动，正在转换游戏音频", "首次啟動，正在轉換遊戲音訊",
+                                "Converting game audio for first launch", "初回起動用のゲーム音声を変換中")
+                        }, percent);
+                        return visible;
+                    }
                     var dispatcher = DispatcherQueue;
                     var view = new GameRunView(
                         () => dispatcher.TryEnqueue(() => ConfirmGameSafeMode(reportAttempt.Settings)),
@@ -521,7 +545,7 @@ public sealed partial class MainWindow
                         {
                             SetLaunchHint(_text.Get("launchRunning"));
                             MinimizeToTaskbarForGame();
-                        });
+                        }, PresentAudio);
                     var reporting = new GameRunReporting(consent.Current,
                         feedback => ShowScoutCaptureFeedbackAsync(feedback, launchGeneration, consent),
                         action => dispatcher.TryEnqueue(action.Invoke),
@@ -1054,8 +1078,11 @@ public sealed partial class MainWindow
         {
             await exit.WatchAsync(attempt, plan, repo, larpOutput, larpGpu, retried, sampling, benchmarkFpsObserver,
             exitedBeforeWindow, runVersion, runContract, runPortDir, recoveryCapture,
-            (run, version) => RecordPersonalRun(attempt, repo, version, run.Evidence.Code, run.Evidence.Seconds,
-                run.Evidence.Ended, run.Forced, exitedBeforeWindow),
+            (run, version) => exitedBeforeWindow && run.Evidence.Code == 0 &&
+                plan is not null && CnfStartupObserver.Matches(repo, plan.Exe)
+                ? Task.CompletedTask
+                : RecordPersonalRun(attempt, repo, version, run.Evidence.Code, run.Evidence.Seconds,
+                    run.Evidence.Ended, run.Forced, exitedBeforeWindow),
             multiplayer ? null : (retry, version) => RestartGameAsync(retry, repo, larpGpu, runPortDir, version, runContract, cloud),
             new GameExitActions(() => _settingsSession.Current.Launch.ExitAfterGame, ExitFromTray,
                 pairedScout?.Closed ?? Task.CompletedTask,

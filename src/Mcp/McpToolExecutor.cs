@@ -1743,23 +1743,16 @@ internal sealed partial class McpToolExecutor(SaveAccess saves, LauncherJobManag
             label = rawLabel.Trim();
         }
 
-        string? savesDir = null;
+        string? requestedRepo = null;
         if (TryGetString(args, "repoId", out string? repoId) && !string.IsNullOrWhiteSpace(repoId))
         {
             if (!LauncherProtocol.IsSafeRepoId(repoId.Trim()))
                 return McpToolResult.Fail("invalid_repo_id", $"Invalid repoId '{repoId}'.");
-            savesDir = LauncherSaves.ResolveSavesDirFor(settings, repoId.Trim());
+            requestedRepo = repoId.Trim();
         }
 
-        var backup = await LauncherSaves.RunArchiveAsync(saves, () =>
-        {
-            cancellation.ThrowIfCancellationRequested();
-            return LauncherSaves.Backup(settings, savesDir, label, beforePublish: () =>
-            {
-                cancellation.ThrowIfCancellationRequested();
-                return null;
-            });
-        }).ConfigureAwait(false);
+        var backup = await LauncherSaves.RunArchiveAsync(saves,
+            () => McpSaveTools.Backup(settings, requestedRepo, label, cancellation)).ConfigureAwait(false);
         if (backup.FailureOperation == "SaveBusy")
             return McpToolResult.Fail("game_running_or_busy", "Close the game and finish any ongoing save operation first.");
         if (!backup.Ok)
@@ -1872,9 +1865,11 @@ internal sealed partial class McpToolExecutor(SaveAccess saves, LauncherJobManag
         int repoModsCount = LauncherWorkshopRegistry.Default().Load()
             .Count(r => string.Equals(r.TargetRepo, repoId, StringComparison.OrdinalIgnoreCase));
         string savesDir = LauncherSaves.ResolveSavesDirFor(settings, repoId);
-        int saveSlotCount = !string.IsNullOrWhiteSpace(savesDir) && Directory.Exists(savesDir)
-            ? LauncherSaves.ListSlots(savesDir).Count
-            : 0;
+        int saveSlotCount = 0;
+        if (!string.IsNullOrWhiteSpace(savesDir) && Directory.Exists(savesDir))
+            saveSlotCount = LauncherSaves.IsCnf(repoId)
+                ? LauncherSaves.ReadCnfChoices(savesDir).Slots.Count
+                : LauncherSaves.ListSlots(savesDir).Count;
 
         string warning = "MCP never deletes repositories directly. The user must confirm deletion in Launcher VI. Check the launcher for the dialog.";
         if (repoModsCount > 0 || saveSlotCount > 0)
