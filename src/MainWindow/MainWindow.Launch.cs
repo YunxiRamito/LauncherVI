@@ -491,7 +491,7 @@ public sealed partial class MainWindow
                         () => string.Equals(_settingsSession.Current.Telemetry.ConsentState, "accepted", StringComparison.OrdinalIgnoreCase),
                         _modules.GameLaunch.Token);
                     int gameGeneration = _stageGeneration;
-                    var startupProgress = new GameStartupProgress(ShaderBandEnd, TimeProvider.System);
+                    var startupProgress = new GameStartupProgress(ShaderBandEnd, TimeProvider.System, repo, _text.Language);
                     var dispatcher = DispatcherQueue;
                     var view = new GameRunView(
                         () => dispatcher.TryEnqueue(() => ConfirmGameSafeMode(reportAttempt.Settings)),
@@ -664,6 +664,11 @@ public sealed partial class MainWindow
 
     private string PresentShaderProgress(PrecompileProgress value)
     {
+        if (value.Weighted)
+        {
+            UpdateStageCaption(value.Note, value.Percent);
+            return value.Note;
+        }
         // 着色器计数（N shaders in the cache）优先：它才是端口真正在推进的那个数。
         // 管线阶段优先：着色器翻译完之后，才是这段几万条管线的活。
         string text;

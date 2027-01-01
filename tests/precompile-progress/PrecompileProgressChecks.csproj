@@ -14,5 +14,7 @@
     <Compile Include="../../src/Engine/LauncherProcess.cs" Link="LauncherProcess.cs" />
     <Compile Include="../../src/Engine/LauncherPrecompile.Process.cs" Link="LauncherPrecompile.Process.cs" />
     <Compile Include="../../src/Engine/LauncherPrecompileParsing.cs" Link="LauncherPrecompileParsing.cs" />
+    <Compile Include="../../src/Engine/EngineHookProgress.cs" />
+    <Compile Include="../../src/Engine/PrecompileText.cs" />
   </ItemGroup>
 </Project>

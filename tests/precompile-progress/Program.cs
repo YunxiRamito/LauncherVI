@@ -1,6 +1,15 @@
 using LauncherVI.Engine;
 using System.Diagnostics;
 
+if (args is ["--enginehook-stop"])
+{
+    Console.WriteLine("textures store walk: 100 / 200");
+    Console.Error.WriteLine("INFO [boot] settings: 99 / 100");
+    Console.WriteLine("preparation stopped; the next launch resumes where it left off");
+    Console.WriteLine("prewarm done in 1.0 s");
+    return 0;
+}
+
 if (args is ["--dual-output"])
 {
     for (int i = 0; i < 128; i++)
@@ -42,6 +51,20 @@ foreach (bool cancelJob in new[] { false, true })
 string exe = Environment.ProcessPath!;
 string[] probeArgs = Path.GetFileNameWithoutExtension(exe).Equals("dotnet", StringComparison.OrdinalIgnoreCase)
     ? [typeof(Program).Assembly.Location, "--dual-output"] : ["--dual-output"];
+string[] stopArgs = [.. probeArgs[..^1], "--enginehook-stop"];
+using (var child = new Process { StartInfo = LauncherProcess.StartInfo(exe, stopArgs) })
+using (var budget = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
+{
+    var stream = new EngineHookProgress();
+    var receipts = new List<double>();
+    await LauncherPrecompile.RunProcessAsync(new LauncherJob("precompile", "EngineHook"), child, line =>
+    {
+        if (line is not null && stream.Read(line) is { } stage) receipts.Add(stage.Percent);
+    }, budget.Token);
+    Check("EngineHook 窗口中止优先于退出码 0 和迟到的完成行",
+        stream.Cancelled && child.ExitCode == 0 && receipts is [40], $"exit={child.ExitCode}, stages={receipts.Count}");
+}
+
 using (var child = new Process { StartInfo = LauncherProcess.StartInfo(exe, probeArgs) })
 using (var budget = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
 {
@@ -230,37 +253,107 @@ Check("VODKA 缺少 LARP_GAME_DIR 翻译为人话提示",
     LauncherPrecompileParsing.DescribeExitFailure(1, ["Error: no paths given and LARP_GAME_DIR is not set"]).Contains("LARP_GAME_DIR"),
     "LARP_GAME_DIR");
 
-// EngineHook prewarm 四阶段日志与计数匹配
-var ehPiecesCheck = LauncherPrecompileParsing.ParseProgress("pieces           checking update.rpf (1/12)");
-Check("EngineHook pieces checking 解析为阶段 1 进度", ehPiecesCheck is { Percent: > 0 and < 15 } && ehPiecesCheck.Value.Note.Contains("1/4"), $"got={ehPiecesCheck}");
-var ehPiecesItem = LauncherPrecompileParsing.ParseProgress("pieces           update.rpf (2/12): 600 / 1200");
-var ehPiecesCounts = LauncherPrecompileParsing.ParseCounts("pieces           update.rpf (2/12): 600 / 1200");
-Check("EngineHook pieces 进度在 0–15% 且准确加权", ehPiecesItem is { Percent: > 1.5 and < 2.5 } && ehPiecesCounts is { Current: 600, Total: 1200 }, $"got={ehPiecesItem}, counts={ehPiecesCounts}");
-Check("EngineHook pieces 完成映射为 15%", LauncherPrecompileParsing.ParseProgress("pieces         converted for these archives") is { Percent: 15 }, "15%");
+        // EngineHook prewarm 四阶段日志与计数匹配（覆盖 EngineHook 3.3 实机 stdout 与源码全部阶段行）
+        Check("EngineHook prewarm device on 识别为阶段 1",
+            LauncherPrecompileParsing.ParseProgress("prewarm        device on AMD Radeon RX 7900 XTX (vendor 1002)") is { Percent: > 0 and < 5 },
+            "device on");
+        Check("EngineHook pieces checking 无计数行识别为阶段 1",
+            LauncherPrecompileParsing.ParseProgress("pieces         checking what there is to convert in the archives (once; later boots skip this)") is { Percent: > 0 and < 5 },
+            "pieces checking");
+        var ehPiecesCheck = LauncherPrecompileParsing.ParseProgress("pieces           checking update.rpf (1/12)");
+        Check("EngineHook pieces checking 解析为阶段 1 进度", ehPiecesCheck is { Percent: > 0 and < 15 } && ehPiecesCheck.Value.Note.Contains("1/4"), $"got={ehPiecesCheck}");
+        var ehPiecesItem = LauncherPrecompileParsing.ParseProgress("pieces           update.rpf (2/12): 600 / 1200");
+        var ehPiecesCounts = LauncherPrecompileParsing.ParseCounts("pieces           update.rpf (2/12): 600 / 1200");
+        Check("EngineHook pieces 进度在 0–15% 且准确加权", ehPiecesItem is { Percent: > 1.5 and < 2.5 } && ehPiecesCounts is { Current: 600, Total: 1200 }, $"got={ehPiecesItem}, counts={ehPiecesCounts}");
+        Check("EngineHook pieces compacting 保持在 15% 且不误判为计数",
+            LauncherPrecompileParsing.ParseProgress("pieces           compacting: 120 / 4096 MiB") is { Percent: 15 } pComp
+            && pComp.Note.Contains("整理归档缓存空间")
+            && LauncherPrecompileParsing.ParseCounts("pieces           compacting: 120 / 4096 MiB") is null,
+            "pieces compacting");
+        Check("EngineHook pieces 完成映射为 15%", LauncherPrecompileParsing.ParseProgress("pieces         converted for these archives") is { Percent: 15 }, "15%");
 
-var ehTexItem = LauncherPrecompileParsing.ParseProgress("textures         x64a.rpf: 4250 / 8500");
-var ehTexCounts = LauncherPrecompileParsing.ParseCounts("textures         x64a.rpf: 4250 / 8500");
-Check("EngineHook textures 进度在 15–65%（50% 处应为 40%）", ehTexItem is { Percent: 40 } && ehTexCounts is { Current: 4250, Total: 8500 }, $"got={ehTexItem}, counts={ehTexCounts}");
-Check("EngineHook textures 完成映射为 65%", LauncherPrecompileParsing.ParseProgress("textures       done in 42.3 s") is { Percent: 65 }, "65%");
+        var ehDryWalk = LauncherPrecompileParsing.ParseProgress("prewarm          store walk: 178550 / 357115");
+        var ehDryCounts = LauncherPrecompileParsing.ParseCounts("prewarm          store walk: 178550 / 357115");
+        Check("EngineHook 实机 dry-run store walk 进度映射在 15–65%",
+            ehDryWalk is { Percent: > 39 and < 41 } && ehDryCounts is { Current: 178550, Total: 357115 },
+            $"got={ehDryWalk}, counts={ehDryCounts}");
+        var ehTexWalk = LauncherPrecompileParsing.ParseProgress("textures         store walk: 4250 / 8500");
+        var ehTexCounts = LauncherPrecompileParsing.ParseCounts("textures         store walk: 4250 / 8500");
+        Check("EngineHook textures store walk 进度在 15–65%（50% 处应为 40%）且中文化来源名",
+            ehTexWalk is { Percent: 40 } && ehTexWalk.Value.Note.Contains("流式纹理库") && ehTexCounts is { Current: 4250, Total: 8500 },
+            $"got={ehTexWalk}, counts={ehTexCounts}");
+        Check("EngineHook textures compacting 保持在 65% 且不退回 15%",
+            LauncherPrecompileParsing.ParseProgress("textures         compacting: 512 / 8192 MiB") is { Percent: 65 } tComp
+            && tComp.Note.Contains("整理纹理缓存空间")
+            && LauncherPrecompileParsing.ParseCounts("textures         compacting: 512 / 8192 MiB") is null,
+            "textures compacting");
+        Check("EngineHook textures stores walked 汇总映射为 64%",
+            LauncherPrecompileParsing.ParseProgress("textures       57 stores walked (0 unchanged, not walked), 357115 pages") is { Percent: 64 },
+            "64%");
+        Check("EngineHook textures 完成映射为 65%", LauncherPrecompileParsing.ParseProgress("textures       done in 42.3 s") is { Percent: 65 }, "65%");
 
-var ehShItem = LauncherPrecompileParsing.ParseProgress("shaders          dxil: 9000 / 18000");
-var ehShCounts = LauncherPrecompileParsing.ParseCounts("shaders          dxil: 9000 / 18000");
-Check("EngineHook shaders 进度在 65–85%（50% 处应为 75%）", ehShItem is { Percent: 75 } && ehShCounts is { Current: 9000, Total: 18000 }, $"got={ehShItem}, counts={ehShCounts}");
-Check("EngineHook shaders 完成映射为 85%", LauncherPrecompileParsing.ParseProgress("shaders        precompiled for this image and translator") is { Percent: 85 }, "85%");
+        var ehShItem = LauncherPrecompileParsing.ParseProgress("shaders          dxil: 9000 / 18000");
+        var ehShCounts = LauncherPrecompileParsing.ParseCounts("shaders          dxil: 9000 / 18000");
+        Check("EngineHook shaders 进度在 65–85%（50% 处应为 75%）", ehShItem is { Percent: 75 } && ehShCounts is { Current: 9000, Total: 18000 }, $"got={ehShItem}, counts={ehShCounts}");
+        Check("EngineHook shaders 完成映射为 85%", LauncherPrecompileParsing.ParseProgress("shaders        precompiled for this image and translator") is { Percent: 85 }, "85%");
 
-var ehPipeItem = LauncherPrecompileParsing.ParseProgress("pipelines        7250 / 14500");
-var ehPipeCounts = LauncherPrecompileParsing.ParseCounts("pipelines        7250 / 14500");
-Check("EngineHook pipelines 进度在 85–99%（50% 处应为 92%）", ehPipeItem is { Percent: 92 } && ehPipeCounts is { Current: 7250, Total: 14500 }, $"got={ehPipeItem}, counts={ehPipeCounts}");
-Check("EngineHook prewarm pipelines 汇总映射为 99%", LauncherPrecompileParsing.ParseProgress("prewarm        pipelines: 14500 listed, 1200 created, 13300 cached") is { Percent: 99 }, "99%");
+        var ehPipeItem = LauncherPrecompileParsing.ParseProgress("pipelines        7250 / 14500");
+        var ehPipeCounts = LauncherPrecompileParsing.ParseCounts("pipelines        7250 / 14500");
+        Check("EngineHook pipelines 进度在 85–99%（50% 处应为 92%）", ehPipeItem is { Percent: 92 } && ehPipeCounts is { Current: 7250, Total: 14500 }, $"got={ehPipeItem}, counts={ehPipeCounts}");
+        Check("EngineHook prewarm pipelines 汇总映射为 99%", LauncherPrecompileParsing.ParseProgress("prewarm        pipelines: 14500 listed, 1200 created, 13300 cached") is { Percent: 99 }, "99%");
+        Check("EngineHook prewarm done in 映射为 99.5%",
+            LauncherPrecompileParsing.ParseProgress("prewarm        done in 104.7 s (pieces 1.0 s, textures 80.0 s, shaders 10.0 s, pipelines 13.7 s)") is { Percent: 99.5 },
+            "99.5%");
 
-// EngineHook 典型退出报错人话翻译
-Check("EngineHook ENGINEHOOK_DATA_DIR 报错翻译", LauncherPrecompileParsing.DescribeExitFailure(1, ["Error: ENGINEHOOK_DATA_DIR is no longer read: ENGINEHOOK_HOME names the whole data folder"]).Contains("ENGINEHOOK_HOME"), "ENGINEHOOK_DATA_DIR");
-Check("EngineHook data-folder-in-game-folder 报错翻译", LauncherPrecompileParsing.DescribeExitFailure(1, ["[data-folder-in-game-folder] cannot nest"]).Contains("游戏目录内"), "data-folder-in-game-folder");
-Check("EngineHook ags-library-missing 报错翻译", LauncherPrecompileParsing.DescribeExitFailure(1, ["[ags-library-missing] amd_ags_x64.dll"]).Contains("amd_ags_x64.dll"), "ags-library-missing");
-Check("EngineHook ags-device-not-amd 报错翻译", LauncherPrecompileParsing.DescribeExitFailure(1, ["[ags-device-not-amd]"]).Contains("AMD"), "ags-device-not-amd");
-Check("EngineHook gpu-upload-required 报错翻译", LauncherPrecompileParsing.DescribeExitFailure(1, ["[gpu-upload-required]"]).Contains("Resizable BAR"), "gpu-upload-required");
-Check("EngineHook prewarm-driver-cache-new 报错翻译", LauncherPrecompileParsing.DescribeExitFailure(1, ["[prewarm-driver-cache-new]"]).Contains("驱动着色器缓存"), "prewarm-driver-cache-new");
-Check("EngineHook 磁盘空间不足报错翻译", LauncherPrecompileParsing.DescribeExitFailure(1, ["Error: No space left on device (os error 112)"]).Contains("200 GB"), "os error 112");
+        // EngineHook 中途停止（退出码 0）识别
+        Check("EngineHook 各阶段 cancelled (stopped) 均识别为中途取消",
+            LauncherPrecompileParsing.IsEngineHookCancelled("pieces         conversion cancelled (stopped); the next launch resumes where it left off")
+            && LauncherPrecompileParsing.IsEngineHookCancelled("textures       conversion cancelled (stopped); the next launch resumes where it left off")
+            && LauncherPrecompileParsing.IsEngineHookCancelled("shaders        translation cancelled (stopped); the next launch resumes where it left off")
+            && LauncherPrecompileParsing.IsEngineHookCancelled("pipelines      cancelled (stopped); the next launch resumes where it left off")
+            && LauncherPrecompileParsing.IsEngineHookCancelled("preparation    stopped; the next launch resumes where it left off")
+            && !LauncherPrecompileParsing.IsEngineHookCancelled("textures       done in 42.3 s"),
+            "cancelled (stopped)");
+
+        // EngineHook 典型退出报错人话翻译（含实机退出码 101 STRICT STOP 与 Not enough disk space）
+        Check("EngineHook ENGINEHOOK_DATA_DIR 报错翻译", LauncherPrecompileParsing.DescribeExitFailure(1, ["Error: ENGINEHOOK_DATA_DIR is no longer read: ENGINEHOOK_HOME names the whole data folder"]).Contains("ENGINEHOOK_HOME"), "ENGINEHOOK_DATA_DIR");
+        Check("EngineHook data-folder-in-game-folder 报错翻译", LauncherPrecompileParsing.DescribeExitFailure(1, ["[data-folder-in-game-folder] cannot nest"]).Contains("游戏目录内"), "data-folder-in-game-folder");
+        Check("EngineHook ags-library-missing 报错翻译", LauncherPrecompileParsing.DescribeExitFailure(1, ["[ags-library-missing] amd_ags_x64.dll"]).Contains("amd_ags_x64.dll"), "ags-library-missing");
+        Check("EngineHook 实机退出码 101 standard-device-not-amd 报错翻译",
+            LauncherPrecompileParsing.DescribeExitFailure(101, ["0.370 #000004 [stop] STRICT STOP seam=create/device refusal=standard-device-not-amd error=unsupported-shape"]).Contains("AMD"),
+            "101 standard-device-not-amd");
+        Check("EngineHook ags-device-not-amd 报错翻译", LauncherPrecompileParsing.DescribeExitFailure(101, ["STRICT STOP seam=create/device refusal=ags-device-not-amd"]).Contains("AMD"), "ags-device-not-amd");
+        Check("EngineHook gpu-upload-required 报错翻译", LauncherPrecompileParsing.DescribeExitFailure(101, ["[gpu-upload-required]"]).Contains("Resizable BAR"), "gpu-upload-required");
+        Check("EngineHook prewarm-driver-cache-new 报错翻译", LauncherPrecompileParsing.DescribeExitFailure(1, ["Error: prewarm-driver-cache-new: nearly all pipelines are new"]).Contains("驱动着色器缓存"), "prewarm-driver-cache-new");
+        Check("EngineHook Not enough disk space 报错翻译",
+            LauncherPrecompileParsing.DescribeExitFailure(1, ["pieces         Not enough disk space: converting the game's files needs about 180.0 GB free on the cache's drive, which has 78.9 GB free."]).Contains("200 GB"),
+            "Not enough disk space");
+        Check("EngineHook os error 112 报错翻译", LauncherPrecompileParsing.DescribeExitFailure(1, ["Error: No space left on device (os error 112)"]).Contains("200 GB"), "os error 112");
+foreach (var (language, stage, texture, disk, graphics) in new[]
+{
+    ("zh-CN", "阶段", "流式纹理库", "磁盘空间不足", "显卡"),
+    ("zh-Hant", "階段", "串流紋理庫", "磁碟空間不足", "顯示卡"),
+    ("en", "Stage", "Texture store", "cache drive", "graphics card"),
+    ("ja", "ステージ", "テクスチャストア", "空き容量", "グラフィックカード")
+})
+{
+    var words = new PrecompileText(language);
+    var stream = new EngineHookProgress(words);
+    var archive = stream.Read("pieces checking archive.rpf (1/5)");
+    var textures = stream.Read("textures store walk: 1 / 2");
+    var shaders = stream.Read("shaders pixel forms: 1 / 2");
+    var pipelines = stream.Read("pipelines 1 / 2");
+    Check("EngineHook 四阶段使用本轮语言",
+        archive?.Note.StartsWith(stage + " 1/4") == true && textures?.Note.StartsWith(stage + " 2/4") == true &&
+        textures?.Note.Contains(texture) == true && shaders?.Note.StartsWith(stage + " 3/4") == true &&
+        pipelines?.Note.StartsWith(stage + " 4/4") == true && pipelines?.Percent == 92, language);
+    string Failure(string receipt) => LauncherPrecompileParsing.DescribeExitFailure(101, [receipt], words);
+    Check("EngineHook 错误指引使用本轮语言", Failure("Not enough disk space:").Contains(disk) &&
+        Failure("STRICT STOP refusal=standard-device-not-amd").Contains(graphics) &&
+        Failure("driver-cache-over-index").Contains("driver-cache-over-index") &&
+        Failure("STRICT STOP").Contains("STRICT STOP"), language);
+}
+
 // Suspect 离线 precompile 与 SUSPECT_PRELOAD=1 输出解析
 string suspectStepLine = "precompile: 420/12000 compiled, 420 made, 0 faulty, 12.3/s";
 var suspectPipe = LauncherPrecompileParsing.ParsePipelines(suspectStepLine);
