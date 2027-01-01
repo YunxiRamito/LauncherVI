@@ -63,7 +63,9 @@ public sealed partial class LauncherConsolePane : UserControl
     private bool _isClosing;
     private bool _loaded;
     private long _currentOffset;
-    private int _loadToken;
+    private bool _skippingLine;
+    private bool _pumping;
+    private CancellationTokenSource? _reading;
     private DateTime _previousAt;
     private DateTime _currentAt;
     private bool _previousTruncated;
@@ -139,11 +141,7 @@ public sealed partial class LauncherConsolePane : UserControl
             PaneSurface.Width = Math.Clamp(args.NewSize.Width - margin.Left - margin.Right, 0, 660);
             if (!_isOpen) PaneTranslation.X = ClosedOffset;
         };
-        Loaded += (_, _) =>
-        {
-            if (_isOpen)
-                StartPump();
-        };
+        Loaded += (_, _) => StartPump();
         Unloaded += (_, _) => StopPump();
     }
 
@@ -363,7 +361,6 @@ public sealed partial class LauncherConsolePane : UserControl
         Backdrop.Opacity = 0;
         PaneTranslation.X = ClosedOffset;
         StartPump();
-        BeginLoad();
         Animate(opening: true, _animationGeneration);
         if (!OutputScroller.Focus(FocusState.Programmatic))
             LevelPicker.Focus(FocusState.Programmatic);
@@ -387,6 +384,7 @@ public sealed partial class LauncherConsolePane : UserControl
         if (!_isOpen || _isClosing)
             return;
         _isClosing = true;
+        StopPump();
         AskAiConsoleButton.SetMotion(false);
         Animate(opening: false, ++_animationGeneration);
     }
@@ -459,8 +457,7 @@ public sealed partial class LauncherConsolePane : UserControl
         _isClosing = false;
         _activeStoryboard = null;
         Visibility = Visibility.Collapsed;
-        // 关闭只是停止观察：计时器要退掉，并释放已渲染的日志行控件，避免后台长期占用内存。
-        StopPump();
+        // 退出动画结束后释放已渲染的日志行控件。
         ReleaseRenderedContent();
         Dismissed?.Invoke(this, EventArgs.Empty);
         _returnFocus?.Focus(FocusState.Programmatic);
@@ -497,9 +494,12 @@ public sealed partial class LauncherConsolePane : UserControl
 
     private void StartPump()
     {
+        if (!_isOpen || _isClosing) return;
         _pumpTimer ??= CreatePumpTimer();
-        if (_isOpen && !_pumpTimer.IsRunning)
+        if (!_pumpTimer.IsRunning)
             _pumpTimer.Start();
+        if (_reading is null)
+            BeginLoad();
     }
 
     private DispatcherQueueTimer CreatePumpTimer()
@@ -507,11 +507,32 @@ public sealed partial class LauncherConsolePane : UserControl
         // 700ms 是一个折中：够「近实时」，又不会因为每帧读文件把 UI 线程拖住。
         var timer = DispatcherQueue.CreateTimer();
         timer.Interval = TimeSpan.FromMilliseconds(700);
-        timer.Tick += (_, _) => Pump();
+        timer.Tick += async (_, _) => await PumpAsync();
         return timer;
     }
 
-    private void StopPump() => _pumpTimer?.Stop();
+    private void StopPump()
+    {
+        _pumpTimer?.Stop();
+        CancelRead();
+    }
+
+    private void CancelRead()
+    {
+        _reading?.Cancel();
+        _reading?.Dispose();
+        _reading = null;
+        _pumping = false;
+    }
+
+    // 载入、追读与清屏共用同一代令牌；清屏重入、关闭或卸载后，旧结果全部失效。
+    private CancellationToken BeginRead()
+    {
+        CancelRead();
+        _loaded = false;
+        _reading = new CancellationTokenSource();
+        return _reading.Token;
+    }
 
     // ── 读取 ────────────────────────────────────────────────────────────────
 
@@ -521,45 +542,37 @@ public sealed partial class LauncherConsolePane : UserControl
     /// </summary>
     private void BeginLoad()
     {
-        _loadToken++;
-        _loaded = false;
+        var token = BeginRead();
         _hint = HintState.Loading;
         ApplyHint();
-        _ = LoadAsync(_loadToken);
+        _ = LoadAsync(token);
     }
 
-    private async Task LoadAsync(int token)
+    private async Task LoadAsync(CancellationToken token)
     {
         LauncherLogSessions? sessions = null;
-        long offset = 0;
         try
         {
-            int lines = MaxLinesPerSession;
-            int bytes = MaxBytesPerSession;
-            (sessions, offset) = await Task.Run(() =>
-            {
-                var result = LauncherLog.ReadSessions(lines, bytes);
-                return (result, FileLength(LauncherPaths.LogFile));
-            });
+            sessions = await Task.Run(() => LauncherLog.ReadSessions(MaxLinesPerSession, MaxBytesPerSession), token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             sessions = null;
         }
 
-        if (DispatcherQueue.HasThreadAccess)
-            ApplySessions(sessions, token, offset);
-        else
-            DispatcherQueue.TryEnqueue(() => ApplySessions(sessions, token, offset));
+        if (!token.IsCancellationRequested)
+            ApplySessions(sessions);
     }
 
-    private void ApplySessions(LauncherLogSessions? sessions, int token, long offset)
+    private void ApplySessions(LauncherLogSessions? sessions)
     {
-        if (token != _loadToken || !_isOpen || _isClosing)
-            return;
-
         _loaded = true;
-        _currentOffset = offset;
+        _currentOffset = sessions?.Current.EndOffset ?? 0;
+        _skippingLine = false;
         if (sessions is null)
         {
             _previousLines.Clear();
@@ -585,19 +598,6 @@ public sealed partial class LauncherConsolePane : UserControl
         LauncherLog.Write("console",
             $"日志面板载入完成：上次 {_previousLines.Count} 行 / 本次 {_currentLines.Count} 行" +
             $"（每会话上限 {MaxLinesPerSession} 行 · {MaxBytesPerSession / 1024} KB），耗时 {elapsed:0.0} ms");
-    }
-
-    private static long FileLength(string path)
-    {
-        try
-        {
-            var info = new FileInfo(path);
-            return info.Exists ? info.Length : 0;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            return 0;
-        }
     }
 
     // ── 渲染 ────────────────────────────────────────────────────────────────
@@ -743,58 +743,38 @@ public sealed partial class LauncherConsolePane : UserControl
     /// 只追本次会话新写的那一段字节。上限 64 KB / 次：端口输出爆发式刷行时，
     /// 这里读进来的每一行都要建一个 TextBlock，读多了这一帧就卡住了。
     /// </summary>
-    private void Pump()
+    private async Task PumpAsync()
     {
-        if (!_isOpen || _isClosing || !_loaded)
+        if (!_isOpen || _isClosing || !_loaded || _reading is null || _pumping)
             return;
         UpdateCancelState();
         // 选区可能正好跨过下一轮裁剪边界。暂不推进文件偏移，取消选择后补读。
         if (_selectedLine is not null) return;
 
+        var token = _reading.Token;
+        long offset = _currentOffset;
+        bool skipping = _skippingLine;
+        _pumping = true;
         try
         {
-            var info = new FileInfo(LauncherPaths.LogFile);
-            if (!info.Exists)
-                return;
-            if (info.Length < _currentOffset)
+            var result = await Task.Run(() => LauncherLog.ReadLiveChunk(offset, MaxBytesPerPump, skipping), token);
+            if (token.IsCancellationRequested || _selectedLine is not null) return;
+            if (result is not { } batch)
             {
                 // 文件被滚动或清空过（变短了），已有的行不再对应当前内容：整页重读。
                 BeginLoad();
                 return;
             }
-            if (info.Length == _currentOffset) return;
-
-            int take = (int)Math.Min(info.Length - _currentOffset, MaxBytesPerPump);
-            var buffer = new byte[take];
-            using (var stream = new FileStream(LauncherPaths.LogFile, FileMode.Open, FileAccess.Read,
-                       FileShare.ReadWrite | FileShare.Delete, 64 * 1024, FileOptions.SequentialScan))
+            _currentOffset += batch.Consumed;
+            _skippingLine = batch.Skipping;
+            if (batch.Skipping && !skipping && !_currentTruncated)
             {
-                stream.Seek(_currentOffset, SeekOrigin.Begin);
-                int read = 0;
-                while (read < take)
-                {
-                    int chunk = stream.Read(buffer, read, take - read);
-                    if (chunk <= 0)
-                        break;
-                    read += chunk;
-                }
-                take = read;
+                _currentTruncated = true;
+                UpdateSectionHeaders();
             }
-
-            string text = Encoding.UTF8.GetString(buffer, 0, take);
-            int lastNewline = text.LastIndexOf('\n');
-            if (lastNewline < 0)
-                return; // 这一行还没写完，下个周期接着读
-            string complete = text[..lastNewline];
-            _currentOffset += Encoding.UTF8.GetByteCount(text[..(lastNewline + 1)]);
-
+            if (batch.Lines.Count == 0) return;
             int oldCount = _currentLines.Count;
-            foreach (string raw in complete.Split('\n'))
-            {
-                string line = raw.TrimEnd('\r');
-                if (line.Length > 0) _currentLines.Add(line);
-            }
-            if (_currentLines.Count == oldCount) return;
+            _currentLines.AddRange(batch.Lines);
 
             // 缓存按原始行裁剪，控件只移除已渲染且过期的行。
             int excess = Math.Max(0, _currentLines.Count - MaxLinesPerSession);
@@ -812,9 +792,17 @@ public sealed partial class LauncherConsolePane : UserControl
             }
             RefreshOutput();
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // 新一代读取已接管，或面板已关闭。
+        }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             // 文件正被滚动/占用：下个周期再来。
+        }
+        finally
+        {
+            if (!token.IsCancellationRequested) _pumping = false;
         }
     }
 
@@ -861,25 +849,31 @@ public sealed partial class LauncherConsolePane : UserControl
         UpdateCancelState();
     }
 
-    private void ClearButton_Click(object sender, RoutedEventArgs args)
+    private async void ClearButton_Click(object sender, RoutedEventArgs args)
     {
+        if (!_isOpen || _isClosing || _reading is null) return;
         // 只清视图，不动日志文件本身：清屏是阅读动作，不该毁掉排查证据。
-        if (!_loaded)
-        {
-            _loadToken++;
-            _currentOffset = FileLength(LauncherPaths.LogFile);
-            _loaded = true;
-        }
-        _previousLines.Clear();
-        _currentLines.Clear();
-        _selectedLine = null;
-        PreviousBody.Children.Clear();
-        CurrentBody.Children.Clear();
+        // 选中文本时追读暂停，清屏也应跳过此时已积压的输出。
+        var token = BeginRead();
+        var capture = LauncherLog.CaptureClearCursorAsync(token);
+        ReleaseRenderedContent();
+        _currentAt = LauncherLog.SessionStartedAt;
+        _currentTruncated = false;
         ResetReadingPosition();
-        PreviousHeader.Visibility = Visibility.Collapsed;
-        CurrentHeader.Visibility = Visibility.Collapsed;
+        UpdateSectionHeaders();
         _hint = HintState.Cleared;
         ApplyHint();
+        try
+        {
+            var cursor = await capture;
+            if (token.IsCancellationRequested) return;
+            (_currentOffset, _skippingLine) = cursor;
+            _loaded = true;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // 再次清屏、卸载或关闭后，不恢复旧游标。
+        }
     }
 
     internal void OnShellPointerPressed(object sender, PointerRoutedEventArgs args)

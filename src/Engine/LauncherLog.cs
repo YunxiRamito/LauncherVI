@@ -4,8 +4,8 @@ using System.Text;
 
 namespace LauncherVI.Engine;
 
-/// <summary>日志面板要显示的一个会话：标题时间 + 尾部的行。</summary>
-internal sealed record LauncherLogSession(DateTime At, string Path, IReadOnlyList<string> Lines, bool Truncated);
+/// <summary>日志会话快照。EndOffset 是同一次读取中已处理的字节终点，追读从这里开始。</summary>
+internal sealed record LauncherLogSession(DateTime At, string Path, IReadOnlyList<string> Lines, bool Truncated, long EndOffset);
 
 /// <summary>「上次会话 + 本次会话」，日志面板的唯一数据源。</summary>
 internal sealed record LauncherLogSessions(LauncherLogSession Previous, LauncherLogSession Current);
@@ -65,10 +65,7 @@ internal static class LauncherLog
     private static int _failures;
     private static bool _selfCheckFailed;
     private static string _lastFailure = string.Empty;
-    private static string? _writerPath;
-    private static StreamWriter? _writer;
-    private static long _currentSessionBytes;
-    private static string? _writerDataDir;
+    private static LogWriter? _writer;
     private static Timer? _gameFlushTimer;
     private static bool _gameOutputPending;
 
@@ -159,33 +156,33 @@ internal static class LauncherLog
             {
                 EnsurePrepared();
                 string dataDir = LauncherPaths.DataDir;
-                string logPath = _writerPath is not null && _writerDataDir == dataDir
-                    ? _writerPath : LauncherPaths.LogFile;
+                var writer = _writer;
                 // 长跑会话（一次预编译能刷几十万行端口输出）中途也要封顶：用内存字节计数避免每行 stat。
-                if (_writer is null || !string.Equals(_writerPath, logPath, StringComparison.OrdinalIgnoreCase))
-                    OpenWriterLocked(logPath);
-                if (_currentSessionBytes > MaxSessionBytes)
+                if (writer is null || !string.Equals(writer.DataDir, dataDir, StringComparison.OrdinalIgnoreCase))
+                    writer = OpenWriterLocked(LauncherPaths.LogFile, dataDir);
+                if (writer.EndOffset > MaxSessionBytes)
                 {
                     CloseWriterLocked();
                     RollCurrentToHistory(SessionStartedAt);
-                    OpenWriterLocked(logPath);
+                    writer = OpenWriterLocked(writer.Path, dataDir);
                 }
-                _writerDataDir = dataDir;
                 Span<char> prefix = stackalloc char[128];
                 var now = DateTime.Now;
+                int prefixBytes;
                 if (prefix.TryWrite($"{now:yyyy-MM-dd HH:mm:ss.fff} [{LevelTag(level)}] [{area}] ", out int length))
                 {
-                    _writer!.Write(prefix[..length]);
-                    _currentSessionBytes += Utf8.GetByteCount(prefix[..length]);
+                    writer.Output.Write(prefix[..length]);
+                    prefixBytes = Utf8.GetByteCount(prefix[..length]);
                 }
                 else
                 {
                     string header = $"{now:yyyy-MM-dd HH:mm:ss.fff} [{LevelTag(level)}] [{area}] ";
-                    _writer!.Write(header);
-                    _currentSessionBytes += Utf8.GetByteCount(header);
+                    writer.Output.Write(header);
+                    prefixBytes = Utf8.GetByteCount(header);
                 }
-                _writer.WriteLine(message);
-                _currentSessionBytes += Utf8.GetByteCount(message.AsSpan()) + Environment.NewLine.Length;
+                writer.Output.WriteLine(message);
+                Volatile.Write(ref writer.EndOffset,
+                    writer.EndOffset + prefixBytes + Utf8.GetByteCount(message.AsSpan()) + Environment.NewLine.Length);
                 if (!gameOutput || message.Contains("error", StringComparison.OrdinalIgnoreCase)
                     || message.Contains("fatal", StringComparison.OrdinalIgnoreCase)
                     || message.Contains("panic", StringComparison.OrdinalIgnoreCase))
@@ -232,7 +229,7 @@ internal static class LauncherLog
     private static void FlushWriterLocked()
     {
         // Buffering a line is not yet proof that the storage is writable.
-        _writer!.Flush();
+        _writer!.Output.Flush();
         _gameOutputPending = false;
         _failures = 0;
         _selfCheckFailed = false;
@@ -290,10 +287,90 @@ internal static class LauncherLog
         return new LauncherLogSessions(previous, current);
     }
 
+    /// <summary>清屏只移动观察位置；若末尾正在写入一行，追读时跳过其余部分。</summary>
+    internal static Task<(long Offset, bool Skipping)> CaptureClearCursorAsync(CancellationToken cancellationToken = default)
+    {
+        string path = LauncherPaths.LogFile;
+        var writer = Volatile.Read(ref _writer);
+        if (writer is not null && string.Equals(writer.Path, path, StringComparison.OrdinalIgnoreCase))
+        {
+            long offset = Volatile.Read(ref writer.EndOffset);
+            if (offset > writer.StartOffset)
+            {
+                // 边界包含尚未刷盘的游戏输出。后台刷盘期间的新行仍在这个边界之后。
+                return Task.Run(() =>
+                {
+                    FlushGameOutput();
+                    return (offset, false);
+                }, cancellationToken);
+            }
+        }
+
+        return Task.Run(() =>
+        {
+            try
+            {
+                using var stream = OpenRead(path);
+                long length = stream.Length;
+                // 点击时还没有本次写入，后台探测前打开的写入器追加的内容都要保留。
+                var active = Volatile.Read(ref _writer);
+                if (active is not null && string.Equals(active.Path, path, StringComparison.OrdinalIgnoreCase))
+                    length = Math.Min(length, active.StartOffset);
+                if (length == 0) return (0L, false);
+                stream.Seek(length - 1, SeekOrigin.Begin);
+                return (length, stream.ReadByte() != '\n');
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                return (0L, false);
+            }
+        }, cancellationToken);
+    }
+
+    /// <summary>用同一句柄量长度和取数据。返回 null 表示文件已滚动，需要重新载入会话。</summary>
+    internal static (int Consumed, bool Skipping, IReadOnlyList<string> Lines)? ReadLiveChunk(
+        long offset, int maxBytes, bool skipping)
+    {
+        using var stream = OpenRead(LauncherPaths.LogFile);
+        long remaining = stream.Length - offset;
+        if (remaining < 0) return null;
+        if (remaining == 0) return (0, skipping, Array.Empty<string>());
+        var buffer = new byte[(int)Math.Min(remaining, maxBytes)];
+        stream.Position = offset;
+        stream.ReadExactly(buffer);
+        return ReadLiveChunk(buffer, maxBytes, skipping);
+    }
+
+    /// <summary>
+    /// 实时追读按原始字节推进。半行留到下次重读，避免切开 UTF-8 字符；若整个窗口都没有换行，
+    /// 这一行已超限，持续跳过到下一个 LF，不能把残片当成新日志显示。
+    /// </summary>
+    internal static (int Consumed, bool Skipping, IReadOnlyList<string> Lines) ReadLiveChunk(
+        ReadOnlySpan<byte> bytes, int maxBytes, bool skipping)
+    {
+        int consumed = 0;
+        var lines = new List<string>();
+        while (true)
+        {
+            int length = bytes[consumed..].IndexOf((byte)'\n');
+            if (length < 0) break;
+            if (!skipping)
+            {
+                var line = bytes.Slice(consumed, length).TrimEnd((byte)'\r');
+                if (!line.IsEmpty) lines.Add(Utf8.GetString(line));
+            }
+            consumed += length + 1;
+            skipping = false;
+        }
+        if (consumed == 0 && (skipping || bytes.Length == maxBytes))
+            return (bytes.Length, true, lines);
+        return (consumed, false, lines);
+    }
+
     private static LauncherLogSession ReadSession(string path, DateTime? knownAt, bool lastSegmentOnly,
         int maxLines, int maxBytes)
     {
-        var (text, windowTruncated) = ReadTailText(path, maxBytes);
+        var (text, windowTruncated, endOffset) = ReadTailText(path, maxBytes, live: !lastSegmentOnly);
 
         var lines = new List<string>();
         foreach (string raw in text.Split('\n'))
@@ -338,25 +415,27 @@ internal static class LauncherLog
             truncated = true;
         }
 
-        return new LauncherLogSession(at ?? DateTime.Now, path, lines, truncated);
+        return new LauncherLogSession(at ?? DateTime.Now, path, lines, truncated, endOffset);
     }
 
-    /// <summary>只读文件尾部的一段 UTF-8 文本，返回是否把开头截掉了。</summary>
-    private static (string Text, bool Truncated) ReadTailText(string path, int maxBytes)
+    /// <summary>只读文件尾部的一段 UTF-8 文本；正在写入的最后一行留给追读。</summary>
+    private static (string Text, bool Truncated, long EndOffset) ReadTailText(string path, int maxBytes, bool live)
     {
         try
         {
             if (!File.Exists(path) || maxBytes <= 0)
-                return (string.Empty, false);
+                return (string.Empty, false, 0);
 
             using var stream = OpenRead(path);
             long length = stream.Length;
             if (length == 0)
-                return (string.Empty, false);
+                return (string.Empty, false, 0);
 
             int take = (int)Math.Min(length, maxBytes);
             bool truncated = take < length;
-            stream.Seek(length - take, SeekOrigin.Begin);
+            // 窗口恰好落在行首时，前一个字节是 LF，首行要保留。
+            stream.Seek(length - take - (truncated ? 1 : 0), SeekOrigin.Begin);
+            bool splitFirstLine = truncated && stream.ReadByte() != '\n';
 
             var buffer = new byte[take];
             int read = 0;
@@ -368,18 +447,20 @@ internal static class LauncherLog
                 read += chunk;
             }
 
-            string text = Encoding.UTF8.GetString(buffer, 0, read);
-            if (truncated)
+            if (live)
+                read = buffer.AsSpan(0, read).LastIndexOf((byte)'\n') + 1;
+            int start = 0;
+            if (splitFirstLine)
             {
-                // 从中间切开的第一个字符可能是半个 UTF-8 序列，丢掉这一行残片。
-                int newline = text.IndexOf('\n');
-                text = newline >= 0 ? text[(newline + 1)..] : string.Empty;
+                // 先去掉跨界的行再解码，避免读入半个 UTF-8 字符。
+                int newline = buffer.AsSpan(0, read).IndexOf((byte)'\n');
+                start = newline >= 0 ? newline + 1 : read;
             }
-            return (text, truncated);
+            return (Utf8.GetString(buffer, start, read - start), truncated, length - take + read);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
         {
-            return (string.Empty, false);
+            return (string.Empty, false, 0);
         }
     }
 
@@ -398,7 +479,18 @@ internal static class LauncherLog
         DeleteStaleLegacyBackups();
     }
 
-    private static void OpenWriterLocked(string logPath)
+    // 清屏在点击时就要取得完整行的边界，不能在 UI 线程等待正在写盘的 Gate。
+    // 路径和计数属于同一个写入器；滚动或换目录后，旧读者仍只看到旧写入器的计数。
+    private sealed class LogWriter(string path, string dataDir, FileStream stream, long start)
+    {
+        internal string Path { get; } = path;
+        internal string DataDir { get; } = dataDir;
+        internal StreamWriter Output { get; } = new(stream, Utf8, 4096, leaveOpen: false);
+        internal long StartOffset { get; } = start;
+        internal long EndOffset = start;
+    }
+
+    private static LogWriter OpenWriterLocked(string logPath, string dataDir)
     {
         CloseWriterLocked();
         string? dir = Path.GetDirectoryName(logPath);
@@ -406,22 +498,27 @@ internal static class LauncherLog
             Directory.CreateDirectory(dir);
         var stream = new FileStream(logPath, FileMode.Append, FileAccess.Write,
             FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.SequentialScan);
-        _currentSessionBytes = stream.Length;
-        _writer = new StreamWriter(stream, Utf8, 4096, leaveOpen: false);
-        _writerPath = logPath;
+        try
+        {
+            var writer = new LogWriter(logPath, dataDir, stream, stream.Length);
+            Volatile.Write(ref _writer, writer);
+            return writer;
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
     }
 
     private static void CloseWriterLocked()
     {
         var writer = _writer;
-        _writer = null;
-        _writerPath = null;
-        _writerDataDir = null;
+        Volatile.Write(ref _writer, null);
         _gameOutputPending = false;
-        _currentSessionBytes = 0;
         if (writer is null)
             return;
-        try { writer.Dispose(); }
+        try { writer.Output.Dispose(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ObjectDisposedException) { }
     }
 
