@@ -4,7 +4,7 @@ param(
     [switch]$CloudSavesOnly, [switch]$RankingOnly, [switch]$UpdatesOnly,
     [switch]$ExtraGalleryOnly, [switch]$SessionsOnly, [switch]$TitleTasksOnly,
     [switch]$SavePickerOnly, [switch]$VersionBadgesOnly,
-    [switch]$SkinLayoutOnly, [switch]$MultiplayerMediaOnly
+    [switch]$SkinLayoutOnly, [switch]$MultiplayerMediaOnly, [switch]$ThemeCatalogOnly
 )
 $ErrorActionPreference = 'Stop'
 $paneCount = @($PSBoundParameters.GetEnumerator() | Where-Object {
@@ -24,6 +24,10 @@ New-Item -ItemType Directory -Path $test,$data | Out-Null
 $env:LAUNCHER_VI_DATA = $data
 $env:LAUNCHER_APPEARANCE_DIR = $data
 $env:LAUNCHER_CONNECTION_DIR = $data
+if ($ThemeCatalogOnly) {
+    $env:LAUNCHER_THEME_DIR = Join-Path $data 'Themes'
+    $env:LAUNCHER_THEME_CATALOG_URL = 'https://catalog.invalid/theme-packs/themes.json'
+}
 $env:MSBUILDDISABLENODEREUSE = '1'
 $env:DOTNET_CLI_USE_MSBUILD_SERVER = '0'
 $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $tmp 'webview'
@@ -64,6 +68,7 @@ Copy-Item -LiteralPath "$PSScriptRoot/RankingChecks.cs" -Destination "$test/src/
 Copy-Item -LiteralPath "$PSScriptRoot/UpdateChecks.cs" -Destination "$test/src/App/UpdateChecks.cs"
 Copy-Item -LiteralPath "$PSScriptRoot/SkinLayoutChecks.cs" -Destination "$test/src/App/SkinLayoutChecks.cs"
 Copy-Item -LiteralPath "$PSScriptRoot/MultiplayerMediaChecks.cs" -Destination "$test/src/App/MultiplayerMediaChecks.cs"
+Copy-Item -LiteralPath "$PSScriptRoot/ThemeCatalogChecks.cs" -Destination "$test/src/App/ThemeCatalogChecks.cs"
 Set-Location -LiteralPath $test
 dotnet build LauncherVI.csproj -c Debug -p:Platform=x64 -p:NuGetAudit=false -p:UseSharedCompilation=false --disable-build-servers --verbosity quiet
 if ($LASTEXITCODE) { throw 'Isolated WinUI build failed.' }
@@ -87,6 +92,7 @@ $env:LAUNCHER_VI_TEST_RANKING_ONLY = if ($RankingOnly) { '1' } else { $null }
 $env:LAUNCHER_VI_TEST_UPDATES_ONLY = if ($UpdatesOnly) { '1' } else { $null }
 $env:LAUNCHER_VI_TEST_SKIN_LAYOUT_ONLY = if ($SkinLayoutOnly) { '1' } else { $null }
 $env:LAUNCHER_VI_TEST_MULTIPLAYER_MEDIA_ONLY = if ($MultiplayerMediaOnly) { '1' } else { $null }
+$env:LAUNCHER_VI_TEST_THEME_CATALOG_ONLY = if ($ThemeCatalogOnly) { '1' } else { $null }
 if ($paneCount) {
     $env:LAUNCHER_VI_DECLARATIVE_ONLY = $null
     $env:LAUNCHER_VI_PROBE = '1'
@@ -121,6 +127,13 @@ if ($child.ExitCode -or !(Test-Path -LiteralPath $report) -or (Get-Content -Lite
 }
 if ($MultiplayerMediaOnly -and !(Select-String -LiteralPath $report -Pattern '^PASS multiplayer media$' -Quiet)) {
     throw 'Missing multiplayer media checks.'
+}
+if ($ThemeCatalogOnly) {
+    $lines = Get-Content -LiteralPath $report
+    foreach ($language in 'zh-CN','zh-Hant','en','ja') {
+        if ($lines -notcontains "PASS theme catalog $language") { throw "Missing theme catalog checks for $language." }
+    }
+    if ($lines -notcontains 'PASS theme catalog') { throw 'Missing isolated theme catalog checks.' }
 }
 if ($PluginsOnly) {
     $lines = Get-Content -LiteralPath $report
