@@ -1,5 +1,7 @@
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using Windows.Graphics.Imaging;
 
 namespace LauncherVI;
@@ -8,13 +10,26 @@ internal static class WorkshopPreview
 {
     internal const int MaxBytes = 4 * 1024 * 1024;
 
-    internal static async Task<byte[]?> FetchAsync(WorkshopItem item, HttpClient client, CancellationToken token)
+    internal sealed record Artwork(byte[] Bytes, EntityTagHeaderValue? ETag, DateTimeOffset? Modified)
+    {
+        internal byte[] Digest { get; } = SHA256.HashData(Bytes);
+    }
+
+    internal static async Task<Artwork?> FetchAsync(WorkshopItem item, HttpClient client, CancellationToken token,
+        Artwork? cached = null)
     {
         if (item.PreviewImage is not { } url ||
             LauncherWorkshopCatalogParser.PreviewUri(url.OriginalString, item.Kind == "theme") is null) return null;
-        using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
-        if (response.StatusCode != HttpStatusCode.OK || response.RequestMessage?.RequestUri != url ||
-            response.Content.Headers.ContentLength > MaxBytes) return null;
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        if (cached?.ETag is { } tag) request.Headers.IfNoneMatch.Add(tag);
+        else request.Headers.IfModifiedSince = cached?.Modified;
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+        if (response.RequestMessage?.RequestUri != url) return null;
+        if (response.StatusCode == HttpStatusCode.NotModified &&
+            (request.Headers.IfNoneMatch.Count > 0 || request.Headers.IfModifiedSince.HasValue) &&
+            (cached?.ETag is null || response.Headers.ETag is null || response.Headers.ETag.Tag == cached.ETag.Tag))
+            return cached;
+        if (response.StatusCode != HttpStatusCode.OK || response.Content.Headers.ContentLength > MaxBytes) return null;
         // Chunked and decompressed transfers may not advertise their actual size.
         using var content = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
         using var output = new MemoryStream();
@@ -27,7 +42,8 @@ internal static class WorkshopPreview
             if (output.Length + count > MaxBytes) return null;
             output.Write(buffer, 0, count);
         }
-        return MatchesType(url.AbsolutePath, output.GetBuffer().AsSpan(0, (int)output.Length)) ? output.ToArray() : null;
+        return MatchesType(url.AbsolutePath, output.GetBuffer().AsSpan(0, (int)output.Length))
+            ? new Artwork(output.ToArray(), response.Headers.ETag, response.Content.Headers.LastModified) : null;
     }
 
     internal static async Task<SoftwareBitmap?> DecodeAsync(byte[] bytes, CancellationToken token)

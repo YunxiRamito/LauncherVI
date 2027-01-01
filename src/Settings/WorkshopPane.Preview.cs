@@ -11,7 +11,7 @@ namespace LauncherVI;
 public sealed partial class WorkshopPane
 {
     private readonly SemaphoreSlim _previewSlots = new(3);
-    private readonly Dictionary<(string, Uri?, string), WriteableBitmap> _previewCache = [];
+    private readonly Dictionary<Uri, WriteableBitmap> _previewCache = [];
 
     internal void ClearPreviewCache() => _previewCache.Clear();
 
@@ -110,29 +110,23 @@ public sealed partial class WorkshopPane
 
     private async Task<WriteableBitmap?> PreviewBitmapAsync(WorkshopItem item, CancellationToken token)
     {
-        var key = (item.Id, item.PreviewImage, item.Version);
-        if (_previewCache.TryGetValue(key, out var cached)) return cached;
-        if (WorkshopOffline) return null;
+        if (item.PreviewImage is not { } url) return null;
+        // Mutable URLs must observe replacements made by the other galleries.
+        bool pinned = WorkshopPreviewCache.ImageHash(url) != null;
+        if (pinned && _previewCache.TryGetValue(url, out var cached)) return cached;
         await _previewSlots.WaitAsync(token);
         try
         {
-            if (_previewCache.TryGetValue(key, out cached)) return cached;
-            if (WorkshopOffline) return null;
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token, LauncherOnlineStatus.NetworkToken);
-            timeout.CancelAfter(TimeSpan.FromSeconds(10));
-            var handler = LauncherConnectionHttp.CreateHandler(LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);
-            handler.AllowAutoRedirect = false;
-            using var client = new HttpClient(OnlineOperation.Guard(handler)) { MaxResponseContentBufferSize = WorkshopPreview.MaxBytes };
-            var bytes = await WorkshopPreview.FetchAsync(item, client, timeout.Token);
-            if (bytes is null) return null;
-            using var decoded = await WorkshopPreview.DecodeAsync(bytes, timeout.Token);
+            if (pinned && _previewCache.TryGetValue(url, out cached)) return cached;
+            using var decoded = await LauncherWorkshopClient.LoadPreviewAsync(item, token);
             if (decoded is null) return null;
-            timeout.Token.ThrowIfCancellationRequested();
+            token.ThrowIfCancellationRequested();
             var image = new WriteableBitmap(decoded.PixelWidth, decoded.PixelHeight);
             decoded.CopyToBuffer(image.PixelBuffer);
             image.Invalidate();
+            if (!pinned) return image;
             if (_previewCache.Count >= 12) _previewCache.Remove(_previewCache.Keys.First());
-            return _previewCache[key] = image;
+            return _previewCache[url] = image;
         }
         finally { _previewSlots.Release(); }
     }
