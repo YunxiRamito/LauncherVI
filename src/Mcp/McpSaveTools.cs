@@ -26,6 +26,23 @@ internal static class McpSaveTools
     internal static string ActiveRoot(LauncherSettings settings) =>
         LauncherSaves.ResolveSavesDirFor(settings, settings.Ui.SelectedRepo);
 
+    internal static SaveOperationResult Backup(LauncherSettings snapshot, string? repoId, string label, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        // managed.Read() returns a fresh disk snapshot. Route both the source and backup rotation together.
+        string? source = null;
+        if (repoId is not null)
+        {
+            snapshot.Ui.SelectedRepo = repoId;
+            source = LauncherSaves.ResolveSavesDirFor(snapshot, repoId);
+        }
+        return LauncherSaves.Backup(snapshot, source, label, beforePublish: () =>
+        {
+            ct.ThrowIfCancellationRequested();
+            return null;
+        });
+    }
+
     private static string? Text(JsonNode? node) =>
         node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
 
@@ -122,8 +139,10 @@ internal static class McpSaveTools
                 var path = Local(active, policy);
                 if (Directory.Exists(path.Value))
                 {
-                    slots = LauncherSaves.ListSlotsReadOnly(path.Value);
-                    if (slots.Count == 0 && configured.Length > 0)
+                    bool native = LauncherSaves.IsCnf(settings.Ui.SelectedRepo);
+                    slots = native ? LauncherSaves.ReadCnfChoices(path.Value).Slots.Select(row => row.Slot).ToList()
+                        : LauncherSaves.ListSlotsReadOnly(path.Value);
+                    if (!native && slots.Count == 0 && configured.Length > 0)
                     {
                         var matches = Find(path.Value, ct);
                         foreach (var match in matches)

@@ -82,7 +82,7 @@ public sealed partial class LauncherRepositoryPane
 
     private async Task RunSaveFolderAsync(bool import, string? path = null, bool fromArchive = false, int? preferredSlot = null)
     {
-        if (XamlRoot is null || (!import && _access.Current.Saves.Profile != 0) ||
+        if (CnfSaveView || XamlRoot is null || (!import && _access.Current.Saves.Profile != 0) ||
             !BeginSaveWork(requireRows: import || path is not null))
             return;
         string? work = null;

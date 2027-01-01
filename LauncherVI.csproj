@@ -28,11 +28,11 @@
     <AssemblyName>LauncherVI</AssemblyName>
     <RootNamespace>LauncherVI</RootNamespace>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
-    <Version>2.0.0.2</Version>
+    <Version>2.0.1</Version>
     <DefineConstants Condition="$(Version.Contains('-')) and '$(LauncherLegacyUpgrade)' != 'true'">$(DefineConstants);LAUNCHER_PREVIEW</DefineConstants>
     <!-- 更新、兼容性和安装器使用四段数字。展示标签保留预览序号。 -->
-    <AssemblyVersion>2.0.0.2</AssemblyVersion>
-    <FileVersion>2.0.0.2</FileVersion>
+    <AssemblyVersion>2.0.1.0</AssemblyVersion>
+    <FileVersion>2.0.1.0</FileVersion>
     <InformationalVersion>$(Version)</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <!-- 优先 PowerShell 7（pwsh），没有就退回 Windows PowerShell；两者都找不到时构建立刻失败，

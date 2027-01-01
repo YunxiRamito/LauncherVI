@@ -65,7 +65,7 @@ public sealed partial class LauncherRepositoryPane
         SaveNoteButton.Content = Loc("savesEditNote", "编辑备注");
         SaveCopyLabel.Text = Loc("savesCopySlot", "复制到空闲槽位");
         SaveExportAllButton.Content = Loc("savesAllExport", "导出全部存档");
-        SavesBlockedLabel.Text = Loc("savesManualWarning", "部分槽位不可写，请检查存档位置和文件完整性。");
+        SavesBlockedLabel.Text = SaveSlotWarning;
         string close = Loc("savesCloseDetails", "关闭存档详情");
         AutomationProperties.SetName(SaveDetailsClose, close);
         ToolTipService.SetToolTip(SaveDetailsClose, close);
@@ -77,6 +77,16 @@ public sealed partial class LauncherRepositoryPane
         AutomationProperties.SetName(SavesHistoryTab, SavesHistoryLabel.Text);
         AutomationProperties.SetName(SavesSettingsTab, SavesSettingsLabel.Text);
     }
+
+    private string SaveSlotWarning => !CnfSaveView
+        ? Loc("savesManualWarning", "部分槽位不可写，请检查存档位置和文件完整性。")
+        : _language switch
+        {
+            "en" => "CNF keeps its own saves. You can view, back up and export them here. Load a slot in the game.",
+            "ja" => "CNF 専用のセーブデータをここで確認、バックアップ、エクスポートできます。ロードはゲーム内で行ってください。",
+            "zh-Hant" or "zh-TW" => "CNF 使用獨立存檔。可在這裡查看、備份和匯出，請在遊戲內讀取存檔。",
+            _ => "CNF 使用独立存档。可在这里查看、备份和导出，请在游戏内读档。",
+        };
 
     private static bool VisibleSaveStop(Control control)
     {
@@ -347,8 +357,8 @@ public sealed partial class LauncherRepositoryPane
             if (group.Length > 0 || reserved) _minimumSlots = Math.Max(_minimumSlots, Math.Max(6, i + 1));
             if (group.Length == 0)
             {
-                blocked |= occupied[i];
-                SavesSlotsPanel.Children.Add(CreateEmptyCard(i, occupied[i], reserved));
+                blocked |= occupied[i] && !CnfSaveView;
+                SavesSlotsPanel.Children.Add(CreateEmptyCard(i, CnfSaveView || occupied[i], reserved));
             }
             else if (group.Length == 1)
                 SavesSlotsPanel.Children.Add(CreateProgressCard(group[0], true, false));
@@ -363,13 +373,16 @@ public sealed partial class LauncherRepositoryPane
         if (_minimumSlots >= 13) _minimumSlots = LauncherSaves.ManualSlotCount;
         SavesManualCount.Text = string.Format(CultureInfo.CurrentCulture, Loc("savesManualUsage", "已使用 {0} / {1}"),
             manual.Count, LauncherSaves.ManualSlotCount);
-        SavesBlockedLabel.Visibility = blocked ? Visibility.Visible : Visibility.Collapsed;
+        SavesBlockedLabel.Text = SaveSlotWarning;
+        SavesBlockedLabel.Visibility = blocked || CnfSaveView ? Visibility.Visible : Visibility.Collapsed;
         SavesEmptyCard.Visibility = _minimumSlots == 0 && !blocked ? Visibility.Visible : Visibility.Collapsed;
         SavesEmptyTitle.Text = Loc("savesNoProgress", "还没有游戏存档");
-        SavesEmptyBody.Text = Loc("savesNoProgressHint", "在游戏中保存进度后，存档会显示在这里。也可以直接导入已有存档。");
+        SavesEmptyBody.Text = CnfSaveView ? SaveSlotWarning :
+            Loc("savesNoProgressHint", "在游戏中保存进度后，存档会显示在这里。也可以直接导入已有存档。");
+        if (CnfSaveView && local.Count == 0) SavesBlockedLabel.Visibility = Visibility.Collapsed;
         _saveFolderHint?.Cancel();
         SavesRepairButton.Visibility = Visibility.Collapsed;
-        if (local.Count == 0 && settings.Saves.Profile == 0 && settings.Saves.Dir.Length > 0)
+        if (!CnfSaveView && local.Count == 0 && settings.Saves.Profile == 0 && settings.Saves.Dir.Length > 0)
             _ = CheckConfiguredFolderAsync(rows.Current, settings);
 
         foreach (var choice in other)

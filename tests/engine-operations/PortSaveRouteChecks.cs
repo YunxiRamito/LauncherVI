@@ -78,6 +78,7 @@ internal static class PortSaveRouteChecks
         }
 
         await CheckProfileAsync(check);
+        await CheckCnfAsync(root, check);
         string target = Path.Combine(root, "runtime");
         var mixed = new Dictionary<string, string> { ["COROQ_DATA_DIR"] = target, ["BOGDY_DATA_DIR"] = other };
         var before = mixed.ToArray();
@@ -106,6 +107,81 @@ internal static class PortSaveRouteChecks
         check(LauncherSaves.RouteProfile(generic, home, "GAME") && generic["DARNER_HOME"] == home &&
             LauncherSaves.ResolveRuntimeSavesDir(generic, data) == profile,
             "custom launch still supports the shared legacy layout");
+    }
+
+    private static async Task CheckCnfAsync(string root, Action<bool, string> check)
+    {
+        const string repo = "recklessfish/cnf-v2";
+        string player = Path.Combine(root, "cnf", "GameSave", "000900002C4E0001");
+        var settings = new LauncherSettings { Ui = { SelectedRepo = repo } };
+        settings.Saves.Profile = 9;
+        settings.Saves.Dir = Path.Combine(root, "unrelated");
+        settings.Saves.BackupDir = Path.Combine(root, "backups");
+        settings.Saves.ActiveSlot = LauncherSaves.SaveFolderSlotId(1);
+        settings.Saves.PendingSlotSources[""] = settings.Saves.Dir;
+        var plan = new LaunchPlan { Exe = "cnf.exe", Env = { ["CNF_DATA_DIR"] = root } };
+        var prepared = await LaunchSavePreparation.ApplyAsync(settings, repo, plan.Env, plan.Exe,
+            () => throw new Exception(), _ => throw new Exception(), () => true, default);
+        check(prepared == default && plan.Env["CNF_DATA_DIR"] == root &&
+            settings.Saves.PendingSlotSources[""] == settings.Saves.Dir &&
+            LauncherSaves.ResolveSavesDirFor(settings, repo) == LauncherSaves.CnfSavesDir &&
+            LauncherSaves.ResolveSavesDir(settings) == LauncherSaves.CnfSavesDir &&
+            LauncherSaves.BackupDirOf(settings) == Path.Combine(settings.Saves.BackupDir, "cnf-v2") &&
+            CloudSaveRun.Capture(settings, repo, plan, default) is null, "CNF ignores profiles, leaves global pending data intact, isolates backups and bypasses cloud");
+        check(!LauncherSaves.IsCnf("recklessfish/CNF-Larp") && !LauncherSaves.IsCnf("other/cnf-v2") &&
+            !LauncherSaves.TryMarkActiveSlot(settings, repo, player, settings.Saves.ActiveSlot, () => throw new Exception()),
+            "CNF targets only the native repository and refuses generic slot activation");
+
+        string Put(int slot, int version, bool reversed, string service = "scid-test%5F1")
+        {
+            string id = LauncherSaves.SaveFolderSlotId(slot);
+            string path = Path.Combine(player, service, id[9..], $"v{version}");
+            Directory.CreateDirectory(path);
+            using var writer = new BinaryWriter(File.Create(Path.Combine(path, "manifest")));
+            void Name(string s)
+            {
+                var bytes = System.Text.Encoding.UTF8.GetBytes(s);
+                writer.Write(bytes.Length);
+                writer.Write(bytes);
+            }
+            Name(id[..8]);
+            Name("");
+            writer.Write(2);
+            Name(reversed ? "Save Game Header" : "Save Game Data");
+            Name(reversed ? "Save Game Data" : "Save Game Header");
+            File.WriteAllBytes(Path.Combine(path, reversed ? "1" : "0"), [1, 2, 3]);
+            File.WriteAllBytes(Path.Combine(path, reversed ? "0" : "1"),
+                [..new byte[0x24], ..System.Text.Encoding.Unicode.GetBytes($"Test {slot} (42%)")]);
+            return path;
+        }
+        Put(1, 2, false);
+        string saved = Put(1, 10, true);
+        Put(15, 0, false);
+        Put(1, 1, false, "scid-other");
+        Put(3, 1, false, "wrong-service");
+        string bad = Put(4, 1, false);
+        File.AppendAllText(Path.Combine(bad, "manifest"), "trailing");
+        File.WriteAllText(Path.Combine(saved, "ignore.txt"), "private");
+        var rows = LauncherSaves.ReadCnfChoices(player);
+        var chosen = rows.Slots.Single(x => x.Slot.Version == "v10").Slot;
+        check(rows.CanBackup && rows.Slots.Count == 3 && chosen.SlotNumber == 1 &&
+            chosen.DisplayProgress() == ("Test 1", 42d) && chosen.Size == 3 &&
+            rows.Slots.Single(x => x.Slot.IsAutosave).Slot.Version == "v0",
+            "CNF reads counted manifests, matches names in either order, chooses v10 over v2 and rejects malformed metadata");
+        check(!LauncherSaves.IsValidSaveTarget(player, settings) &&
+            LauncherSaves.ListSlotsReadOnly(player).Count == 0, "native slots cannot be targeted by standard imports");
+        foreach (string? selected in new[] { chosen.Dir, null })
+        {
+            string zip = Path.Combine(root, selected is null ? "all.zip" : "one.zip");
+            using (var output = File.Create(zip)) LauncherSaves.WriteCnfArchive(player, output, selected);
+            var info = LauncherSaves.InspectBackup(zip);
+            using var archive = System.IO.Compression.ZipFile.OpenRead(zip);
+            check(info.Status == "cnf" && info.SlotCount == (selected is null ? 3 : 1) &&
+                archive.Entries.All(e => !e.FullName.Contains("ignore") && !e.FullName.Contains("wrong-service")) &&
+                archive.GetEntry("GameSave/" + Path.GetRelativePath(Path.Combine(root, "cnf", "GameSave"),
+                    Path.Combine(saved, "1")).Replace('\\', '/'))?.Length == 3,
+                "CNF archive retains native layout and exact provider selection without enabling generic restore");
+        }
     }
 
     private static async Task CheckProfileAsync(Action<bool, string> check)
