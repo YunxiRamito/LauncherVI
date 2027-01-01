@@ -422,6 +422,8 @@ public sealed partial class MainWindow
                 else
                 {
                     if (scope.Move(slot, parent, node) is not { } host) return null;
+                    if (node.Id == "home.launch")
+                        scope.AlignLaunchMessages(node, LaunchHint, TaskWarningButton, InstallWarningButton);
                     slots[node.Id] = slot with { Element = host };
                     item = !topLevel && node.Id == "home.launch" ? surface.ReserveLaunch(host) : host;
                 }

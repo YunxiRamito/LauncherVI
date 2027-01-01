@@ -1199,7 +1199,9 @@ try
     GrantMod(slow, true);
     Check(Observer(legacy, "Legacy") != null && Observer(Find(slow), "Legacy") != null, "mixed launch subscriptions");
     Call(host, "NotifyLaunching", new LaunchSessionInfo { RepositoryId = "fixture/mixed-launch" });
-    Check(Ready(quick + ".peer") && File.ReadAllText(Marker(quick + ".peer")) == "ready", "worker receives launch before legacy callback returns");
+    string ready = Marker(quick + ".peer.ready"), late = Marker(quick + ".peer.late");
+    Check(SpinWait.SpinUntil(() => File.Exists(ready) || File.Exists(late), 8000)
+        && File.Exists(ready) && !File.Exists(late), "worker receives launch before legacy callback returns");
     var mixedPlan = Plan();
     ((Task<List<string>>)Call(host, "ApplyModsAsync", mixedPlan, "mixed", "Repo", "1", CancellationToken.None))
         .GetAwaiter().GetResult();
@@ -1285,10 +1287,10 @@ public class PluginFixture : ILauncherPlugin, ICommandProvider, ILaunchObserver
         if (Path.GetFileName(_file) == "probe.mod.slow") File.WriteAllText(marker, "ok");
         if (Path.GetFileName(_file) == "probe.mod.quick")
         {
-            // Ready() observes existence. Publish only after the writer has closed the file.
-            string temp = _file + ".peer.tmp";
-            File.WriteAllText(temp, SpinWait.SpinUntil(() => File.Exists(marker), 2000) ? "ready" : "late");
-            File.Move(temp, _file + ".peer", overwrite: true);
+            // Windows can expose a renamed file before the rename handle closes.
+            // Encode the outcome in the name so the observer never opens the file.
+            bool arrived = SpinWait.SpinUntil(() => File.Exists(marker), 2000);
+            File.WriteAllText(_file + (arrived ? ".peer.ready" : ".peer.late"), string.Empty);
         }
     }
     public void OnGameStarted(LaunchSessionInfo session) { }
