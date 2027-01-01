@@ -59,6 +59,8 @@ public sealed partial class MainWindow
     private string GameStopLabel => CurrentStopPlan()?.Action switch
         {
             null => GameText("取消启动", "取消啟動", "Cancel launch", "起動を中止"),
+            GameSettingsSession.StopAction.Close when Sessions.Active?.PreparationClose is not null =>
+                GameText("取消转换", "取消轉換", "Cancel conversion", "変換を中止"),
             GameSettingsSession.StopAction.Wait => WaitingForGameExit,
             GameSettingsSession.StopAction.Force => _text.Get("launchForceStop"),
             _ => GameText("停止游戏", "停止遊戲", "Stop game", "ゲームを終了"),
@@ -75,9 +77,16 @@ public sealed partial class MainWindow
     private async Task RequestGameCloseAsync(Process process)
     {
         var token = _modules.GameLaunch.Token;
+        bool preparingAudio = Sessions.Active?.PreparationClose is not null;
         bool sent = await Sessions.RequestCloseAsync(process, token);
         if (_closed || token.IsCancellationRequested || process != _gameProcess || !LauncherProcess.IsRunningNoPump(process)) return;
         UpdateForceStopButton();
+        if (preparingAudio)
+        {
+            if (sent && await Sessions.WaitForGraceAsync(process, token) && !_closed)
+                UpdateForceStopButton();
+            return;
+        }
         string title = sent
             ? GameText("已请求游戏退出", "已要求遊戲結束", "Asked the game to close", "ゲームに終了を要求しました")
             : GameText("游戏暂时无法正常关闭", "遊戲暫時無法正常關閉", "Unable to request a normal exit", "現在、通常終了できません");

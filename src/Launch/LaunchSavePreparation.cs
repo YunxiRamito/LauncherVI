@@ -110,6 +110,9 @@ internal readonly record struct LaunchSavePreparation(bool ProfileUnavailable, S
         Action<string> log, Func<bool> current, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        // CNF has a fixed player and its own manifest format. Preserve any
+        // pending choice for the original port, including its profile.
+        if (LauncherSaves.IsCnf(repo)) return default;
         string slot = LauncherSaves.ActiveSlotFor(settings, repo);
         int profile = settings.Saves.Profile;
         string? directory = Route(profile, environment, executable);

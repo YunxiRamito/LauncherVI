@@ -82,6 +82,9 @@ internal sealed class ContinueSave
 
     private static List<LauncherSaves.SlotChoice>? Scan(Context context, string label, Func<string?> resolveRuntime)
     {
+        // CNF's native saves can be inspected in the manager, but launch-time
+        // slot activation is not supported by its standalone runtime.
+        if (LauncherSaves.IsCnf(context.Repo)) return null;
         try
         {
             string? directory = resolveRuntime();

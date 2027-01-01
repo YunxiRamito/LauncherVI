@@ -1,3 +1,4 @@
+param([switch]$MultiplayerEnabled)
 $ErrorActionPreference='Stop'
 if (!$env:GTAVI_TMP -or !$env:GTAVI_ROOT -or
     [IO.Path]::GetDirectoryName($env:GTAVI_TMP) -ne (Join-Path $env:GTAVI_ROOT '.tmp') -or
@@ -67,6 +68,22 @@ function Invoke-MpButton([string]$controlId){
 }
 $p=Start-Process -FilePath "$dst/LauncherVI.exe" -WorkingDirectory $dst.FullName -WindowStyle Hidden -PassThru
 try{
+  if(!$MultiplayerEnabled){
+    foreach($id in 'NavHome','NavLaunch','NavWorkshop','NavSettings'){
+      $link=Get-MpAutomationControl $id
+      if(!$link.Current.Name -or $link.Current.IsOffscreen){throw "missing public page $id"}
+    }
+    $window=[System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+    foreach($id in 'NavMultiplayer','MultiplayerPane','MpExplore','MpOfficial'){
+      $byId=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty,$id)
+      if($window.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$byId)){
+        throw "disabled page exposed in automation tree: $id"
+      }
+    }
+    if(Test-Path -LiteralPath "$d/multiplayer-servers.json"){throw 'unexpected multiplayer history'}
+    Write-Output 'PASS four public pages, no multiplayer controls'
+    return
+  }
   Invoke-MpButton NavMultiplayer
   $null=Get-MpAutomationControl MpExplore
   Invoke-MpButton MpOfficial

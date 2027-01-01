@@ -158,7 +158,7 @@ public sealed partial class LauncherRepositoryPane
         string title = $"{local.ToString("T", CultureInfo.CurrentCulture)}  ·  {HistoryLabel(entry.File)}";
         string status = info.Status switch
         {
-            "ok" => string.Format(CultureInfo.CurrentCulture, Loc("savesHistorySlots", "{0} 个槽位"), info.SlotCount),
+            "ok" or "cnf" => string.Format(CultureInfo.CurrentCulture, Loc("savesHistorySlots", "{0} 个槽位"), info.SlotCount),
             "multiple_roots" => Loc("savesHistoryMultiRoot", "包含多个目录，请使用导入功能"),
             "empty" or "no_save_slots" => Loc("savesHistoryNoSlots", "未找到有效存档"),
             _ => Loc("savesHistoryInvalid", "备份损坏或无法读取"),
@@ -168,7 +168,7 @@ public sealed partial class LauncherRepositoryPane
         content.Children.Add(HistoryText($"{status}  ·  {LauncherPaths.FormatBytes(archive.Bytes)}"));
         ToolTipService.SetToolTip(content, Path.GetFileName(entry.File));
         grid.Children.Add(content);
-        if (info.Status == "ok")
+        if (info.Status == "ok" && !CnfSaveView)
         {
             var restore = HistoryButton(Loc("savesHistoryRestore", "还原"),
                 $"SavesHistoryRestore_{archive.WrittenUtc.Ticks}_{_saveHistoryStops.Count}");

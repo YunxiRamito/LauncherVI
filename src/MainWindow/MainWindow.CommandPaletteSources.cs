@@ -28,7 +28,8 @@ public sealed partial class MainWindow
         Shortcut("gameDirOpenGame", action, RevealPaletteGameDirectoryAsync);
         Shortcut("updateCheck", action, () => CheckForUpdatesAsync(interactive: true));
         Shortcut("shellHome", page + "  Ctrl+1", () => NavigateToAsync(ShellPage.Home));
-        Shortcut("shellMultiplayer", page + "  Ctrl+5", () => NavigateToAsync(ShellPage.Multiplayer));
+        if (MultiplayerPageEnabled)
+            Shortcut("shellMultiplayer", page + "  Ctrl+5", () => NavigateToAsync(ShellPage.Multiplayer));
         Shortcut("shellLaunch", page + "  Ctrl+2", () => NavigateToAsync(ShellPage.Launch));
         Shortcut("workshopSection", page + "  Ctrl+3", () => NavigateToAsync(ShellPage.Workshop));
         Shortcut("settings", page + "  Ctrl+4", () => NavigateToAsync(ShellPage.Settings));
