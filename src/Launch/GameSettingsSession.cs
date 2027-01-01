@@ -55,7 +55,10 @@ internal sealed class GameSettingsSession
     internal sealed class DeferredExit(GameSettingsSession owner)
     {
         private bool _pending;
+        private Run? _finishing;
         internal bool Pending => _pending;
+        internal bool Finishing => _finishing != null;
+        internal int RestoreEpoch { get; private set; }
 
         internal enum Decision { Exit, Confirm, WaitForGame }
 
@@ -70,11 +73,34 @@ internal sealed class GameSettingsSession
             return !warned && hasTasks() ? Decision.Confirm : Decision.Exit;
         }
 
-        internal bool Request() => _pending = owner.IsRunning;
-        internal void Cancel() => _pending = false;
+        internal bool Request() => _pending = owner.IsRunning || Finishing;
+        internal void Cancel()
+        {
+            RestoreEpoch++;
+            _pending = false;
+        }
+
+        // A process may be released while its final save and notices still belong
+        // to this run. Only the last tracked game can reserve the pending quit.
+        internal bool BeginFinishing(Run run)
+        {
+            if (owner.Runs.Count != 1 || owner.Current != run) return false;
+            _finishing = run;
+            return true;
+        }
+
+        internal bool EndFinishing(Run run)
+        {
+            if (_finishing != run) return false;
+            _finishing = null;
+            if (owner.IsRunning) return false;
+            _pending = false;
+            return true;
+        }
+
         internal bool TryComplete()
         {
-            if (!_pending || owner.IsRunning) return false;
+            if (!_pending || owner.IsRunning || Finishing) return false;
             _pending = false;
             return true;
         }

@@ -199,8 +199,11 @@ public sealed partial class SettingsPane
         {
             var initial = new LaunchSettings();
             var launch = settings.Launch;
-            Add(_text("memoryCleanupLabel"), launch.CleanMemoryBeforeGame, initial.CleanMemoryBeforeGame, Toggle,
-                (target, v) => target.Launch.CleanMemoryBeforeGame = v);
+            Add(_text("settingsGameExitLabel"), launch.ExitAfterGame, initial.ExitAfterGame,
+                exit => _text(exit ? "settingsGameExitQuit" : "settingsGameExitShow"),
+                (target, value) => target.Launch.ExitAfterGame = value);
+            Add(_text("memoryCleanupLabel"), launch.MemoryCleanup, initial.MemoryCleanup,
+                mode => _text(MemoryCleanupKey(mode)), (target, mode) => target.Launch.MemoryCleanup = mode);
             Add(_text("consoleLogMode"), settings.Ui.LogMode, new UiSettings().LogMode, Toggle, (target, v) => target.Ui.LogMode = v);
             Add(_text("oneClickLaunchLabel"), launch.OneClickLaunch, initial.OneClickLaunch, Toggle, (target, v) => target.Launch.OneClickLaunch = v);
         }

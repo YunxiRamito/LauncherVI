@@ -7,6 +7,7 @@ internal readonly record struct GameExitResult(GameExitObservation Evidence, boo
 {
     internal bool Crashed => !Forced && Evidence.Code != 0;
     internal bool CanRetry => Crashed && StartupFailure && PreparationCompleted && !Retried && !CloseRequested;
+    internal bool CanFinish(bool beforeWindow) => PreparationCompleted && !Forced && !Crashed && !beforeWindow;
 }
 
 // An exit belongs to one attempt. The window can stop accepting UI work at any await,
@@ -17,6 +18,7 @@ internal sealed class GameExitFlow(LaunchSessions.Attempt attempt, ModuleLifetim
 {
     private GameExitResult? _result;
     private Task _report = Task.CompletedTask;
+    internal Task Background { get; private set; } = Task.CompletedTask;
     private bool _ownsWatch;
     private bool _sampleSent;
     private bool _retryAttempted;
@@ -33,7 +35,7 @@ internal sealed class GameExitFlow(LaunchSessions.Attempt attempt, ModuleLifetim
 
     internal async Task<GameExitResult?> ObserveAsync(string? executable, bool custom, bool beforeWindow,
         Func<bool?> enteredWorld, Func<GameExitResult, Task> record, Func<GameExitResult, Task> snapshot,
-        Action<LaunchSessions.Attempt, int?, double?> release)
+        Action<LaunchSessions.Attempt, int?, double?> release, GameExitCompletion? completion = null)
     {
         if (!attempt.TryWatch()) return null;
         _ownsWatch = true;
@@ -54,8 +56,12 @@ internal sealed class GameExitFlow(LaunchSessions.Attempt attempt, ModuleLifetim
 
             // During deferred quit the metrics write itself may be waiting for this outcome.
             if (!result.Crashed || deferredExit.Pending || !attempt.CanHandleExit) PublishSample();
-            await GameExitTasks.CompleteAsync(lifetime, deferredExit.Pending,
+            Background = GameExitTasks.Start(lifetime,
                 () => _report = record(result), () => snapshot(result), attempt.LocalMetrics);
+            if (completion != null && result.CanFinish(beforeWindow) && attempt.CanHandleExit && windowAvailable())
+                completion.Reserve(attempt.Settings);
+            if (deferredExit.Pending && !deferredExit.Finishing)
+                await GameExitTasks.WaitForDeferredExitAsync(Background);
             return attempt.CanHandleExit ? result : null;
         }
         finally
@@ -76,7 +82,8 @@ internal sealed class GameExitFlow(LaunchSessions.Attempt attempt, ModuleLifetim
         return started;
     }
 
-    internal async Task PresentAsync(Action hint, Action restore, bool beforeWindow, Func<Task>? backup)
+    internal async Task PresentAsync(Action hint, Action restore, bool beforeWindow, Func<Task>? backup,
+        Func<bool>? deferRestore = null)
     {
         if (_presented || _result is not { } result || !CanPresent) return;
         _presented = true;
@@ -87,8 +94,9 @@ internal sealed class GameExitFlow(LaunchSessions.Attempt attempt, ModuleLifetim
             return;
         }
         lifetime.TryRun("game.hint", hint);
-        if (CanPresent) lifetime.TryRun("game.restore", restore);
-        if (result.PreparationCompleted && !result.Forced && !beforeWindow && backup != null && CanPresent)
+        bool normal = result.CanFinish(beforeWindow);
+        if (CanPresent && (!normal || deferRestore?.Invoke() != true)) lifetime.TryRun("game.restore", restore);
+        if (normal && backup != null && CanPresent)
             await lifetime.RunAsync("game.backup", backup);
     }
 

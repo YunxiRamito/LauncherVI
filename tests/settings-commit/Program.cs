@@ -382,7 +382,29 @@ Check(windowSettings.Profiles.SetProfileValue(repo, "sample", "yes") && live.Not
     LauncherPaths.Denied = true;
     Check(!windowSettings.Edit(s => s.Launch.OneClickLaunch = !original) && live.Launch.OneClickLaunch == original,
         "failed launch preference leaves state untouched");
+    var legacyLaunch = System.Text.Json.JsonSerializer.Deserialize<LaunchSettings>("{}")!;
+    Check(!legacyLaunch.ExitAfterGame && !live.Launch.ExitAfterGame,
+        "old and new settings return to the launcher after a game");
+    Check(!windowSettings.Edit(s => s.Launch.ExitAfterGame = true) && !live.Launch.ExitAfterGame &&
+        !Store.Load(false).Launch.ExitAfterGame, "rejected exit preference leaves live and saved choices unchanged");
+    Check(!windowSettings.Edit(s => s.Launch.MemoryCleanup = MemoryCleanupMode.Always) &&
+        live.Launch.MemoryCleanup == MemoryCleanupMode.LowMemory &&
+        Store.Load(false).Launch.MemoryCleanup == MemoryCleanupMode.LowMemory,
+        "rejected memory cleanup opt-in leaves the saved and live default unchanged");
     LauncherPaths.Denied = false;
+    Check(windowSettings.Edit(s => s.Launch.ExitAfterGame = true) && live.Launch.ExitAfterGame &&
+        Store.Load(false).Launch.ExitAfterGame && live.Notifications.Volume == 77 &&
+        Store.Load(false).Notifications.Volume == 80, "exit preference persists without flushing pending volume");
+    foreach (var cleanupMode in new[] { MemoryCleanupMode.Always, MemoryCleanupMode.Off, MemoryCleanupMode.LowMemory })
+    {
+        Check(windowSettings.Edit(s => s.Launch.MemoryCleanup = cleanupMode) && live.Launch.MemoryCleanup == cleanupMode &&
+            Store.Load(false).Launch.MemoryCleanup == cleanupMode && live.Launch.ExitAfterGame &&
+            Store.Load(false).Launch.ExitAfterGame && live.Notifications.Volume == 77 &&
+            Store.Load(false).Notifications.Volume == 80, $"memory cleanup {cleanupMode} preserves exit intent and pending volume");
+    }
+    Check(windowSettings.Edit(s => s.Launch.ExitAfterGame = legacyLaunch.ExitAfterGame) &&
+        !live.Launch.ExitAfterGame && !Store.Load(false).Launch.ExitAfterGame &&
+        live.Launch.OneClickLaunch == original, "resetting the exit choice preserves other launch preferences");
     Check(windowSettings.Edit(s => s.Precompile.ExtraArgs = ["--example"]) &&
         windowSettings.Edit(s => s.WelcomeSeen.Add("theme")) && Store.Load(false).WelcomeSeen.Contains("theme") &&
         Store.Load(false).Precompile.ExtraArgs.SequenceEqual(["--example"]) &&

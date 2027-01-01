@@ -186,10 +186,25 @@ async Task CheckContinueAsync()
         "Replacing the settings session invalidates a visible slot even with identical paths");
     settings = previousOwner;
     settings.Installed[repo] = new InstalledPort { Repo = repo, Version = "1", PortDir = root, Exe = "a.exe" };
+    var exitTarget = ContinueSave.CaptureExitTarget(access, repo, "1", root)!;
+    Check(exitTarget() && ContinueSave.CaptureExitTarget(access, repo, "old", root) is null &&
+        ContinueSave.CaptureExitTarget(access, repo, "1", Path.Combine(root, "other")) is null,
+        "Only an observed matching installation can supply the completed save plan");
+    string originalFolder = settings.Saves.Dir;
+    settings.Saves.Dir = runtime;
+    Check(!exitTarget(), "A changed save directory invalidates the completed plan before scanning");
+    settings.Saves.Dir = originalFolder;
+    settings.Saves.Profile++;
+    Check(!exitTarget(), "A switched profile invalidates the completed plan");
+    settings.Saves.Profile--;
+    settings = new LauncherSettings { Saves = previousOwner.Saves, Installed = previousOwner.Installed };
+    Check(!exitTarget(), "A replacement owner cannot inherit an old game's completed plan");
+    settings = previousOwner;
     await Refresh();
     oldChoice = action.Options.Single();
     int visible = changes;
     await Refresh(_ => { settings.Installed[repo].BuildCommit = "replacement"; return "stale"; });
+    Check(!exitTarget(), "A same-version replacement cannot publish the prior game's save directory");
     Check(changes == visible && action.Select(access, repo, oldChoice) == ContinueSave.Selection.Stale && writes == writesBeforeSwitch,
         "A same-directory build replacement rejects both late scans and stale choices");
     await Refresh();

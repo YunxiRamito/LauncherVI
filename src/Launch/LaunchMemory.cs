@@ -6,10 +6,10 @@ namespace LauncherVI;
 internal sealed class LaunchMemory(LauncherJob job, LauncherText text, Func<CancellationToken, string?, Task> clean,
     Action<string> warn, Func<SystemMemoryHeadroom?> readMemory)
 {
-    internal static async Task CleanAsync(bool enabled, CancellationToken token, Action starting, Action resume)
+    internal static async Task CleanAsync(MemoryCleanupMode mode, CancellationToken token, Action starting, Action resume)
     {
         bool started = false;
-        var result = await LauncherMemoryCleanup.BeforeGameAsync(enabled, token, onStarting: () =>
+        var result = await LauncherMemoryCleanup.BeforeGameAsync(mode, token, onStarting: () =>
         {
             started = true;
             starting();

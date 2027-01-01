@@ -157,6 +157,8 @@ internal static class LauncherConnectionRuntime
 
 internal sealed class SaveSettings
 {
+    internal long? CloudBackupOwner { get; set; }
+    internal Dictionary<string, int> ReservedManualSlots { get; } = new();
     public int Profile { get; set; }
     internal string Dir { get; set; } = string.Empty;
     internal string BackupDir { get; set; } = string.Empty;

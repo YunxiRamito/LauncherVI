@@ -1108,34 +1108,3 @@ internal static partial class LauncherBenchmarkCollector
     [GeneratedRegex(@"\s+")]
     private static partial Regex MultiWhitespaceRegex();
 }
-
-/// <summary>
-/// Keep data collection independent from notification preferences and window lifetime.
-/// </summary>
-internal sealed class StarScoutReportHost(LauncherInfoWindowClient client) : IDisposable
-{
-    internal bool WaitForBackup { get; set; }
-    internal readonly TaskCompletionSource FirstUpdate = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    internal int Percent { get; private set; }
-    internal bool Done { get; private set; }
-    internal bool Success { get; private set; }
-    internal bool Canceled { get; private set; }
-
-
-    internal void SendProgress(int percent, string _) => Update(percent, false, false, false);
-    internal void Complete(bool ok, string _) => Update(100, true, ok, false);
-    public void Dispose() => Update(0, true, false, true);
-
-    private void Update(int percent, bool done, bool ok, bool canceled)
-    {
-        client.Dispatch(() =>
-        {
-            if (Done) return;
-            Percent = percent;
-            Done = done;
-            Success = ok;
-            Canceled = canceled;
-            client.ScoutChanged(this);
-        });
-    }
-}
