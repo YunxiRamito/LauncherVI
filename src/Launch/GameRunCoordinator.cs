@@ -106,6 +106,8 @@ internal sealed class GameRunCoordinator(ModuleLifetime lifetime, LaunchSettings
             version => begin(selected.Plan, version), owner => _attempt = owner, token, captureRecovery: multiplayer is null);
         if (handoff is not { } ready) return;
         var run = ready.Run;
+        if (stages.ShaderPrecompileSkippedByUser)
+            run = run with { Plan = LauncherYukibare.SkipAutomaticPreload(repo, run.Plan) };
         MultiplayerServer? connection = null;
         if (multiplayer != null)
         {

@@ -254,7 +254,7 @@ public sealed partial class MainWindow
         var notes = new List<string>();
         if (string.IsNullOrWhiteSpace(settings.GameDir))
             notes.Add(_text.Get("launchStatusGameDirMissing"));
-        if (!settings.Precompile.OnLaunch)
+        if (!ShaderPreflight.AutoEnabled(settings, repo, installed.Version, VersionFor(repo, installed.Version)))
             notes.Add(_text.Get("launchStatusWarmDisabled"));
 
         return string.Join(" · ", notes);
@@ -272,7 +272,7 @@ public sealed partial class MainWindow
         var settings = _settingsSession.Current;
         if (_shaderPreflight.ShadersReady(_settingsSession.Current, repo, installed.Version))
             return _text.Get("launchShadersReady");
-        if (!settings.Precompile.OnLaunch)
+        if (!ShaderPreflight.AutoEnabled(settings, repo, installed.Version, VersionFor(repo, installed.Version)))
             return _text.Get("launchStatusWarmDisabled");
         // 契约查得到就说实话（不需要游戏路径的端口不受影响），查不到时按"可能就是缺游戏目录"提示：
         // 宁可少说一句「已就绪」，也不能把一句没兑现的完成状态给用户。
@@ -704,7 +704,37 @@ public sealed partial class MainWindow
                 ReportLaunchJobFailure(job, "precompile", result.Error, error: result.Cause,
                     exitCode: result.ExitCode, operation: "Required");
                 await FailAsync(_text.Get("launchFailedTitle"), result.Error);
-            }, token);
+            }, ShowShaderSkip, token);
+    }
+
+    private Action? _skipShader;
+
+    private void ShowShaderSkip(Action? skip)
+    {
+        _skipShader = skip;
+        if (_closed) return;
+        var button = _launchLoadingScreenOpen ? ThemeSkipShaderButton : SkipShaderButton;
+        if (skip != null)
+        {
+            string label = _text.Get("launchSkipPrecompile");
+            button.Content = label;
+            AutomationProperties.SetName(button, label);
+            button.IsEnabled = true;
+            button.Visibility = Visibility.Visible;
+            return;
+        }
+        if (ThemeSkipShaderButton.FocusState != FocusState.Unfocused && _launchLoadingScreenOpen)
+            ThemePlayback.Focus(FocusState.Programmatic);
+        if (SkipShaderButton.FocusState != FocusState.Unfocused && !MainInteractionBlocked)
+            ForceStopButton.Focus(FocusState.Programmatic);
+        ThemeSkipShaderButton.Visibility = SkipShaderButton.Visibility = Visibility.Collapsed;
+    }
+
+    private void SkipShader_Click(object sender, RoutedEventArgs args)
+    {
+        if (_closed || sender is not Button button || _skipShader is not { } skip) return;
+        button.IsEnabled = false;
+        skip();
     }
 
     private string PresentShaderProgress(PrecompileProgress value)
@@ -1358,10 +1388,11 @@ public sealed partial class MainWindow
             else
             {
                 string version = installed!.Version;
-                bool supported = ShaderPreflight.SupportsLaunchPrecompile(VersionFor(repo, version), _repositories.AdapterFor(repo),
-                    settings, repo, version);
-                bool ready = supported && _shaderPreflight.ShadersReady(_settingsSession.Current, repo, version);
-                labelKey = supported && settings.Precompile.OnLaunch && !ready ? "launchCompileShaders" : "launch";
+                var contract = VersionFor(repo, version);
+                bool compile = ShaderPreflight.AutoEnabled(settings, repo, version, contract)
+                    && ShaderPreflight.SupportsLaunchPrecompile(contract, _repositories.AdapterFor(repo), settings, repo, version)
+                    && !_shaderPreflight.ShadersReady(settings, repo, version);
+                labelKey = compile ? "launchCompileShaders" : "launch";
                 if (labelKey == "launchCompileShaders") glyph = FlashGlyph;
             }
         }

@@ -36,6 +36,7 @@
     <Compile Include="../../src/Mcp/McpLauncherFilePolicy.cs" />
     <Compile Include="../../src/Mcp/McpWindowsFiles.cs" />
     <Compile Include="../../src/Engine/LauncherContractPlans.cs" />
+    <Compile Include="../../src/Engine/LauncherYukibare.cs" />
     <Compile Include="../../src/Engine/LauncherLarpLaunch.cs" />
     <Compile Include="../../src/Engine/LauncherLocalRepository.cs" />
     <Compile Include="../../src/Engine/LauncherProcess.cs" />

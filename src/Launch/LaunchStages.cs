@@ -8,6 +8,7 @@ internal enum PortProfileFirstLaunchAction { SaveAndLaunch, OpenFullSettings, As
 internal sealed class LaunchStages(bool oneClick, bool trial, bool deploy, string trialError, Func<bool>? active = null)
 {
     internal string FailureStage { get; set; } = "launch-preflight";
+    internal bool ShaderPrecompileSkippedByUser { get; private set; }
 
     internal async Task PresentAsync(ModuleLifetime launch, bool expand, Action refreshSave,
         Action expandButton, Action updateStop, Func<Task> loading, Func<Task> paint, CancellationToken token, Action? started = null)
@@ -100,6 +101,7 @@ internal sealed class LaunchStages(bool oneClick, bool trial, bool deploy, strin
         FailureStage = "precompile";
         var (outcome, translated) = await compile();
         EnsureCurrent(token);
+        ShaderPrecompileSkippedByUser = outcome == PrecompileOutcome.SkippedByUser;
         if (outcome == PrecompileOutcome.Aborted) return LaunchStep.Aborted;
         if (outcome == PrecompileOutcome.Succeeded && !translated && !oneClick && !trial)
             return LaunchStep.Compiled;

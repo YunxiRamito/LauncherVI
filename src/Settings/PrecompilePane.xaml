@@ -58,6 +58,17 @@
                                       VerticalAlignment="Center" HorizontalAlignment="Right" Toggled="OnLaunch_Toggled"
                                       AutomationProperties.AutomationId="PrecompileOnLaunchToggle" />
                     </Grid>
+                    <Grid x:Name="SkipRepoRow" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="12"
+                          SizeChanged="OnLaunchRow_SizeChanged">
+                        <StackPanel x:Name="SkipRepoText" Spacing="3" VerticalAlignment="Center">
+                            <TextBlock x:Name="SkipRepoLabel" Foreground="{StaticResource PaneTextBrush}" TextWrapping="Wrap" />
+                            <TextBlock x:Name="SkipRepoDetail" Style="{StaticResource PaneHintStyle}"
+                                       AutomationProperties.LiveSetting="Polite" />
+                        </StackPanel>
+                        <ToggleSwitch x:Name="SkipRepoToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
+                                      VerticalAlignment="Center" HorizontalAlignment="Right" Toggled="SkipRepo_Toggled"
+                                      AutomationProperties.AutomationId="PrecompileSkipRepoToggle" />
+                    </Grid>
                     <StackPanel Spacing="4">
                         <TextBlock x:Name="ModeLabel" Style="{StaticResource PaneHintStyle}" />
                         <local:LauncherComboBox x:Name="ModeSelector" HorizontalAlignment="Stretch" SelectionChanged="Mode_Changed"

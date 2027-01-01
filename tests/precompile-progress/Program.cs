@@ -20,6 +20,14 @@ if (args is ["--dual-output"])
     return 17;
 }
 
+if (args is ["--slow-compiler"])
+{
+    Console.WriteLine("compiling");
+    Console.WriteLine("late progress");
+    await Task.Delay(TimeSpan.FromMinutes(1));
+    return 0;
+}
+
 // 「管线预热不更新进度」的回归检查。
 // 关键事实：管线回执 `1,400 of 74,416 pipelines (1 %) about 85 min left` 在 ParseProgress 里
 // 匹配不到任何形状（返回 null）。所以只要解析逻辑把管线判断挂在 ParseProgress 成功之后，
@@ -97,6 +105,31 @@ using (var stop = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
     catch (OperationCanceledException) { cancelled = true; }
     Check("中途取消后不再报告进度且不误报成功", cancelled && lines == 1 && child.WaitForExit(5000),
         $"lines={lines}, cancelled={cancelled}");
+}
+
+string[] slowArgs = [.. probeArgs[..^1], "--slow-compiler"];
+using (var child = new Process { StartInfo = LauncherProcess.StartInfo(exe, slowArgs) })
+using (var skip = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
+{
+    var launch = new LauncherJob("launch", "skip-precompile");
+    var received = new List<string?>();
+    bool cancelled = false;
+    try
+    {
+        await LauncherPrecompile.RunProcessAsync(launch, child, line =>
+        {
+            received.Add(line);
+            skip.Cancel();
+        }, skip.Token);
+    }
+    catch (OperationCanceledException) when (skip.IsCancellationRequested) { cancelled = true; }
+    // No extra wait here: the game may start writing to this cache as soon as the call returns.
+    bool exited = child.HasExited;
+    Check("跳过耗时预编译时，返回前进程已退出，启动任务仍有效且没有迟到进度",
+        cancelled && exited && launch.IsRunning && !launch.Token.IsCancellationRequested && received is ["compiling"],
+        $"cancelled={cancelled}, exited={exited}, launch={launch.State}, lines={received.Count}");
+    if (!exited) LauncherJob.KillTree(child);
+    launch.Finish();
 }
 
 string[] pipelineLines =

@@ -13,7 +13,7 @@ internal static class ShaderCompilation
         GameDirectoryAccess gamePaths, LaunchSettingsWrites writes, LauncherUpdateCoordinator updates,
         string title, Func<bool> visible, Action<string> captionChanged, Func<PrecompileProgress, string> present,
         Func<PrecompilePlan, GpuAdapter?, CancellationToken, Task> prepareHeap,
-        Func<LauncherPrecompile.PrecompileRunResult, Task> fail, CancellationToken token)
+        Func<LauncherPrecompile.PrecompileRunResult, Task> fail, Action<Action?> showSkip, CancellationToken token)
     {
         string repo = installed.Repo;
         var words = PrecompileText.FromSettings(settings.Ui.Language);
@@ -44,7 +44,8 @@ internal static class ShaderCompilation
 
         using var shaderTask = updates.Track("shader", title,
             $"{repo} {installed.Version}", isUpdate: false, parent: token);
-        using var shaderCancellation = CancellationTokenSource.CreateLinkedTokenSource(token, shaderTask.Token);
+        bool required = ShaderWarmup.RequiresContract(version, installed) || contract?.RequireBeforeLaunch == true;
+        using var shaderCancellation = new ShaderCancellation(token, shaderTask.Token, required);
         token = shaderCancellation.Token;
         LauncherPrecompile.PrecompileRunResult precompileResult;
         // Stop accepting queued progress before showing an error or notifying task observers.
@@ -67,9 +68,27 @@ internal static class ShaderCompilation
                     .ConfigureAwait(true);
             }
 
-            precompileResult = await warmup.RunAsync(job, adapter, settings, installed, stageStartedAt,
-                gamePaths, completion, progress, session, token).ConfigureAwait(true);
             session.Check();
+            try
+            {
+                if (!required) showSkip(shaderCancellation.Skip);
+                precompileResult = await warmup.RunAsync(job, adapter, settings, installed, stageStartedAt,
+                    gamePaths, completion, progress, session, token).ConfigureAwait(true);
+                session.Check();
+            }
+            catch (OperationCanceledException) when (shaderCancellation.CanContinue && current())
+            {
+                string skipped = words.Pick("已跳过本次预编译", "已跳過本次預先編譯",
+                    "Precompilation skipped for this launch", "今回の事前コンパイルをスキップしました");
+                if (!shaderTask.TrySkip(skipped) || !shaderCancellation.CanContinue || !current()) throw;
+                job.Log(skipped);
+                captionChanged(skipped);
+                return PrecompileOutcome.SkippedByUser;
+            }
+            finally
+            {
+                if (!required) showSkip(null);
+            }
         }
         if (precompileResult.Cancelled)
         {
