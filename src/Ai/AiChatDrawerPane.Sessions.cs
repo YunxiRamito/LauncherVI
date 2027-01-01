@@ -46,19 +46,24 @@ public sealed partial class AiChatDrawerPane
         return "custom-" + fingerprint;
     }
 
+    private const double SessionWidth = 248;
+    private bool _sessionsBeside;
+    private bool _drawerSettled;
+    private bool _preferSessions;
     private Storyboard? _sessionsAnimation;
     private readonly List<Control> _sessionStops = [];
     private bool _sessionMenuOpen;
 
     private void InitializeConversationSessions(Button button)
     {
-        button.Click += (_, _) => ShowSessions();
+        button.Click += (_, _) => ShowSessions(userInitiated: true);
         RefreshConversationSessionsLocalization();
     }
 
     private void RefreshConversationSessionsLocalization()
     {
         string label = T("aiSessionsOpen", "聊天记录");
+        SessionsTitle.Text = label;
         ToolTipService.SetToolTip(ConversationSessionsButton, label);
         AutomationProperties.SetName(ConversationSessionsButton, label);
         string collapse = T("aiSessionsCollapse", "收起会话列表");
@@ -74,39 +79,93 @@ public sealed partial class AiChatDrawerPane
 
     private void LayoutSessions()
     {
-        const double width = 248;
-        double available = Math.Max(0, ActualWidth - 28);
-        bool beside = available >= _paneWidth + 8 + width;
-        SessionRail.Width = Math.Min(width, available);
-        SessionRail.Margin = new Thickness(0, 8, beside ? _paneWidth + 22 : 14 + Math.Max(0, _paneWidth - SessionRail.Width), 14);
+        bool beside = ActualWidth - 28 >= _paneWidth + SessionWidth;
+        if (_sessionsBeside != beside)
+        {
+            _sessionsBeside = beside;
+            if (!beside && IsConversationSessionsOpen) HideSessions(restoreFocus: false, immediate: true);
+            else if (_sessionsAnimation != null) FinishSessions();
+        }
+        Grid.SetColumn(SessionRail, beside ? 0 : 1);
+        SessionContent.Width = Math.Max(0, Math.Min(SessionWidth, _paneWidth - 2) - 1);
+        SessionsDismissLayer.Visibility = IsConversationSessionsOpen && !beside ? Visibility.Visible : Visibility.Collapsed;
+        if (_sessionsAnimation == null) SessionRail.Width = SessionContent.Width + 1;
+        TryExpandSessions();
     }
 
-    private void ShowSessions()
+    private void TryExpandSessions()
     {
-        if (NeedsAcknowledgement || !_isOpen || _isClosing || _isResettingConversation || IsConversationSessionsOpen)
-            return;
-        LayoutSessions();
+        // 窄屏只允许手动展开覆盖层，不能遮住输入框，也不改动用户在宽屏保存的偏好。
+        if (_sessionsBeside && _preferSessions && !IsConversationSessionsOpen) ShowSessions();
+    }
+
+    private void RememberSessions(bool expanded)
+    {
+        _preferSessions = expanded;
+        bool collapsed = !expanded;
+        if (_windowSettings.Current.Ui.AiSessionsCollapsed != collapsed &&
+            !_windowSettings.Edit(settings => settings.Ui.AiSessionsCollapsed = collapsed))
+            LauncherLog.Write("ai", "无法保存会话栏展开偏好。");
+    }
+
+    private void ShowSessions(bool userInitiated = false)
+    {
+        if (!_drawerSettled || IntroMask.Visibility == Visibility.Visible || NeedsAcknowledgement ||
+            !CanUseConversationSessions(_settings.Mode)) return;
+        if (IsConversationSessionsOpen) { BuildSessionList(); return; }
+        if (userInitiated) RememberSessions(true);
         IsConversationSessionsOpen = true;
-        SessionRail.Visibility = SessionsDismissLayer.Visibility = Visibility.Visible;
+        ConversationSessionsButton.Visibility = Visibility.Collapsed;
+        SessionsDismissLayer.Visibility = _sessionsBeside ? Visibility.Collapsed : Visibility.Visible;
+        SessionRail.Visibility = Visibility.Visible;
         SessionRail.IsHitTestVisible = true;
         BuildSessionList();
         SessionsScroll.ChangeView(null, 0, null, true);
         AnimateSessions(true);
-        if (ConversationSessionsButton.FocusState == FocusState.Keyboard)
-            DeferFocus(NewChatButton);
-        else
-            NewChatButton.Focus(FocusState.Pointer);
+        if (userInitiated) DeferFocus(NewChatButton);
     }
 
-    private void HideSessions(bool restoreFocus = true)
+    private void HideSessions(bool restoreFocus = true, bool immediate = false)
     {
-        if (!IsConversationSessionsOpen) return;
+        if (!IsConversationSessionsOpen)
+        {
+            if (immediate && _sessionsAnimation != null) FinishSessions();
+            return;
+        }
         IsConversationSessionsOpen = false;
         _sessionMenuOpen = false;
         SessionRail.IsHitTestVisible = false;
         SessionsDismissLayer.Visibility = Visibility.Collapsed;
-        AnimateSessions(false);
+        if (!NeedsAcknowledgement) ConversationSessionsButton.Visibility = Visibility.Visible;
+        if (immediate) FinishSessions();
+        else AnimateSessions(false);
         if (restoreFocus) DeferFocus(ConversationSessionsButton);
+    }
+
+    private void CollapseSessions()
+    {
+        if (!IsConversationSessionsOpen) return;
+        RememberSessions(false);
+        HideSessions();
+    }
+
+    private void ReturnToChat()
+    {
+        if (!_sessionsBeside) HideSessions(false);
+    }
+
+    private void FinishSessions()
+    {
+        var animation = _sessionsAnimation;
+        _sessionsAnimation = null;
+        animation?.Stop();
+        SessionOffset.X = 0;
+        SessionRail.Opacity = 1;
+        SessionRail.Width = SessionContent.Width + 1;
+        if (IsConversationSessionsOpen) return;
+        SessionRail.Visibility = Visibility.Collapsed;
+        SessionRows.Children.Clear();
+        _sessionStops.Clear();
     }
 
     private void AnimateSessions(bool show)
@@ -114,24 +173,15 @@ public sealed partial class AiChatDrawerPane
         double from = _sessionsAnimation is null ? (show ? 0 : 1) : SessionRail.Opacity;
         _sessionsAnimation?.Stop();
         _sessionsAnimation = null;
-        void Finish()
+        if (_reduceMotion || _highContrast || _isClosing || NeedsAcknowledgement || ConversationScopeChanged(_settings))
         {
-            SessionOffset.X = 0;
-            SessionRail.Opacity = 1;
-            if (show) return;
-            SessionRail.Visibility = Visibility.Collapsed;
-            SessionRows.Children.Clear();
-            _sessionStops.Clear();
-        }
-        if (_reduceMotion || _isClosing || NeedsAcknowledgement || ConversationScopeChanged(_settings))
-        {
-            Finish();
+            FinishSessions();
             return;
         }
         var sb = new Storyboard();
         void Tween(DependencyObject target, string property, double start, double end)
         {
-            var anim = new DoubleAnimationUsingKeyFrames();
+            var anim = new DoubleAnimationUsingKeyFrames { EnableDependentAnimation = property == "Width" };
             anim.KeyFrames.Add(new DiscreteDoubleKeyFrame { KeyTime = TimeSpan.Zero, Value = start });
             anim.KeyFrames.Add(new SplineDoubleKeyFrame
             {
@@ -143,14 +193,9 @@ public sealed partial class AiChatDrawerPane
             sb.Children.Add(anim);
         }
         Tween(SessionRail, "Opacity", from, show ? 1 : 0);
-        Tween(SessionOffset, "X", 16 * (1 - from), show ? 0 : 16);
-        sb.Completed += (_, _) =>
-        {
-            if (!ReferenceEquals(sb, _sessionsAnimation)) return;
-            _sessionsAnimation = null;
-            sb.Stop();
-            Finish();
-        };
+        if (_sessionsBeside) Tween(SessionRail, "Width", from * SessionWidth, show ? SessionWidth : 0);
+        else Tween(SessionOffset, "X", -16 * (1 - from), show ? 0 : -16);
+        sb.Completed += (_, _) => { if (ReferenceEquals(sb, _sessionsAnimation)) FinishSessions(); };
         _sessionsAnimation = sb;
         sb.Begin();
     }
@@ -161,11 +206,16 @@ public sealed partial class AiChatDrawerPane
         HideSessions();
     }
 
-    private void CollapseSessionsButton_Click(object sender, RoutedEventArgs e) => HideSessions();
+    private void CollapseSessionsButton_Click(object sender, RoutedEventArgs e) => CollapseSessions();
 
     private void CloseSessionControls()
     {
-        HideSessions(false);
+        HideSessions(restoreFocus: false, immediate: true);
+        CloseSessionDialogs();
+    }
+
+    private void CloseSessionDialogs()
+    {
         _deleteConversationDialog?.Hide();
         _memoryDialog?.Hide();
     }
@@ -173,7 +223,7 @@ public sealed partial class AiChatDrawerPane
     // Reset file grants even if a recovered operation needs its original transport ID.
     private IReadOnlyList<AiChatMessage> ActivateConversationSession(AiChatSession? session)
     {
-        CloseSessionControls();
+        CloseSessionDialogs();
         AiServiceMode mode = _settings.Mode;
         string scope = ConversationScope(_settings);
         bool enteringScope = _activeConversationScope != scope;
@@ -407,7 +457,7 @@ public sealed partial class AiChatDrawerPane
                 if (excerpt.Length == 0) return;
                 InputBox.Text = excerpt + Environment.NewLine + InputBox.Text;
                 InputBox.SelectionStart = InputBox.Text.Length;
-                HideSessions(false);
+                ReturnToChat();
                 DeferFocus(InputBox);
             };
             menu.Items.Add(quote);
@@ -451,7 +501,7 @@ public sealed partial class AiChatDrawerPane
             return;
         if (_localConversationSaved && id == _activeLocalConversationId)
         {
-            HideSessions(false);
+            ReturnToChat();
             DeferFocus(InputBox);
             return;
         }
@@ -468,7 +518,7 @@ public sealed partial class AiChatDrawerPane
             BuildSessionList();
             return;
         }
-        HideSessions(false);
+        ReturnToChat();
         SoundRequested?.Invoke(this, "selected");
         await ResetConversationAsync(session);
         DeferFocus(InputBox);
@@ -499,7 +549,6 @@ public sealed partial class AiChatDrawerPane
         if (!CanUseConversationSessions(mode) || XamlRoot is not { } root || _deleteConversationDialog is not null ||
             _fileApprovalDialog is not null || _memoryDialog is not null)
             return;
-        HideSessions(false);
         var scope = _activeConversationScope;
         var memory = MemoryStore;
         string body = T("aiSessionsDeleteBody", "此操作会从这台设备的启动器中移除此聊天记录，无法在启动器内恢复。已发送给 AI 服务的消息仍受该服务的保留政策约束。");
@@ -579,9 +628,11 @@ public sealed partial class AiChatDrawerPane
         SoundRequested?.Invoke(this, "selected");
         if (current)
         {
+            ReturnToChat();
             await ResetConversationAsync();
             DeferFocus(InputBox);
         }
+        else BuildSessionList();
     }
 
     private bool CanUseConversationSessions(AiServiceMode mode) =>

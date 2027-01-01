@@ -21,15 +21,12 @@ public sealed partial class MainWindow
 
     private void ApplyTitleUpdatesAppearance() =>
         _titleUpdates?.ApplyAppearance(_shellPalette, _highContrast,
-            _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
+            _appearance.WindowStyle == AppearanceWindowStyle.Windows11, _skinPolicy.Radius);
 
     private void InitializeTitleUpdates()
     {
         _titleUpdates = new LauncherTitleUpdates(
-            HomeTaskHost,
-            (Style)Root.Resources["ShellCommand"],
-            (Microsoft.UI.Xaml.Media.Brush)Root.Resources["GreetingAccentBrush"],
-            _reduceMotion);
+            MoreButton, (Microsoft.UI.Xaml.Media.Brush)Root.Resources["GreetingAccentBrush"], _reduceMotion);
         var lifetime = _modules.Update;
         void Pause(string id, bool paused)
         {
@@ -57,7 +54,8 @@ public sealed partial class MainWindow
         }
         lifetime.OnClose("task-center.actions", () =>
         {
-            _titleUpdates.OpenRequested -= ShowTaskCenterAt;
+            _titleUpdates.ConsoleRequested -= OpenConsolePane;
+            _titleUpdates.FailureVisibilityChanged -= UpdateHomeHint;
             _titleUpdates.Requested -= OnTitleUpdateRequested;
             _titleUpdates.RetryRequested -= ReviewFailedTask;
             _titleUpdates.PauseTaskRequested -= Pause;
@@ -65,7 +63,8 @@ public sealed partial class MainWindow
             _titleUpdates.ClearCompletedRequested -= Clear;
             _titleUpdates.CancelTaskRequested -= Cancel;
         });
-        _titleUpdates.OpenRequested += ShowTaskCenterAt;
+        _titleUpdates.ConsoleRequested += OpenConsolePane;
+        _titleUpdates.FailureVisibilityChanged += UpdateHomeHint;
         _titleUpdates.Requested += OnTitleUpdateRequested;
         _titleUpdates.RetryRequested += ReviewFailedTask;
         _titleUpdates.PauseTaskRequested += Pause;
@@ -169,7 +168,7 @@ public sealed partial class MainWindow
             _activityTimer?.Start();
     }
 
-    internal void OpenTaskCenter() => ShowTaskCenterAt(DetachedNavigation ? TitleBar : ShellNav);
+    internal void OpenTaskCenter() => ShowTaskCenterAt(MoreButton.Visibility == Visibility.Visible ? MoreButton : TitleBar);
 
     private void ShowTaskCenterAt(FrameworkElement anchor)
     {
@@ -178,10 +177,7 @@ public sealed partial class MainWindow
         RefreshTitleUpdates();
         RefreshUpdateActivity();
         PlayThemeSound(_titleUpdates.IsActivityFlyoutOpen ? "back" : "selected");
-        // Align the home flyout with the launch controls. Right-aligning it to the
-        // small download button pushes the wider panel against the window edge.
-        bool home = anchor == _titleUpdates.Buttons[0];
-        _titleUpdates.Show(home ? RepositoryStatusRow : anchor, home);
+        _titleUpdates.Show(anchor);
     }
 
     private void ReviewFailedTask(UpdateTaskSnapshot task)

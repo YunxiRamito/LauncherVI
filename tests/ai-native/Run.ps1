@@ -1,8 +1,7 @@
 # Run only via the managed workspace runner. Never instrument the shipping executable.
-param([switch]$IssueOnly, [switch]$EvidenceOnly, [switch]$PluginsOnly, [switch]$ModPackMenuOnly, [switch]$CloudSavesOnly, [switch]$RankingOnly, [switch]$UpdatesOnly, [switch]$ExtrasOnly)
+param([switch]$IssueOnly, [switch]$EvidenceOnly, [switch]$PluginsOnly, [switch]$ModPackMenuOnly, [switch]$CloudSavesOnly, [switch]$ExtraGalleryOnly, [switch]$SessionsOnly, [switch]$TitleTasksOnly, [switch]$SavePickerOnly, [switch]$VersionBadgesOnly, [switch]$RankingOnly, [switch]$UpdatesOnly)
 $ErrorActionPreference = 'Stop'
-$paneCount = [int]$PluginsOnly.IsPresent + [int]$ModPackMenuOnly.IsPresent + [int]$CloudSavesOnly.IsPresent + [int]$RankingOnly.IsPresent + [int]$UpdatesOnly.IsPresent
-$paneCount += [int]$ExtrasOnly.IsPresent
+$paneCount = [int]$PluginsOnly.IsPresent + [int]$ModPackMenuOnly.IsPresent + [int]$CloudSavesOnly.IsPresent + [int]$ExtraGalleryOnly.IsPresent + [int]$SessionsOnly.IsPresent + [int]$TitleTasksOnly.IsPresent + [int]$SavePickerOnly.IsPresent + [int]$VersionBadgesOnly.IsPresent + [int]$RankingOnly.IsPresent + [int]$UpdatesOnly.IsPresent
 if ($paneCount -gt 1 -or ($paneCount -and ($IssueOnly -or $EvidenceOnly))) {
     throw 'Choose only one settings pane or the AI probe.'
 }
@@ -42,6 +41,10 @@ Copy-Item -LiteralPath "$PSScriptRoot/PluginModeChecks.cs" -Destination "$test/s
 Copy-Item -LiteralPath "$PSScriptRoot/ModPackMenuChecks.cs" -Destination "$test/src/App/ModPackMenuChecks.cs"
 Copy-Item -LiteralPath "$PSScriptRoot/ExtraChecks.cs" -Destination "$test/src/App/ExtraChecks.cs"
 Copy-Item -LiteralPath "$PSScriptRoot/CloudSaveChecks.cs" -Destination "$test/src/App/CloudSaveChecks.cs"
+Copy-Item -LiteralPath "$PSScriptRoot/ExtraGalleryChecks.cs" -Destination "$test/src/App/ExtraGalleryChecks.cs"
+Copy-Item -LiteralPath "$PSScriptRoot/TitleTaskChecks.cs" -Destination "$test/src/App/TitleTaskChecks.cs"
+Copy-Item -LiteralPath "$PSScriptRoot/SavePickerChecks.cs" -Destination "$test/src/App/SavePickerChecks.cs"
+Copy-Item -LiteralPath "$PSScriptRoot/VersionBadgeChecks.cs" -Destination "$test/src/App/VersionBadgeChecks.cs"
 Copy-Item -LiteralPath "$PSScriptRoot/RankingChecks.cs" -Destination "$test/src/App/RankingChecks.cs"
 Copy-Item -LiteralPath "$PSScriptRoot/UpdateChecks.cs" -Destination "$test/src/App/UpdateChecks.cs"
 Set-Location -LiteralPath $test
@@ -57,8 +60,12 @@ $runtime = if ($env:DOTNET_ROOT_X64) {
 $assembly = [IO.Path]::ChangeExtension($exe, '.dll')
 $env:LAUNCHER_VI_TEST_PLUGINS_ONLY = if ($PluginsOnly) { '1' } else { $null }
 $env:LAUNCHER_VI_TEST_MOD_PACK_MENU_ONLY = if ($ModPackMenuOnly) { '1' } else { $null }
-$env:LAUNCHER_VI_TEST_EXTRAS_ONLY = if ($ExtrasOnly) { '1' } else { $null }
 $env:LAUNCHER_VI_TEST_CLOUD_SAVES_ONLY = if ($CloudSavesOnly) { '1' } else { $null }
+$env:LAUNCHER_VI_TEST_EXTRA_GALLERY_ONLY = if ($ExtraGalleryOnly) { '1' } else { $null }
+$env:LAUNCHER_VI_TEST_SESSIONS_ONLY = if ($SessionsOnly) { "1" } else { $null }
+$env:LAUNCHER_VI_TEST_TITLE_TASKS_ONLY = if ($TitleTasksOnly) { "1" } else { $null }
+$env:LAUNCHER_VI_TEST_SAVE_PICKER_ONLY = if ($SavePickerOnly) { "1" } else { $null }
+$env:LAUNCHER_VI_TEST_VERSION_BADGES_ONLY = if ($VersionBadgesOnly) { "1" } else { $null }
 $env:LAUNCHER_VI_TEST_RANKING_ONLY = if ($RankingOnly) { '1' } else { $null }
 $env:LAUNCHER_VI_TEST_UPDATES_ONLY = if ($UpdatesOnly) { '1' } else { $null }
 if ($paneCount) {

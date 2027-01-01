@@ -519,8 +519,47 @@ internal static class SaveActivationChecks
         LauncherSaves.QueueSlotSource(test, key, target);
         check(Apply(() => true) is { Ok: true } && File.ReadAllText(runtimeFile) == "replacement",
             "selecting the existing runtime slot can still touch and finalize it");
+        TestRuntimeRoute(work, check, fixture);
         TestSkippedActivation(work, check, fixture);
         TestSelection(work, check, fixture);
+    }
+
+    private static void TestRuntimeRoute(string work, Action<bool, string> check, Func<string, string, string, string> fixture)
+    {
+        const string repo = "Test/Suspect";
+        string home = Path.Combine(work, "profile"), profile = LauncherSaves.ProfileSaves(home);
+        string original = Path.Combine(work, "original");
+        string runtime = Path.Combine(original, "7952987A", "saves");
+        string file = fixture(runtime, Slot, "original");
+        fixture(profile, Slot, "profile");
+        foreach (string exe in new[] { "suspect-classic.exe", "victory-suspect.exe" })
+        {
+            var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["SUSPECTCLASSIC_DATA_DIR"] = original,
+                ["SUSPECT_DATA_DIR"] = original,
+                ["XDG_CACHE_HOME"] = original,
+            };
+            check(LauncherSaves.RouteProfile(env, home, LauncherVersionContract.PortEnvPrefix(exe)) &&
+                env["SUSPECT_DATA_DIR"] == Path.Combine(home, "data") && env["XDG_CACHE_HOME"] == original &&
+                LauncherSaves.ResolveRuntimeSavesDir(env, work) == profile,
+                "Suspect profile routing updates the real contract key and agrees with the cloud baseline");
+        }
+        var settings = new LauncherSettings();
+        LauncherSaves.TryMarkActiveSlot(settings, repo, profile, Slot, () => true);
+        var result = LauncherVI.LaunchSavePreparation.ApplyAsync(settings, repo, new() { ["SUSPECT_DATA_DIR"] = original },
+            "suspect-classic.exe", () => throw new InvalidOperationException(), _ => { }, () => true, CancellationToken.None).GetAwaiter().GetResult();
+        check(result is { CanSkip: true, Failure.FailureOperation: "SaveConflict" } && File.ReadAllText(file) == "original" &&
+            LauncherSaves.PendingSlotSourceFor(settings, repo) == profile, "launch refuses to overwrite a different runtime save");
+        string slotDir = Directory.GetParent(file)!.Parent!.FullName;
+        Directory.Move(slotDir, slotDir + ".gone");
+        check(LauncherSaves.ApplyPendingSlotAsync(settings, repo, runtime, () => true, createOnly: true).GetAwaiter().GetResult() is { FailureOperation: "SaveConflict" }
+            && !Directory.Exists(slotDir), "a tombstoned runtime slot is not a free destination");
+        Directory.Move(slotDir + ".gone", slotDir);
+        var other = Path.Combine(work, "new-profile");
+        check(LauncherSaves.ApplyPendingSlotAsync(settings, repo, other, () => true, createOnly: true).GetAwaiter().GetResult() is { Ok: true } &&
+            LauncherSaves.ListSlots(other).Single().Id == Slot && File.ReadAllText(file) == "original",
+            "an empty runtime can receive the slot without replacing existing progress");
     }
 
     private static void TestSkippedActivation(string work, Action<bool, string> check, Func<string, string, string, string> fixture)

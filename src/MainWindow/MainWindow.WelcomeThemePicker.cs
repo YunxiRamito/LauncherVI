@@ -39,7 +39,7 @@ public sealed partial class MainWindow
         _welcomeThemeChoices.Clear();
         _welcomeThemeSelected.Clear();
         _welcomeApplyThemeId = null;
-        _welcomeUseThemeSounds = false;
+        _welcomeUseThemeSounds = _appearance.SoundMode == "theme" && LauncherThemeDefaults.HasBuiltInSounds();
         _welcomeThemePickerCancellation = CancellationTokenSource.CreateLinkedTokenSource(_modules.Theme.Token);
         var previews = _welcomeSource.Previews();
         var cancellation = _welcomeThemePickerCancellation.Token;

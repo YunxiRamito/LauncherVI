@@ -574,6 +574,17 @@ if (args is ["--download-404"])
     finally { Directory.Delete(removalRoot, recursive: true); }
 }
 
+if (args is ["--upgrade-cleanup"])
+{
+    try
+    {
+        await RepositoryUpgradeCleanupChecks.RunAsync(Check);
+        Console.WriteLine($"Upgrade cleanup: {passed} passed, {failures} failed");
+        return failures == 0 ? 0 : 1;
+    }
+    finally { Directory.Delete(removalRoot, recursive: true); }
+}
+
 if (args is ["--repository-deployment"])
 {
     try

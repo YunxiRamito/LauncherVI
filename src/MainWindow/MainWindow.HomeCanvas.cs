@@ -161,6 +161,7 @@ public sealed partial class MainWindow
         {
             // UI automation runs offline and never modifies the regular PortWatch cache.
             PortWatchParser.ParseCommunity(sample, _portWatchClient.Current);
+            _portWatchClient.Current.SiteStats = PortWatchParser.ParseSiteStats(sample);
             _portWatchClient.Current.LiveViewers = PortWatchParser.ParseLiveViewers(sample);
             _widgetsSurface?.RefreshPortWatch();
         }

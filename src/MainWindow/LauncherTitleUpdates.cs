@@ -8,7 +8,7 @@ using Microsoft.UI.Xaml.Media;
 namespace LauncherVI;
 
 /// <summary>
-/// Home and Settings share this task flyout. Only immutable snapshots cross into the
+/// The title bar and Settings share this task flyout. Only immutable snapshots cross into the
 /// presentation layer. No operation is owned by the flyout or stopped on light dismiss.
 /// </summary>
 internal sealed class LauncherTitleUpdates
@@ -18,25 +18,16 @@ internal sealed class LauncherTitleUpdates
     private sealed record TaskRow(Section Owner, Border Card, TextBlock Title, TextBlock Status, TextBlock Detail,
         ProgressBar Bar, Button Cancel, Button Pause, Button Retry);
 
-    private readonly Grid _host;
     private readonly Button _button;
-    private readonly TextBlock _count;
-    private readonly Border _track;
-    private readonly ScaleTransform _progress = new() { ScaleX = 0 };
+    private readonly FontIcon _more = Icon("\uE712", 16);
+    private readonly FontIcon _download = Icon("\uE896", 17);
+    private readonly Microsoft.UI.Xaml.Shapes.Ellipse _dot;
+    private readonly TaskCenterView _view = new();
+    private readonly ProgressRing _progress;
+    private readonly TextBlock _percent;
     private readonly bool _reduceMotion;
     private readonly Flyout _flyout = new();
-    private readonly ScrollViewer _scroll = new()
-    {
-        VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-        HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-        HorizontalScrollMode = ScrollMode.Disabled,
-    };
-    private readonly StackPanel _panel = new() { Spacing = 12, Padding = new Thickness(0, 0, 10, 0) };
-    private readonly TextBlock _title = Heading(18);
-    private readonly TextBlock _empty = new() { TextWrapping = TextWrapping.Wrap };
     private readonly Button _clear = ActionButton("TaskCenterClear");
-    private readonly Button _settings = ActionButton("TaskCenterUpdates");
-    private readonly Button _limit = ActionButton("TaskCenterLimit");
     private readonly MenuFlyout _speeds = new();
     private readonly Section _running, _queued, _recent, _updates;
     private readonly UpdateLink[] _links;
@@ -49,10 +40,10 @@ internal sealed class LauncherTitleUpdates
     private IReadOnlyList<UpdateTaskSnapshot> _tasks = [];
     private IReadOnlyDictionary<string, bool> _pausable = new Dictionary<string, bool>();
     private LauncherText? _text;
-    private bool _homeAnchor;
     private readonly HashSet<string> _seenErrors = new(StringComparer.Ordinal);
 
-    internal Button[] Buttons { get; }
+    internal bool HasUnseenFailure { get; private set; }
+    internal event Action? FailureVisibilityChanged;
     internal bool IsActivityFlyoutOpen => _flyout.IsOpen;
     internal event Action<TitleUpdateKind>? Requested;
     internal event Action? ClearCompletedRequested;
@@ -60,66 +51,60 @@ internal sealed class LauncherTitleUpdates
     internal event Action<string, bool>? PauseTaskRequested;
     internal event Action<int>? SpeedLimitRequested;
     internal event Action<UpdateTaskSnapshot>? RetryRequested;
-    internal event Action<FrameworkElement>? OpenRequested;
+    internal event Action? ConsoleRequested;
 
-    internal LauncherTitleUpdates(Grid host, Style style, Brush iconBrush, bool reduceMotion)
+    internal LauncherTitleUpdates(Button button, Brush iconBrush, bool reduceMotion)
     {
-        _host = host;
         _reduceMotion = reduceMotion;
-        var icon = Icon("\uE896", 17);
-        _count = new TextBlock
+        _button = button;
+        _more.RenderTransformOrigin = new Windows.Foundation.Point(0.5, 0.5);
+        _more.RenderTransform = new RotateTransform { Angle = 90 };
+        _dot = new Microsoft.UI.Xaml.Shapes.Ellipse
         {
-            FontSize = 10, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Width = 6, Height = 6, Fill = iconBrush, Visibility = Visibility.Collapsed,
             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
-            Foreground = iconBrush, Margin = new Thickness(0, -2, 0, 0),
         };
-        _track = new Border
+        _download.Visibility = Visibility.Collapsed;
+        _progress = new ProgressRing
         {
-            Height = 2, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(3, 0, 3, 0),
-            Background = iconBrush, RenderTransformOrigin = new(0, .5), RenderTransform = _progress,
+            IsIndeterminate = false, IsActive = false, Width = 28, Height = 28,
+            Foreground = iconBrush, Visibility = Visibility.Collapsed,
         };
-        var content = new Grid { Children = { icon, _count, _track } };
+        _percent = new TextBlock
+        {
+            FontSize = 9, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, IsTextScaleFactorEnabled = false,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+        };
+        var content = new Grid { Width = 28, Height = 28, IsHitTestVisible = false,
+            Children = { _more, _download, _dot, _progress, _percent } };
         AutomationProperties.SetAccessibilityView(content, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
-        _button = new Button
-        {
-            Style = style, Height = double.NaN, Padding = new Thickness(0, 2, 0, 2),
-            VerticalAlignment = VerticalAlignment.Stretch, HorizontalAlignment = HorizontalAlignment.Stretch,
-            VerticalContentAlignment = VerticalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Content = content,
-        };
-        AutomationProperties.SetAutomationId(_button, "UpdateActivityChip");
-        AutomationProperties.SetAcceleratorKey(_button, "Ctrl+J");
-        _button.Click += (_, _) => OpenRequested?.Invoke(_button);
-        host.Children.Add(_button);
-        Buttons = [_button];
-        if (!reduceMotion) LauncherButtonMotion.AttachFade(host, milliseconds: 180);
+        _button.Content = content;
+        if (!reduceMotion) LauncherButtonMotion.AttachFade(content, milliseconds: 160);
 
-        AutomationProperties.SetAutomationId(_scroll, "TaskCenterPanel");
-        _scroll.Content = _panel;
-        _scroll.IsTabStop = false;
-        _flyout.Content = _scroll;
+        _flyout.AreOpenCloseAnimationsEnabled = !reduceMotion;
+        _flyout.Content = _view;
         _flyout.Opening += (_, _) =>
         {
             ApplyTheme();
             RenderRows();
-            _scroll.ChangeView(null, 0, null, true);
+            _view.ScrollToTop();
         };
         _flyout.Closed += (_, _) =>
         {
-            _homeAnchor = false;
             // Avoid holding live progress animations while the flyout is closed.
             foreach (var row in _rows.Values) row.Bar.IsIndeterminate = false;
             RefreshButton();
         };
 
-        _panel.Children.Add(Header(_title, _settings));
-        _empty.Foreground = _muted;
-        _panel.Children.Add(_empty);
+        _view.Connect(reduceMotion, _speeds, () =>
+        {
+            _flyout.Hide();
+            ConsoleRequested?.Invoke();
+        }, () => Request(TitleUpdateKind.Settings));
         _running = AddSection();
         _queued = AddSection();
         _updates = AddSection();
         _recent = AddSection(_clear);
-        _settings.Click += (_, _) => Request(TitleUpdateKind.Settings);
         _clear.Click += (_, _) => ClearCompletedRequested?.Invoke();
         _links =
         [
@@ -128,8 +113,6 @@ internal sealed class LauncherTitleUpdates
             AddUpdate(TitleUpdateKind.Plugins, "PluginUpdateChip", "\uEA86"),
             AddUpdate(TitleUpdateKind.Mods, "ModUpdateChip", "\uE7FC"),
         ];
-        _limit.HorizontalAlignment = HorizontalAlignment.Left;
-        _limit.Flyout = _speeds;
         _speeds.Opening += (_, _) =>
         {
             if (_text is null) return;
@@ -142,7 +125,6 @@ internal sealed class LauncherTitleUpdates
             }
             if (!_highContrast) LauncherDialog.ApplyFlyoutPalette(_speeds, _theme);
         };
-        _panel.Children.Add(_limit);
     }
 
     private void Request(TitleUpdateKind kind)
@@ -160,7 +142,7 @@ internal sealed class LauncherTitleUpdates
         root.Children.Add(list);
         // An outgoing card must not be retained by a removal transition during a section change.
         if (!_reduceMotion) LauncherButtonMotion.AttachFade(root);
-        _panel.Children.Add(root);
+        _view.AddSection(root);
         return new Section(root, title, list);
     }
 
@@ -195,19 +177,21 @@ internal sealed class LauncherTitleUpdates
         return new UpdateLink(kind, button, label, tip);
     }
 
-    internal void Show(FrameworkElement anchor, bool home)
+    internal void Show(FrameworkElement anchor)
     {
         if (_flyout.IsOpen) { _flyout.Hide(); return; }
         if (anchor.XamlRoot is not { } root || !anchor.IsLoaded) return;
-        _homeAnchor = home;
-        _scroll.Width = Math.Clamp(root.Size.Width - 80, 240, 360);
-        _scroll.MaxHeight = Math.Clamp(root.Size.Height - 112, 130, 460);
-        _flyout.Placement = home ? FlyoutPlacementMode.TopEdgeAlignedLeft : FlyoutPlacementMode.Bottom;
+        _view.Width = Math.Clamp(root.Size.Width - 32, 240, 308);
+        _view.MaxHeight = Math.Clamp(root.Size.Height - 88, 145, 480);
+        _flyout.Placement = anchor == _button ? FlyoutPlacementMode.BottomEdgeAlignedRight : FlyoutPlacementMode.Bottom;
         _flyout.ShowAt(anchor);
     }
 
-    internal void ApplyAppearance(LauncherPalette palette, bool highContrast, bool rounded)
+    private double? _skinRadius;
+
+    internal void ApplyAppearance(LauncherPalette palette, bool highContrast, bool rounded, double? skinRadius = null)
     {
+        _skinRadius = skinRadius;
         _theme = LauncherDialogTheme.FromPalette(palette, rounded);
         _highContrast = highContrast;
         _fill.Color = highContrast ? _theme.Surface : LauncherControlFill.Rest(_theme.IsDark);
@@ -225,11 +209,27 @@ internal sealed class LauncherTitleUpdates
         if (_highContrast)
         {
             _flyout.ClearValue(Flyout.FlyoutPresenterStyleProperty);
-            _scroll.Resources.Clear();
-            _scroll.RequestedTheme = ElementTheme.Default;
+            _view.Resources.Clear();
+            _view.RequestedTheme = ElementTheme.Default;
         }
-        else LauncherDialog.ApplyFlyoutPalette(_flyout, _theme);
-        LauncherCornerStyle.Sweep(_panel, _theme.Rounded);
+        else
+        {
+            LauncherDialog.ApplyFlyoutPalette(_flyout, _theme);
+            var surface = new LinearGradientBrush { EndPoint = new Windows.Foundation.Point(.45, 1) };
+            surface.GradientStops.Add(new GradientStop { Color = LauncherPalette.Mix(_theme.Surface, _theme.ControlAccent, .045) });
+            surface.GradientStops.Add(new GradientStop { Color = _theme.Surface, Offset = 1 });
+            _flyout.FlyoutPresenterStyle = new Style(typeof(FlyoutPresenter))
+            {
+                BasedOn = _flyout.FlyoutPresenterStyle,
+                Setters =
+                {
+                    new Setter { Property = Control.PaddingProperty, Value = new Thickness(0) },
+                    new Setter { Property = Control.BackgroundProperty, Value = surface },
+                    new Setter { Property = Control.CornerRadiusProperty, Value = new CornerRadius(_theme.Rounded ? _skinRadius ?? 12 : 0) },
+                },
+            };
+        }
+        _view.ApplyPalette(_theme, _highContrast);
     }
 
     internal void Refresh(LauncherText text, string? version, int repos, int mods,
@@ -237,9 +237,7 @@ internal sealed class LauncherTitleUpdates
     {
         _text = text;
         _pendingCount = (version != null ? 1 : 0) + repos + plugins + mods;
-        _title.Text = text.Get("taskCenterTitle");
-        _empty.Text = text.Get("taskCenterEmpty");
-        _settings.Content = text.Get("taskCenterUpdates");
+        _view.Localize(text);
         _clear.Content = text.Get("taskCenterClear");
         _updates.Header.Text = text.Get("updatesAvailableSection");
         _updates.Root.Visibility = Visible(_pendingCount > 0);
@@ -287,19 +285,33 @@ internal sealed class LauncherTitleUpdates
         if (_text is not { } text) return;
         int active = _tasks.Count(t => t.IsActive);
         int failed = _tasks.Count(t => t.IsError && !_seenErrors.Contains(t.Id));
-        int count = active > 0 ? active : _pendingCount;
-        bool visible = count > 0 || failed > 0 || _homeAnchor;
-        _host.Visibility = _button.Visibility = Visible(visible);
-        _empty.Visibility = Visible(_tasks.Count == 0 && _pendingCount == 0);
-        if (!visible) return;
+        var transfers = _tasks.Where(t => t.IsActive && !t.IsQueued && !t.IsCancelling).ToArray();
+        if (HasUnseenFailure != (failed > 0))
+        {
+            HasUnseenFailure = failed > 0;
+            FailureVisibilityChanged?.Invoke();
+        }
+        _view.ShowEmpty(_tasks.Count == 0 && _pendingCount == 0);
 
-        _count.Text = count switch { 0 when failed > 0 => "!", 0 => "", > 9 => "9+", _ => count.ToString() };
-        _track.Visibility = Visible(active > 0);
-        _progress.ScaleX = active == 0 ? 0 : Math.Clamp(_tasks.Where(t => t.IsActive).Average(t => t.Percent) / 100, 0, 1);
+        bool running = transfers.Length > 0;
+        bool hasUpdate = _pendingCount > 0;
+        _more.Visibility = Visible(!running && !hasUpdate);
+        _download.Visibility = _dot.Visibility = Visible(!running && hasUpdate);
+        _progress.Visibility = Visible(running);
+        _progress.IsActive = running;
+        _progress.IsIndeterminate = running && transfers.All(t => t.TotalBytes <= 0 && t.Percent <= 0 && !_pausable.GetValueOrDefault(t.Id));
+        _percent.Visibility = Visible(running && !_progress.IsIndeterminate);
+        if (running)
+        {
+            _progress.Value = Math.Clamp(transfers.Average(t => t.Percent), 0, 100);
+            _percent.Text = $"{_progress.Value:0}%";
+        }
         string summary = active > 0 ? string.Format(text.Get("taskCenterRunning"), active)
             : _pendingCount > 0 ? string.Format(text.Get("updatesAvailableSummary"), _pendingCount)
             : failed > 0 ? string.Format(text.Get("taskCenterFailed"), failed) : "";
-        string label = text.Get("taskCenterTitle") + " (Ctrl+J)\n" + summary;
+        string label = $"{text.Get("more")} · {text.Get("taskCenterTitle")} (Ctrl+J) · {text.Get("consoleHeading")}";
+        if (summary.Length > 0) label += Environment.NewLine + summary;
+        if (_percent.Visibility == Visibility.Visible) label += " · " + _percent.Text;
         if (AutomationProperties.GetName(_button) == label) return;
         AutomationProperties.SetName(_button, label);
         ToolTipService.SetToolTip(_button, label);
@@ -308,8 +320,7 @@ internal sealed class LauncherTitleUpdates
     private void RenderRows()
     {
         if (_text is not { } text) return;
-        _limit.Content = string.Format(text.Get("taskCenterLimit"), SpeedLabel(text, _speedLimit));
-        ToolTipService.SetToolTip(_limit, text.Get("taskCenterLimitHint"));
+        _view.SetLimit(text, SpeedLabel(text, _speedLimit));
         var ids = _tasks.Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
         _seenErrors.IntersectWith(ids);
         foreach (var failed in _tasks.Where(t => t.IsError)) _seenErrors.Add(failed.Id);
@@ -340,6 +351,7 @@ internal sealed class LauncherTitleUpdates
         _running.Root.Visibility = Visible(running > 0);
         _queued.Root.Visibility = Visible(queued > 0);
         _recent.Root.Visibility = Visible(finished > 0);
+        _running.Header.Visibility = Visible(_tasks.Count > 1 || _pendingCount > 0);
         _running.Header.Text = string.Format(text.Get("taskCenterRunning"), running);
         _queued.Header.Text = string.Format(text.Get("taskCenterQueued"), queued);
         _recent.Header.Text = text.Get("taskCenterRecent");
@@ -350,9 +362,9 @@ internal sealed class LauncherTitleUpdates
         var title = Heading(14);
         var subtitle = new TextBlock { FontSize = 12, Foreground = _muted, TextWrapping = TextWrapping.Wrap };
         var status = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
-        var cancel = ActionButton("TaskCancel_" + task.Id);
+        var cancel = TaskCommand("TaskCancel_" + task.Id, Symbol.Cancel);
         cancel.Click += (_, _) => CancelTaskRequested?.Invoke(task.Id);
-        var pause = ActionButton("TaskPause_" + task.Id);
+        var pause = TaskCommand("TaskPause_" + task.Id, Symbol.Pause);
         pause.Click += (_, _) =>
         {
             if (_pausable.TryGetValue(task.Id, out bool paused)) PauseTaskRequested?.Invoke(task.Id, !paused);
@@ -384,20 +396,38 @@ internal sealed class LauncherTitleUpdates
         return new TaskRow(owner, card, title, status, subtitle, bar, cancel, pause, retry);
     }
 
+    private static Button TaskCommand(string id, Symbol symbol)
+    {
+        var button = ActionButton(id);
+        button.MinWidth = button.MinHeight = button.Height = button.Width = 26;
+        button.Padding = new Thickness(0);
+        button.CornerRadius = new CornerRadius(13);
+        button.BorderThickness = new Thickness(0);
+        button.Content = Icon(((char)symbol).ToString(), 12);
+        return button;
+    }
+
     private void UpdateRow(TaskRow row, UpdateTaskSnapshot task, LauncherText text)
     {
         bool pausable = _pausable.TryGetValue(task.Id, out bool paused);
         row.Title.Text = task.Title;
-        row.Cancel.Content = text.Get("updatesCancelTask");
         row.Cancel.Visibility = Visible(task.CanCancel);
         row.Cancel.IsEnabled = !task.IsCancelling;
-        row.Pause.Content = text.Get(paused ? "taskCenterResume" : "taskCenterPause");
+        ((FontIcon)row.Pause.Content).Glyph = ((char)(paused ? Symbol.Play : Symbol.Pause)).ToString();
         row.Pause.Visibility = Visible(pausable && task.IsActive && !task.IsCancelling);
         row.Retry.Content = text.Get(task.IsUpdate && task.Kind == "repo" ? "taskCenterRetry" : "taskCenterReview");
         row.Retry.Visibility = Visible(task.IsError && task.IsUpdate && task.Kind is "repo" or "launcher" or "mod" or "plugin");
-        foreach (var action in new[] { row.Cancel, row.Pause, row.Retry })
-            if (action.Visibility == Visibility.Visible)
-                AutomationProperties.SetName(action, $"{action.Content} {task.Title}");
+        Label(row.Cancel, text.Get("updatesCancelTask"));
+        Label(row.Pause, text.Get(paused ? "taskCenterResume" : "taskCenterPause"));
+        Label(row.Retry, (string)row.Retry.Content);
+        void Label(Button action, string label)
+        {
+            if (action.Visibility != Visibility.Visible) return;
+            string name = $"{label} {task.Title}";
+            if (AutomationProperties.GetName(action) == name) return;
+            AutomationProperties.SetName(action, name);
+            ToolTipService.SetToolTip(action, name);
+        }
 
         bool showProgress = task.IsActive && !task.IsQueued && !task.IsCancelling;
         row.Bar.Visibility = Visible(showProgress);

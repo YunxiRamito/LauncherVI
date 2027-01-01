@@ -407,6 +407,26 @@ Check(windowSettings.Profiles.SetProfileValue(repo, "sample", "yes") && live.Not
     LauncherPaths.Denied = false;
     Check(reset() && !reset() && profile.Count == 1 && profile["quality"] == "high" &&
         Store.Load(false).LaunchProfileFor(resetRepo)["quality"] == "medium", "extra reset commits only remembered choices once");
+    string scope = RepositoryExtras.ChoiceScope("v2", "gpu");
+    Check(Changes.EditExtras(resetRepo, values =>
+    {
+        values[scope + RepositoryExtras.RememberKey] = "1";
+        values[scope + RepositoryExtras.ChosenKey] = "mod:pack";
+        values[scope + "pack.mod:pack"] = "base,extra";
+        values[scope + RepositoryExtras.ModsKey] = "0";
+        values[RepositoryExtras.RemoveOldKey] = "1";
+        values[RepositoryExtras.StateKey("build." + scope + "runtime")] = "done";
+    }), "seed build-specific choices and independent switches");
+    var scopedReset = windowSettings.CaptureExtraReset(live, resetRepo);
+    var scoped = live.Ui.LaunchProfiles[resetRepo];
+    scoped[scope + "pack.mod:pack"] = "new";
+    Check(!scopedReset(), "changed pack selection invalidates an open reset prompt");
+    scoped[scope + "pack.mod:pack"] = "base,extra";
+    Check(scopedReset() && !scopedReset() && !RepositoryExtras.HasChoices(scoped) &&
+        !scoped.ContainsKey(scope + "pack.mod:pack") && scoped[scope + RepositoryExtras.ModsKey] == "0" &&
+        scoped[RepositoryExtras.RemoveOldKey] == "1" && scoped[RepositoryExtras.StateKey("build." + scope + "runtime")] == "done" &&
+        !RepositoryExtras.HasChoices(Store.Load(false).LaunchProfileFor(resetRepo)),
+        "reset only choices, preserving build switches, upgrade preference and completed files");
 }
 
 foreach (bool reverse in new[] { false, true })

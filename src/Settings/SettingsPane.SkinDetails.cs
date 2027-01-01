@@ -52,6 +52,7 @@ public sealed partial class SettingsPane
             Row(ScaleCard, UiScaleModeComboBox, ScaleLabel, ScaleUnitLabel);
             Row(TrayBehaviorCard, TrayCloseComboBox, TrayCloseLabel);
             Row(MemoryCleanupCard, MemoryCleanupToggle, MemoryCleanupLabel, MemoryCleanupDescription);
+            Row(LogModeCard, LogModeToggle, LogModeLabel, LogModeDescription);
             Row(OneClickLaunchCard, OneClickLaunchToggle, OneClickLaunchLabel, OneClickLaunchDescription);
             FocusColors(UiScaleNumberBox);
         }

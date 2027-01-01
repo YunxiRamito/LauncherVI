@@ -336,8 +336,7 @@ public sealed partial class ModsPane : UserControl
         var settings = _access.Current;
 
         var remembered = settings.Ui.LaunchProfiles
-            .Where(entry => entry.Value.TryGetValue(RepositoryExtras.RememberKey, out string? flag)
-                            && string.Equals(flag, "1", StringComparison.OrdinalIgnoreCase))
+            .Where(entry => RepositoryExtras.HasChoices(entry.Value))
             .Select(entry => entry.Key)
             .OrderBy(repo => repo, StringComparer.OrdinalIgnoreCase)
             .ToList();

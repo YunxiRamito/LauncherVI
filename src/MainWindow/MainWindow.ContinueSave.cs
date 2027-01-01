@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.IO;
 using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -12,136 +11,107 @@ namespace LauncherVI;
 public sealed partial class MainWindow
 {
     private readonly ContinueSave _continueSave = new();
-    private LauncherSaves.SlotChoice? _featuredContinueSave => _continueSave.Options.FirstOrDefault();
-    private double ContinueSaveHeight => ContinueSaveCard.Visibility == Visibility.Visible
-        ? ContinueSaveCard.ActualHeight + ContinueSaveCard.Margin.Bottom : 0;
 
-    private void ApplyContinueSaveLocalization()
+    private void RefreshHomeSaves(LaunchPlan? completedPlan = null)
     {
-        if (ContinueSaveButton is null)
-            return;
-        UpdateContinueSaveVisuals();
-    }
-
-    private void RefreshContinueSaveCard()
-    {
-        if (_closed || ContinueSaveCard is null)
-            return;
-
-        _ = _modules.Save.RunAsync("saves.continue", () => _continueSave.RefreshAsync(_settingsSession,
-            () => !_closed && CanShowContinueSaveNow() ? SelectedRepository : null,
-            profile => profile == 0 ? _text.Get("savesOriginal") : string.Format(_text.Get("savesProfile"), profile),
-            () =>
+        if (_closed || SavePickerButton is null) return;
+        _ = _modules.Save.RunAsync("saves.home", () =>
+        {
+            string? Selected() => !_closed && CanPickHomeSave() ? SelectedRepository : null;
+            var settings = _settingsSession.Current;
+            string? repo = Selected();
+            Func<string?> route = static () => null;
+            if (repo is not null && settings.FindInstalled(repo) is { } installed)
             {
-                ContinueSaveCard.Visibility = Visibility.Collapsed;
-                _spatialCentersValid = false;
-            }, UpdateContinueSaveVisuals, _modules.Save.Token));
+                route = completedPlan is not null ? GameLaunchPlanner.CompletedSaveRoute(completedPlan)
+                    : GameLaunchPlanner.PreviewSaveRoute(settings, installed, _repositories.AdapterFor(repo),
+                        VersionFor(repo, installed.Version), ActiveRepositoryCatalog);
+            }
+            return _continueSave.RefreshAsync(_settingsSession, Selected,
+                profile => profile == 0 ? _text.Get("savesOriginal") : string.Format(_text.Get("savesProfile"), profile),
+                () =>
+                {
+                    SavePickerPanel.Dismiss();
+                    UpdateSavePicker();
+                }, UpdateSavePicker, _modules.Save.Token, route);
+        });
     }
 
-    private bool CanShowContinueSaveNow() => LaunchRequest.CanContinue(
+    private bool CanPickHomeSave() => LaunchRequest.CanContinue(
         new(SelectedRepository, RepositoryPickerPanel.SelectedVersion), CustomRepositoryId,
         _launchInFlight || _inlineLaunchLoading || _launchLoadingScreenOpen || _settingsSession.Game.IsRunning,
         _settingsSession.Current, LaunchButtonNeedsGameDirectory,
         (repo, version) => BlockedLaunchVersion(repo, version) != null);
 
-    private string ContinueSourceLabel(LauncherSaves.SlotChoice choice) =>
-        _continueSave.Options.Any(other => !ReferenceEquals(choice, other) &&
-            string.Equals(other.Slot.Id, choice.Slot.Id, StringComparison.OrdinalIgnoreCase))
-            ? $" · {choice.Label} · {choice.Slot.Provider}/{choice.Slot.User}" : string.Empty;
+    private string SlotLabel(SaveSlot slot) => slot.IsAutosave
+        ? _text.Get("continueSaveAutosave")
+        : string.Format(CultureInfo.CurrentCulture, _text.Get("continueSaveSlotFormat"), LauncherSaves.ManualSlotLabel(slot.SlotNumber!.Value));
 
-    private void UpdateContinueSaveVisuals()
+    private LauncherSavePickerPanel.Entry SaveEntry(LauncherSaves.SlotChoice choice, string? status = null)
     {
-        if (ContinueSaveCard is null)
-            return;
+        var slot = choice.Slot;
+        var (title, percent) = slot.DisplayProgress();
+        return new($"HomeSaveSlot{slot.SlotNumber:D2}", slot.SlotNumber!.Value, SlotLabel(slot), title, percent, slot.ModifiedLabel,
+            status, () => SelectHomeSave(choice));
+    }
 
-        if (!CanShowContinueSaveNow() || _featuredContinueSave is not { } featured)
-        {
-            ContinueSaveCard.Visibility = Visibility.Collapsed;
-            _spatialCentersValid = false;
-            return;
-        }
+    private string SaveSummary() => _continueSave.Featured is { } choice
+        ? string.Format(_text.Get(choice.IsActive ? "homeSavePending" : "homeSaveModified"), SaveEntry(choice).Label)
+        : _text.Get(_continueSave.HasPending ? "homeSaveUnverified" : !_continueSave.RouteAvailable ? "savesProfileUnavailable" : "homeSaveEmpty");
 
-        string title = FormatSaveSlotHeadline(featured.Slot);
-        string slotLabel = FormatSaveSlotBadge(featured.Slot);
-        string relativeTime = FormatSaveRelativeTime(featured.Slot.Modified);
-        ContinueSaveTitle.Text = string.Format(CultureInfo.CurrentCulture, _text.Get("continueSaveTitleFormat"), title);
-        ContinueSaveMeta.Text = (relativeTime.Length > 0 ? $"{relativeTime} · {slotLabel}" : slotLabel)
-            + ContinueSourceLabel(featured);
-
-        string fullTip = string.Format(CultureInfo.CurrentCulture, _text.Get("continueSaveButtonTooltip"), title, slotLabel);
-        ToolTipService.SetToolTip(ContinueSaveButton, fullTip + ContinueSourceLabel(featured));
-        AutomationProperties.SetName(ContinueSaveButton, ContinueSaveTitle.Text + "，" + ContinueSaveMeta.Text);
-
-        ContinueSaveCard.Visibility = Visibility.Visible;
+    private void UpdateSavePicker()
+    {
+        if (SavePickerButton is null) return;
+        var slot = _continueSave.Featured?.Slot;
+        SaveBadgeText.Text = slot is null ? "—" : slot.IsAutosave ? "AU" : LauncherSaves.ManualSlotLabel(slot.SlotNumber!.Value);
+        RefreshSaveBadgeMask();
+        var title = _text.Get("continueSavePickSlot");
+        string summary = SaveSummary();
+        AutomationProperties.SetName(SavePickerButton, title);
+        AutomationProperties.SetItemStatus(SavePickerButton, summary);
+        if (_frameAnchor == SavePickerButton && !_frameClosing && FramePreview.Visibility == Visibility.Visible)
+            DisplayFramePreview();
+        SavePickerButton.IsEnabled = !_launchInFlight && !_settingsSession.Game.IsRunning;
+        if (SavePickerPanel.IsOpen) FillSavePicker();
         _spatialCentersValid = false;
     }
 
-    private string FormatSaveSlotHeadline(SaveSlot slot)
+    private void SavePickerButton_KeyDown(object sender, KeyRoutedEventArgs args)
     {
-        if (slot.CleanTitle.Length > 0)
-            return slot.CleanTitle;
-        return FormatSaveSlotBadge(slot);
+        if (args.Handled || args.Key is not (VirtualKey.Enter or VirtualKey.GamepadA or VirtualKey.Space)) return;
+        args.Handled = true;
+        if (!args.KeyStatus.WasKeyDown) SavePickerButton_Click(sender, new RoutedEventArgs());
     }
 
-    private string FormatSaveSlotBadge(SaveSlot slot)
+    private void SavePickerButton_Click(object sender, RoutedEventArgs args)
     {
-        if (slot.IsAutosave)
-            return _text.Get("continueSaveAutosave");
-        if (slot.SlotNumber is int num)
-            return string.Format(CultureInfo.CurrentCulture, _text.Get("continueSaveSlotFormat"), LauncherSaves.ManualSlotLabel(num));
-        return _text.Get("continueSaveManual");
+        if (MainInteractionBlocked || _launchInFlight || _settingsSession.Game.IsRunning || !SavePickerButton.IsLoaded) return;
+        HideFramePreview();
+        if (_pickerPalettePending) ApplyRepositoryPickerPalette(_shellPalette, _highContrast);
+        SavePickerPanel.SetCloudFeedback(_cloud.SigningIn ? _text.Get("accountWaiting") : "");
+        FillSavePicker();
+        PlayThemeSound("selected");
+        SavePickerPanel.Show(!ShellMotion || _reduceMotion);
     }
 
-    private string FormatSaveRelativeTime(DateTime modifiedUtcOrLocal)
+    private void FillSavePicker()
     {
-        if (modifiedUtcOrLocal == default)
-            return string.Empty;
-        DateTime local = modifiedUtcOrLocal.Kind == DateTimeKind.Utc
-            ? modifiedUtcOrLocal.ToLocalTime()
-            : modifiedUtcOrLocal;
-        TimeSpan delta = DateTime.Now - local;
-        if (delta.TotalMinutes < 2)
-            return _text.Get("continueSaveJustNow");
-        if (delta.TotalHours < 1)
-            return string.Format(CultureInfo.CurrentCulture, _text.Get("continueSaveMinutesAgo"), Math.Max(1, (int)delta.TotalMinutes));
-        if (delta.TotalDays < 1)
-            return string.Format(CultureInfo.CurrentCulture, _text.Get("continueSaveHoursAgo"), Math.Max(1, (int)delta.TotalHours));
-        if (delta.TotalDays < 7)
-            return string.Format(CultureInfo.CurrentCulture, _text.Get("continueSaveDaysAgo"), Math.Max(1, (int)delta.TotalDays));
-        return local.ToString("MM-dd HH:mm", CultureInfo.InvariantCulture);
+        bool available = CanPickHomeSave();
+        var selected = _continueSave.Featured;
+        string summary = available ? SaveSummary() : _text.Get("homeSaveEmpty");
+        SavePickerPanel.SetRows(available ? _continueSave.Options.Select(option =>
+            SaveEntry(option, ReferenceEquals(option, selected) ? summary : null)) : [],
+            summary, _text.Get("continueSaveOpenManager"));
+        RefreshPickerCloud();
     }
 
-    private void ContinueSaveButton_Click(object sender, RoutedEventArgs args)
+    private void SelectHomeSave(LauncherSaves.SlotChoice option)
     {
-        if (_featuredContinueSave is not { } featured || !CanShowContinueSaveNow())
-            return;
-        LaunchWithSaveSlot(featured);
-    }
-
-    private void ContinueSaveButton_KeyDown(object sender, KeyRoutedEventArgs args)
-    {
-        if (args.Key is VirtualKey.Enter or VirtualKey.GamepadA or VirtualKey.Space)
-        {
-            args.Handled = true;
-            ContinueSaveButton_Click(sender, new RoutedEventArgs());
-        }
-    }
-
-    private void LaunchWithSaveSlot(LauncherSaves.SlotChoice option)
-    {
-        string? repo = SelectedRepository;
-        if (_closed || MainInteractionBlocked || !CanShowContinueSaveNow() || string.IsNullOrWhiteSpace(repo))
-            return;
-
+        if (MainInteractionBlocked || !CanPickHomeSave() || SelectedRepository is not { Length: > 0 } repo) return;
         var result = _continueSave.Select(_settingsSession, repo, option);
-        if (result != ContinueSave.Selection.Ready)
-        {
-            RefreshContinueSaveCard();
-            if (result == ContinueSave.Selection.Stale)
-                ShowLauncherNotice("saves.changed", _text.Get("savesHeading"), _text.Get("savesFolderChanged"));
-            return;
-        }
-
-        LaunchButton_Click(ContinueSaveButton, new RoutedEventArgs());
+        if (result == ContinueSave.Selection.Ready) PlayThemeSound("select");
+        else ShowLauncherNotice("saves.changed", _text.Get("savesHeading"),
+            _text.Get(result == ContinueSave.Selection.Stale ? "savesFolderChanged" : "savesSelectionSaveFailed"));
+        RefreshHomeSaves();
     }
 }

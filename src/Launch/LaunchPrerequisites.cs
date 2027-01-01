@@ -20,7 +20,7 @@ internal sealed class LaunchPrerequisites(LaunchStages stages, WindowSettings ac
             blocked, hint, diagnostics, DownloadPackageCache.BeginBatch,
             () => PrepareAsync(job, repo, request.Version, adapter, PathReadyAsync, install, deployed,
                 async item => await check(await CheckCacheAsync(job, repo, item, text, permissionContext, token)),
-                extras, () => memory.PrepareAsync("precompile", text("launchPrecompiling"), token), compile, token),
+                extras, () => memory.CheckBeforeCompileAsync(token), compile, token),
             pathError, restore, current, present, launch, token);
 
         async Task<bool> PathReadyAsync(bool installed, string version)

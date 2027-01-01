@@ -16,7 +16,7 @@ using VirtualKey = Windows.System.VirtualKey;
 namespace LauncherVI;
 
 /// <summary>
-/// 运行日志的二级界面（与设置面板同级的应用内覆盖页），由标题栏右侧的日志按钮打开。
+/// 运行日志的二级界面（与设置面板同级的应用内覆盖页），由标题栏「更多」中的运行日志打开。
 /// <para>
 /// 这一页只读两个会话：上一次启动（<c>launcherlog_old.txt</c> 的最后一段）和这一次启动
 /// （<c>launcher.log</c>），各自只取尾部若干行。以前是把整份 launcher.log 读进控件，
@@ -27,7 +27,7 @@ namespace LauncherVI;
 /// </summary>
 public sealed partial class LauncherConsolePane : UserControl
 {
-    private const double PaneWidthValue = 660;
+    private double ClosedOffset => PaneSurface.Width + PaneSurface.Margin.Right;
 
     /// <summary>
     /// 每个会话最多显示的行数：两个会话合起来 800 行，够看清一次启动的来龙去脉，
@@ -46,7 +46,10 @@ public sealed partial class LauncherConsolePane : UserControl
 
     /// <summary>正文里已渲染的「本次会话」行。超过上限就从最老的开始丢。</summary>
     private readonly List<string> _currentLines = [];
-    private readonly List<TextBlock> _currentBlocks = [];
+    private TextBlock? _selectedLine;
+    private bool _followTail = true;
+    private bool _scrollQueued;
+    private double _lastOffset;
     /// <summary>「上次会话」的行。它是历史，不会增长，只在重读时整体替换。</summary>
     private readonly List<string> _previousLines = [];
 
@@ -97,17 +100,9 @@ public sealed partial class LauncherConsolePane : UserControl
     private void AskAiConsoleButton_Click(object sender, RoutedEventArgs e) =>
         AskAiRequested?.Invoke(this, EventArgs.Empty);
 
-    private WindowSettings _windowSettings = null!;
     private LauncherJobManager _jobManager = null!;
 
-    internal void AttachServices(WindowSettings settings, LauncherJobManager jobs)
-    {
-        _windowSettings = settings;
-        _jobManager = jobs;
-        LogModeCheck.IsChecked = settings.Current.Ui.LogMode;
-        LogModeCheck.Checked += (_, _) => SetLogMode(true);
-        LogModeCheck.Unchecked += (_, _) => SetLogMode(false);
-    }
+    internal void AttachServices(LauncherJobManager jobs) => _jobManager = jobs;
 
     public LauncherConsolePane()
     {
@@ -121,10 +116,29 @@ public sealed partial class LauncherConsolePane : UserControl
             else
                 ApplySurfaceEffects();
         });
-        FollowCheck.IsChecked = true;
-        // 自动滚动是阅读偏好，只活在这个面板里：勾上就跟着末尾走，不写进设置文件。
-        FollowCheck.Checked += (_, _) => ScrollToEnd();
-        PaneTranslation.X = PaneWidthValue;
+        LevelPicker.DropDownOpened += (_, _) =>
+        {
+            // 下拉列表在独立的 Popup 中，模板不绑定 ComboBox.CornerRadius。
+            if (VisualTreeHelper.GetChildrenCount(LevelPicker) > 0 &&
+                VisualTreeHelper.GetChild(LevelPicker, 0) is FrameworkElement root &&
+                root.FindName("PopupBorder") is Border border)
+                border.CornerRadius = LevelPicker.CornerRadius;
+        };
+        LevelPicker.SelectedIndex = 0;
+        LevelPicker.SelectionChanged += (_, _) =>
+        {
+            if (_loaded) RebuildBlocks();
+        };
+        OutputScroller.ViewChanged += (_, _) => TrackReadingPosition();
+        OutputScroller.SizeChanged += (_, _) => QueueFollow();
+        OutputPanel.SizeChanged += (_, _) => QueueFollow();
+        PaneTranslation.X = ClosedOffset;
+        SizeChanged += (_, args) =>
+        {
+            var margin = PaneSurface.Margin;
+            PaneSurface.Width = Math.Clamp(args.NewSize.Width - margin.Left - margin.Right, 0, 660);
+            if (!_isOpen) PaneTranslation.X = ClosedOffset;
+        };
         Loaded += (_, _) =>
         {
             if (_isOpen)
@@ -157,19 +171,15 @@ public sealed partial class LauncherConsolePane : UserControl
         CopyButton.Content = Text("consoleCopy");
         ExportButton.Content = Text("consoleExport");
         CancelAllButton.Content = Text("moreCancelAll");
-        FollowCheck.Content = Text("consoleFollow");
-        LogModeCheck.Content = Text("consoleLogMode");
-        // 返回与关闭都用图标，读屏 / 自动验收只能靠名字区分，所以两个名字不能一样。
-        AutomationProperties.SetName(BackButton, Text("back"));
-        AutomationProperties.SetName(CloseButton, Text("consoleClose"));
-        ToolTipService.SetToolTip(BackButton, Text("back"));
+        LevelLabel.Text = Text("consoleLevel");
+        LevelAll.Content = Text("consoleLevelAll");
+        LevelWarning.Content = Text("consoleLevelWarning");
+        LevelError.Content = Text("consoleLevelError");
+        AutomationProperties.SetLabeledBy(LevelPicker, LevelLabel);
+        AutomationProperties.SetName(OutputScroller, PaneHeading.Text);
         AutomationProperties.SetName(ClearButton, Text("consoleClear"));
         AutomationProperties.SetName(CopyButton, Text("consoleCopy"));
         AutomationProperties.SetName(CancelAllButton, Text("moreCancelAll"));
-        AutomationProperties.SetName(FollowCheck, Text("consoleFollow"));
-        AutomationProperties.SetName(LogModeCheck, Text("consoleLogMode"));
-        ToolTipService.SetToolTip(LogModeCheck, Text("consoleLogModeHint"));
-        ToolTipService.SetToolTip(CloseButton, Text("consoleClose"));
         // 文案换了以后分段头和提示都要重取：已渲染的日志行本身不用重画。
         UpdateSectionHeaders();
         ApplyHint();
@@ -192,13 +202,6 @@ public sealed partial class LauncherConsolePane : UserControl
         SetBrushColor("ConsoleLogBrush", highContrast ? logSurface : new SolidColorBrush(isDark
             ? LauncherPalette.WithAlpha(Colors.Black, 38) : LauncherPalette.WithAlpha(Colors.White, 100)));
         SetBrushColor("ConsoleLogTextBrush", logText);
-        // 勾选框（自动滚动 / 日志模式）：未勾选用弱化描边，勾上用主题强调色 + 反色对勾。
-        // 这三处颜色不进 Foreground —— 方框和对勾是模板里的主题笔刷，Foreground 只管文字。
-        SetBrushColor("ConsoleCheckStrokeBrush", muted);
-        SetBrushColor("ConsoleCheckFillBrush", accentSoft);
-        SetBrushColor("ConsoleCheckAccentBrush", accent);
-        SetBrushColor("ConsoleCheckGlyphBrush", surface);
-
         var surfaceBrush = (Brush)Resources["ConsoleSurfaceBrush"];
         var lineBrush = (Brush)Resources["ConsoleLineBrush"];
         var titleBrush = (Brush)Resources["ConsoleTitleBrush"];
@@ -242,11 +245,10 @@ public sealed partial class LauncherConsolePane : UserControl
         HintText.Foreground = mutedBrush;
         PreviousHeader.Foreground = mutedBrush;
         CurrentHeader.Foreground = mutedBrush;
-        FollowCheck.Foreground = mutedBrush;
-        LogModeCheck.Foreground = mutedBrush;
+        LevelLabel.Foreground = mutedBrush;
         Brush command = highContrast ? accentSoftBrush : new SolidColorBrush(LauncherControlFill.Rest(isDark));
         Brush stroke = highContrast ? lineBrush : new SolidColorBrush(LauncherControlFill.Stroke(isDark));
-        foreach (var button in new[] { CopyButton, ClearButton, CancelAllButton, ExportButton })
+        foreach (var button in new Control[] { LevelPicker, CopyButton, ClearButton, CancelAllButton, ExportButton })
         {
             button.Background = command;
             button.BorderBrush = stroke;
@@ -254,17 +256,10 @@ public sealed partial class LauncherConsolePane : UserControl
             button.FocusVisualPrimaryBrush = accentBrush;
             button.FocusVisualSecondaryBrush = accentSoftBrush;
         }
-        // 两个图标按钮（返回 / 关闭）保持无底色，只跟着弱化色走。
-        foreach (var button in new[] { BackButton, CloseButton })
-        {
-            button.Background = new SolidColorBrush(Colors.Transparent);
-            button.Foreground = mutedBrush;
-            button.FocusVisualPrimaryBrush = accentBrush;
-            button.FocusVisualSecondaryBrush = accentSoftBrush;
-        }
-        // 已渲染行的颜色也要跟着换（不重读文件，只按缓存的行重画）。
-        if (_isOpen && _loaded)
-            RebuildBlocks();
+        // 原地换色，保留正在复制的选区和滚动锚点。
+        foreach (var body in new[] { PreviousBody, CurrentBody })
+            foreach (TextBlock block in body.Children)
+                block.Foreground = new SolidColorBrush(LevelColor(block.Text));
     }
 
     /// <summary>把资源里的 SolidColorBrush 改成目标颜色（保持对象标识不变）。</summary>
@@ -322,7 +317,6 @@ public sealed partial class LauncherConsolePane : UserControl
             Backdrop.Background = backdropWanted;
 
         bool integrated = _readingSurface is not null && !_highContrast && _motionEffects == AppearanceMotionEffects.Full;
-        PaneSurface.BorderThickness = integrated ? new Thickness(0) : new Thickness(1, 0, 0, 0);
         if (integrated)
         {
             _overlayBlur.Release();
@@ -351,7 +345,6 @@ public sealed partial class LauncherConsolePane : UserControl
     /// <summary>打开日志页；若已打开则只把视图带到前台，不重放动画。</summary>
     internal void Open(Control? returnFocus, bool reduceMotion)
     {
-        LogModeCheck.IsChecked = _windowSettings.Current.Ui.LogMode;
         _returnFocus = returnFocus;
         _reduceMotion = reduceMotion;
         AskAiConsoleButton.SetMotion(!reduceMotion);
@@ -360,6 +353,7 @@ public sealed partial class LauncherConsolePane : UserControl
 
         _isClosing = false;
         _isOpen = true;
+        ResetReadingPosition();
         _openTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
         _animationGeneration++;
         Visibility = Visibility.Visible;
@@ -367,15 +361,16 @@ public sealed partial class LauncherConsolePane : UserControl
         ApplySurfaceEffects();
         OverlayRoot.Opacity = 1;
         Backdrop.Opacity = 0;
-        PaneTranslation.X = PaneWidthValue;
+        PaneTranslation.X = ClosedOffset;
         StartPump();
         BeginLoad();
         Animate(opening: true, _animationGeneration);
-        BackButton.Focus(FocusState.Programmatic);
+        if (!OutputScroller.Focus(FocusState.Programmatic))
+            LevelPicker.Focus(FocusState.Programmatic);
     }
 
     /// <summary>
-    /// 用户发起的返回：Esc、返回按钮、关闭按钮、点背板都走这里。
+    /// 键盘、手柄和点空白处收起共用同一条退出路径。
     /// 关闭中（<see cref="_isClosing"/>）直接退出 —— 连按 Esc 时音效只响一次，
     /// 不会跟着每次按键叠上一层。
     /// </summary>
@@ -405,7 +400,7 @@ public sealed partial class LauncherConsolePane : UserControl
         {
             OverlayRoot.Opacity = 1;
             Backdrop.Opacity = opening ? 1 : 0;
-            PaneTranslation.X = opening ? 0 : PaneWidthValue;
+            PaneTranslation.X = opening ? 0 : ClosedOffset;
             CompleteAnimation(opening, generation);
             return;
         }
@@ -417,7 +412,7 @@ public sealed partial class LauncherConsolePane : UserControl
         var slide = new DoubleAnimation
         {
             From = PaneTranslation.X,
-            To = opening ? 0 : PaneWidthValue,
+            To = opening ? 0 : ClosedOffset,
             Duration = duration,
             EasingFunction = easing,
         };
@@ -456,7 +451,7 @@ public sealed partial class LauncherConsolePane : UserControl
 
         // 收尾：实色遮罩归零。不摘画刷：AcrylicBrush 摘掉再挂回来，重开瞬间要重新生成合成层，正是那一下闪的来处。
         // 日志面板的 AcrylicBrush 只是被折叠，全程没有参加过 alpha 动画。
-        PaneTranslation.X = PaneWidthValue;
+        PaneTranslation.X = ClosedOffset;
         Backdrop.Opacity = 0;
         OverlayRoot.Opacity = 1;
         LogBackdropState("返回主界面收尾（折叠）", opening: false, generation);
@@ -475,7 +470,7 @@ public sealed partial class LauncherConsolePane : UserControl
     {
         PreviousBody.Children.Clear();
         CurrentBody.Children.Clear();
-        _currentBlocks.Clear();
+        _selectedLine = null;
         _currentLines.Clear();
         _previousLines.Clear();
         _loaded = false;
@@ -536,11 +531,16 @@ public sealed partial class LauncherConsolePane : UserControl
     private async Task LoadAsync(int token)
     {
         LauncherLogSessions? sessions = null;
+        long offset = 0;
         try
         {
             int lines = MaxLinesPerSession;
             int bytes = MaxBytesPerSession;
-            sessions = await Task.Run(() => LauncherLog.ReadSessions(lines, bytes));
+            (sessions, offset) = await Task.Run(() =>
+            {
+                var result = LauncherLog.ReadSessions(lines, bytes);
+                return (result, FileLength(LauncherPaths.LogFile));
+            });
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -548,25 +548,23 @@ public sealed partial class LauncherConsolePane : UserControl
         }
 
         if (DispatcherQueue.HasThreadAccess)
-            ApplySessions(sessions, token);
+            ApplySessions(sessions, token, offset);
         else
-            DispatcherQueue.TryEnqueue(() => ApplySessions(sessions, token));
+            DispatcherQueue.TryEnqueue(() => ApplySessions(sessions, token, offset));
     }
 
-    private void ApplySessions(LauncherLogSessions? sessions, int token)
+    private void ApplySessions(LauncherLogSessions? sessions, int token, long offset)
     {
         if (token != _loadToken || !_isOpen || _isClosing)
             return;
 
         _loaded = true;
+        _currentOffset = offset;
         if (sessions is null)
         {
             _previousLines.Clear();
             _currentLines.Clear();
-            _hint = HintState.Empty;
             RebuildBlocks();
-            UpdateSectionHeaders();
-            ApplyHint();
             return;
         }
 
@@ -579,15 +577,8 @@ public sealed partial class LauncherConsolePane : UserControl
         _currentLines.Clear();
         _currentLines.AddRange(sessions.Current.Lines);
 
-        _hint = _previousLines.Count == 0 && _currentLines.Count == 0 ? HintState.Empty : HintState.None;
         RebuildBlocks();
-        UpdateSectionHeaders();
-        ApplyHint();
-        // 记下当前文件长度：之后只从这里往后追新行。
-        _currentOffset = FileLength(LauncherPaths.LogFile);
         UpdateCancelState();
-        if (FollowCheck.IsChecked == true)
-            ScrollToEnd();
 
         // 「点开到有内容」的耗时写回日志本身：没有截图能力时，这是性能的唯一硬证据。
         double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(_openTimestamp).TotalMilliseconds;
@@ -611,41 +602,32 @@ public sealed partial class LauncherConsolePane : UserControl
 
     // ── 渲染 ────────────────────────────────────────────────────────────────
 
-    /// <summary>按缓存的行重建两块正文（换主题 / 换语言 / 重新载入时都走这里）。</summary>
     private void RebuildBlocks()
     {
+        _selectedLine = null;
         PreviousBody.Children.Clear();
         CurrentBody.Children.Clear();
-        _currentBlocks.Clear();
         foreach (string line in _previousLines)
-        {
-            if (Shows(LevelOf(line)))
-                PreviousBody.Children.Add(NewLine(line));
-        }
+            if (Shows(LevelOf(line))) PreviousBody.Children.Add(NewLine(line));
         foreach (string line in _currentLines)
-        {
-            if (!Shows(LevelOf(line)))
-                continue;
-            var block = NewLine(line);
-            CurrentBody.Children.Add(block);
-            _currentBlocks.Add(block);
-        }
+            if (Shows(LevelOf(line))) CurrentBody.Children.Add(NewLine(line));
+        RefreshOutput();
     }
 
-    /// <summary>级别过滤：勾了才显示。日志文件本身永远写全，这里只管这一页。</summary>
-    private bool Shows(LauncherLogLevel level) => level switch
+    private bool Shows(LauncherLogLevel level) => LevelPicker.SelectedIndex switch
     {
-        LauncherLogLevel.Warn => WarnCheck.IsChecked != false,
-        LauncherLogLevel.Error => ErrorCheck.IsChecked != false,
-        _ => InfoCheck.IsChecked != false,
+        1 => level is LauncherLogLevel.Warn or LauncherLogLevel.Error,
+        2 => level == LauncherLogLevel.Error,
+        _ => true,
     };
 
-    private void LevelCheck_Click(object sender, RoutedEventArgs args)
+    private void RefreshOutput()
     {
-        RebuildBlocks();
         UpdateSectionHeaders();
-        if (FollowCheck.IsChecked == true)
-            ScrollToEnd();
+        _hint = PreviousBody.Children.Count == 0 && CurrentBody.Children.Count == 0
+            ? HintState.Empty : HintState.None;
+        ApplyHint();
+        QueueFollow();
     }
 
     /// <summary>一行的级别：新格式读行里的标记，旧行照旧按文本判据兜底。</summary>
@@ -670,9 +652,23 @@ public sealed partial class LauncherConsolePane : UserControl
             FontSize = 12.5,
             TextWrapping = TextWrapping.Wrap,
             IsTextSelectionEnabled = true,
+            CanBeScrollAnchor = true,
         };
+        block.SelectionChanged += LineSelectionChanged;
         ApplyLine(block, text);
         return block;
+    }
+
+    private void LineSelectionChanged(object sender, RoutedEventArgs args)
+    {
+        if (sender is not TextBlock line) return;
+        if (!string.IsNullOrEmpty(line.SelectedText))
+            _selectedLine = line;
+        else if (ReferenceEquals(_selectedLine, line))
+        {
+            _selectedLine = null;
+            QueueFollow();
+        }
     }
 
     private void ApplyLine(TextBlock block, string text)
@@ -706,16 +702,12 @@ public sealed partial class LauncherConsolePane : UserControl
 
     private void UpdateSectionHeaders()
     {
-        bool hasPrevious = _previousLines.Count > 0;
-        PreviousHeader.Visibility = hasPrevious ? Visibility.Visible : Visibility.Collapsed;
-        if (hasPrevious)
+        PreviousHeader.Visibility = PreviousBody.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        CurrentHeader.Visibility = CurrentBody.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        // 复制和导出包含被筛掉的行，隐藏的分段也需要标题。
+        if (_previousLines.Count > 0)
             PreviousHeader.Text = SectionTitle(Text("consoleSessionPrevious"), _previousAt, _previousTruncated);
-
-        // 本次会话的头在有内容、或者这一页已经载入完成时都显示：
-        // 用户点开就能看出「下面是本次会话」，哪怕现在还是空的。
-        bool showCurrent = _loaded && (_currentLines.Count > 0 || _previousLines.Count == 0);
-        CurrentHeader.Visibility = showCurrent ? Visibility.Visible : Visibility.Collapsed;
-        if (showCurrent)
+        if (_currentLines.Count > 0)
             CurrentHeader.Text = SectionTitle(Text("consoleSessionCurrent"), _currentAt, _currentTruncated);
     }
 
@@ -755,6 +747,9 @@ public sealed partial class LauncherConsolePane : UserControl
     {
         if (!_isOpen || _isClosing || !_loaded)
             return;
+        UpdateCancelState();
+        // 选区可能正好跨过下一轮裁剪边界。暂不推进文件偏移，取消选择后补读。
+        if (_selectedLine is not null) return;
 
         try
         {
@@ -767,11 +762,7 @@ public sealed partial class LauncherConsolePane : UserControl
                 BeginLoad();
                 return;
             }
-            if (info.Length == _currentOffset)
-            {
-                UpdateCancelState();
-                return;
-            }
+            if (info.Length == _currentOffset) return;
 
             int take = (int)Math.Min(info.Length - _currentOffset, MaxBytesPerPump);
             var buffer = new byte[take];
@@ -797,30 +788,29 @@ public sealed partial class LauncherConsolePane : UserControl
             string complete = text[..lastNewline];
             _currentOffset += Encoding.UTF8.GetByteCount(text[..(lastNewline + 1)]);
 
+            int oldCount = _currentLines.Count;
             foreach (string raw in complete.Split('\n'))
             {
                 string line = raw.TrimEnd('\r');
-                if (line.Length == 0)
-                    continue;
-                _currentLines.Add(line);
-                // 被过滤掉的行仍然留在缓存里（切回勾选就能看到），只是不建 TextBlock。
-                if (!Shows(LevelOf(line)))
-                    continue;
-                var block = NewLine(line);
-                CurrentBody.Children.Add(block);
-                _currentBlocks.Add(block);
+                if (line.Length > 0) _currentLines.Add(line);
             }
+            if (_currentLines.Count == oldCount) return;
 
-            TrimCurrent();
-            UpdateSectionHeaders();
-            if (_hint != HintState.Cleared)
+            // 缓存按原始行裁剪，控件只移除已渲染且过期的行。
+            int excess = Math.Max(0, _currentLines.Count - MaxLinesPerSession);
+            if (excess > 0)
             {
-                _hint = _currentLines.Count == 0 && _previousLines.Count == 0 ? HintState.Empty : HintState.None;
-                ApplyHint();
+                for (int i = 0; i < Math.Min(oldCount, excess); i++)
+                    if (Shows(LevelOf(_currentLines[i]))) CurrentBody.Children.RemoveAt(0);
+                _currentLines.RemoveRange(0, excess);
+                _currentTruncated = true;
             }
-            UpdateCancelState();
-            if (FollowCheck.IsChecked == true)
-                ScrollToEnd();
+            for (int i = Math.Max(0, oldCount - excess); i < _currentLines.Count; i++)
+            {
+                string line = _currentLines[i];
+                if (Shows(LevelOf(line))) CurrentBody.Children.Add(NewLine(line));
+            }
+            RefreshOutput();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -828,36 +818,42 @@ public sealed partial class LauncherConsolePane : UserControl
         }
     }
 
-    /// <summary>「本次会话」只留最近 <see cref="MaxLinesPerSession"/> 行，超出从最老的开始丢。</summary>
-    private void TrimCurrent()
+    private void ResetReadingPosition()
     {
-        int excess = _currentLines.Count - MaxLinesPerSession;
-        if (excess <= 0)
-            return;
-        _currentLines.RemoveRange(0, excess);
-        int remove = Math.Min(excess, Math.Min(CurrentBody.Children.Count, _currentBlocks.Count));
-        for (int index = 0; index < remove; index++)
-        {
-            CurrentBody.Children.RemoveAt(0);
-            _currentBlocks.RemoveAt(0);
-        }
-        _currentTruncated = true;
+        _lastOffset = 0;
+        _followTail = true;
+        OutputScroller.VerticalAnchorRatio = 1;
     }
 
-    private void ScrollToEnd()
+    private void TrackReadingPosition()
     {
-        // 刚加进来的 TextBlock 还没参与布局，这时候 ScrollableHeight 仍是旧值（面板刚
-        // 显示时甚至是 0），直接 ChangeView 会把人停在最上面。先强制跑一次布局再滚。
-        OutputScroller.UpdateLayout();
-        OutputScroller.ChangeView(null, OutputScroller.ScrollableHeight, null, true);
+        if (!_isOpen || _isClosing || !_loaded) return;
+        double offset = OutputScroller.VerticalOffset;
+        // 追加会增加可滚动高度，但不代表读者主动往上翻了。
+        if (OutputScroller.ScrollableHeight - offset <= 1)
+            _followTail = true;
+        else if (offset < _lastOffset)
+            _followTail = false;
+        _lastOffset = offset;
+        OutputScroller.VerticalAnchorRatio = _followTail ? 1 : 0;
+    }
+
+    private bool CanFollow => _isOpen && !_isClosing && _loaded && _followTail && _selectedLine is null;
+
+    private void QueueFollow()
+    {
+        if (_scrollQueued || !CanFollow) return;
+        _scrollQueued = DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            _scrollQueued = false;
+            if (!CanFollow) return;
+            OutputScroller.UpdateLayout();
+            if (CanFollow && OutputScroller.ScrollableHeight - OutputScroller.VerticalOffset > 1)
+                OutputScroller.ChangeView(null, OutputScroller.ScrollableHeight, null, true);
+        });
     }
 
     // ── 交互 ────────────────────────────────────────────────────────────────
-
-    // 返回 / 关闭 / 点背板都算「退出这一页」：和 Esc 走同一个入口，音效于是只有一处发。
-    private void BackButton_Click(object sender, RoutedEventArgs args) => RequestBack();
-
-    private void CloseButton_Click(object sender, RoutedEventArgs args) => RequestBack();
 
     private void CancelAllButton_Click(object sender, RoutedEventArgs args)
     {
@@ -868,22 +864,41 @@ public sealed partial class LauncherConsolePane : UserControl
     private void ClearButton_Click(object sender, RoutedEventArgs args)
     {
         // 只清视图，不动日志文件本身：清屏是阅读动作，不该毁掉排查证据。
+        if (!_loaded)
+        {
+            _loadToken++;
+            _currentOffset = FileLength(LauncherPaths.LogFile);
+            _loaded = true;
+        }
         _previousLines.Clear();
         _currentLines.Clear();
-        _currentBlocks.Clear();
+        _selectedLine = null;
         PreviousBody.Children.Clear();
         CurrentBody.Children.Clear();
+        ResetReadingPosition();
         PreviousHeader.Visibility = Visibility.Collapsed;
         CurrentHeader.Visibility = Visibility.Collapsed;
         _hint = HintState.Cleared;
         ApplyHint();
     }
 
+    internal void OnShellPointerPressed(object sender, PointerRoutedEventArgs args)
+    {
+        if (!_isOpen || _isClosing) return;
+        var point = args.GetCurrentPoint(PaneSurface);
+        if (!point.Properties.IsLeftButtonPressed ||
+            point.Position.X >= 0 && point.Position.X < PaneSurface.ActualWidth &&
+            point.Position.Y >= 0 && point.Position.Y < PaneSurface.ActualHeight) return;
+        args.Handled = true;
+        RequestBack();
+    }
+
     private void Backdrop_Tapped(object sender, TappedRoutedEventArgs args) => RequestBack();
 
     private void Pane_PreviewKeyDown(object sender, KeyRoutedEventArgs args)
     {
-        if (args.Key != VirtualKey.Escape || _isClosing)
+        if (args.Handled || _isClosing || LevelPicker.IsDropDownOpen ||
+            args.Key is not (VirtualKey.Escape or VirtualKey.GamepadB or VirtualKey.GoBack))
             return;
         args.Handled = true;
         RequestBack();
@@ -898,7 +913,7 @@ public sealed partial class LauncherConsolePane : UserControl
 
     /// <summary>
     /// 一键导出：把「上次 + 本次」两段完整抄成一个文件，再打开日志目录。
-    /// 导的是磁盘上的全量（不受 INFO/WARN/ERROR 勾选影响），因为目的就是发给别人排查。
+    /// 导出两段会话的缓存（不受日志等级筛选影响），因为目的就是发给别人排查。
     /// </summary>
     private void ExportButton_Click(object sender, RoutedEventArgs args)
     {
@@ -935,15 +950,5 @@ public sealed partial class LauncherConsolePane : UserControl
         }
 
         return builder.ToString();
-    }
-
-    /// <summary>日志模式开关：写回设置（要落盘，下次启动仍生效）。</summary>
-    private void SetLogMode(bool enabled)
-    {
-        if (_windowSettings.Current.Ui.LogMode == enabled)
-            return;
-
-        if (!_windowSettings.Edit(settings => settings.Ui.LogMode = enabled))
-            LogModeCheck.IsChecked = _windowSettings.Current.Ui.LogMode;
     }
 }

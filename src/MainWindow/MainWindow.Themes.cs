@@ -308,7 +308,7 @@ public sealed partial class MainWindow
         LaunchProgressBar.Visibility = Visibility.Collapsed;
         if (starting)
         {
-            RefreshContinueSaveCard();
+            RefreshHomeSaves();
             SetLaunchHint(null);
             if (_inlineLaunchLoading && !_launchLoadingScreenOpen)
                 BeginInlineLaunchProgress();

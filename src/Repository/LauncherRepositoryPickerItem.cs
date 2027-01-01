@@ -91,18 +91,11 @@ internal sealed class LauncherRepositoryPickerItem : INotifyPropertyChanged
     /// <summary>一级页紧跟在仓库名后的已装版本号（含前置间隔，如 <c>  v0.6.3 中文版</c>）；未装为空。</summary>
     internal string InlineVersionText { get; init; } = string.Empty;
 
-    /// <summary>一级/二级页已下架版本的轻量文字提示（如 <c>  · 已下架</c>），使用非绿色暖琥珀色。</summary>
-    internal string InlineRetiredText { get; init; } = string.Empty;
-
     /// <summary>版本号与已下架标记的语义画刷（在线绿 / 已下架暖琥珀）。</summary>
     internal Brush? VersionTagBrush { get; init; }
-    internal Brush? RetiredBrush { get; init; }
 
     /// <summary>一级页底部元信息行显示的已装版本号（兼容旧字段检查）。</summary>
     internal string InstalledVersionLabel { get; init; } = string.Empty;
-
-    /// <summary>二级页已下架版本的轻量文字提示（例如 <c>· 已下架</c>）。</summary>
-    internal string RetiredTagText { get; init; } = string.Empty;
 
     internal bool SummaryExpanded => _summaryExpanded;
     internal bool NotesExpanded => _notesExpanded;
@@ -118,8 +111,6 @@ internal sealed class LauncherRepositoryPickerItem : INotifyPropertyChanged
     internal Visibility VersionRowVisibility => IsVersionItem ? Visibility.Visible : Visibility.Collapsed;
     internal Visibility InlineVersionVisibility =>
         !IsVersionItem && InlineVersionText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-    internal Visibility RetiredVisibility =>
-        IsVersionItem && InlineRetiredText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     internal string LauncherRequirement { get; init; } = string.Empty;
     internal string LauncherUpdateText { get; init; } = string.Empty;
     internal bool RequiresLauncherUpdate => LauncherRequirement.Length > 0;
@@ -202,10 +193,9 @@ internal sealed class LauncherRepositoryPickerItem : INotifyPropertyChanged
     internal Brush? StatusBrush { get; init; }
     internal Brush? StatusBackground { get; init; }
 
-    /// <summary>二级页右侧纯状态图标（无遮罩）：已部署=磁盘(绿/暖琥珀)，可部署=云端(淡灰)，不可用=禁用。</summary>
-    internal string StatusGlyph { get; init; } = "\uE753";
-    internal Brush? StatusIconBrush { get; init; }
-    internal double StatusIconOpacity { get; init; } = 1.0;
+    internal string StatusGlyph { get; init; } = string.Empty;
+    internal string StatusLabel { get; init; } = string.Empty;
+    internal Brush? StatusBorderBrush { get; init; }
 
     /// <summary>行内圆角：跟随启动器的圆角 / 直角设置。</summary>
     internal CornerRadius ChipCornerRadius { get; init; }

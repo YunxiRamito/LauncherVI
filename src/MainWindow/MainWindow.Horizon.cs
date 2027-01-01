@@ -57,7 +57,7 @@ public sealed partial class MainWindow
         // Keep the anchors arranged for the picker. Fade just the home controls,
         // never the wallpaper or the interactive title row.
         bool open = _visiblePage == ShellPage.Home && !_highContrast &&
-            (RepositoryPickerPanel.Visibility == Visibility.Visible ||
+            (SavePickerPanel.IsOpen || RepositoryPickerPanel.Visibility == Visibility.Visible ||
              ParamsFlyout.Visibility == Visibility.Visible || ConsolePane.Visibility == Visibility.Visible);
         SyncArtworkBackground(open);
         if (HomePanelShade.Opacity == (open ? 1 : 0)) return;
@@ -147,7 +147,7 @@ public sealed partial class MainWindow
         double headroom = height - (OnLaunchPage ? _shortHomeStack ? 206 : 274
             : BottomDock.Margin.Bottom + BottomDock.RowSpacing +
               RepositoryRow.Height.Value + ActionsRow.Height.Value);
-        headroom -= ContinueSaveHeight;
+        headroom -= HomeHintRow.Height.Value;
         if (CenteredHome) headroom -= HomeProfile.MinHeight + HomeProfile.Margin.Top + BottomDock.RowSpacing;
         bool showMenu = OnLaunchPage || _skinRequestsHomeMenu;
         if (showMenu && !ReferenceEquals(_homeArtPack, ActiveSkinPack)) SetHomeShortcutLabels(ActiveSkinPack);
@@ -209,7 +209,7 @@ public sealed partial class MainWindow
         if (_activeHorizon is null || !(ScaledContent.Width > 0 && ScaledContent.Height > 0)) return;
         double title = RepositoryHeadline.FontSize;
         double right = BottomDock.Margin.Left + Math.Min(HeadlineFit.MaxWidth, _wordmarkEm * title);
-        double bottom = BottomDock.Margin.Bottom + ContinueSaveHeight + RepositoryRow.Height.Value
+        double bottom = BottomDock.Margin.Bottom + HomeHintRow.Height.Value + RepositoryRow.Height.Value
             + ActionsRow.Height.Value + BottomDock.RowSpacing + title * .64;
         double fraction = ContentViewport.ActualHeight / Math.Max(Root.ActualHeight, 1);
         _activeHorizon.SetWordmark(right / ScaledContent.Width,

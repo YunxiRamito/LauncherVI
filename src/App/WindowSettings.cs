@@ -19,25 +19,24 @@ internal sealed record WindowSettings(Func<LauncherSettings> Read, Func<Launcher
 
     internal Func<bool> CaptureExtraReset(LauncherSettings owner, string repo)
     {
-        (string?, string?, string?) Choice(LauncherSettings settings)
+        var expected = owner.LaunchProfileFor(repo).Where(pair => RepositoryExtras.IsExtraPreferenceKey(pair.Key))
+            .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
+        bool Unchanged(LauncherSettings settings)
         {
             var profile = settings.LaunchProfileFor(repo);
-            return (profile.GetValueOrDefault(RepositoryExtras.RememberKey),
-                profile.GetValueOrDefault(RepositoryExtras.ChosenKey),
-                profile.GetValueOrDefault(RepositoryExtras.UnchosenKey));
+            return expected.Count == profile.Keys.Count(RepositoryExtras.IsExtraPreferenceKey) &&
+                expected.All(pair => profile.GetValueOrDefault(pair.Key) == pair.Value);
         }
-        var expected = Choice(owner);
         void Clear(LauncherSettings settings)
         {
             if (!settings.Ui.LaunchProfiles.TryGetValue(repo, out var profile)) return;
-            profile.Remove(RepositoryExtras.RememberKey);
-            profile.Remove(RepositoryExtras.ChosenKey);
-            profile.Remove(RepositoryExtras.UnchosenKey);
+            foreach (string key in expected.Keys)
+                if (!key.EndsWith("." + RepositoryExtras.ModsKey, StringComparison.OrdinalIgnoreCase)) profile.Remove(key);
             if (profile.Count == 0) settings.Ui.LaunchProfiles.Remove(repo);
         }
-        return () => expected.Item1 == "1" && TryCommit(draft =>
+        return () => RepositoryExtras.HasChoices(expected) && TryCommit(draft =>
         {
-            if (!ReferenceEquals(owner, Current) || Choice(owner) != expected || Choice(draft) != expected) return false;
+            if (!ReferenceEquals(owner, Current) || !Unchanged(owner) || !Unchanged(draft)) return false;
             Clear(draft);
             return true;
         }, (live, _) => Clear(live));

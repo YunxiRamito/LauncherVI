@@ -82,7 +82,7 @@ internal static class LauncherRepositoryInstall
 
     /// <summary>切换已装版本可以使用退役契约，但只读本机登记和文件，绝不根据快照发起下载。</summary>
     internal static async Task<InstalledBuild?> FindVerifiedLocalAsync(RepositoryCatalog? catalog,
-        LauncherSettings settings, string repo, string wanted, CancellationToken cancellation)
+        LauncherSettings settings, string repo, string wanted, CancellationToken cancellation, InstalledBuild? exact = null)
     {
         if (wanted.Length == 0)
             return null;
@@ -92,6 +92,8 @@ internal static class LauncherRepositoryInstall
         if (version is { IsLauncherCompatible: false }) return null;
         var installed = LauncherInstalledBuilds.Load()
             .Where(item => Same(item.Repo, repo) && Same(item.Version, wanted)
+                && (exact is null || Same(item.BuildId, exact.BuildId) && Same(item.Directory, exact.Directory)
+                    && Same(item.FileName, exact.FileName) && Same(item.Sha256, exact.Sha256) && Same(item.Source, exact.Source))
                 && !LauncherInstalledBuilds.HasPendingInstall(item.Directory)).ToList();
 
         // 手工导入保留原目录。退役版本仍需匹配留存的官方构建，不能仅凭本地摘要启动。
@@ -231,7 +233,8 @@ internal static class LauncherRepositoryInstall
                 {
                     try
                     {
-                        var profile = settings.LaunchProfileFor(repository.Repo);
+                        var profile = RepositoryExtras.ChoicesFor(settings.LaunchProfileFor(repository.Repo),
+                            RepositoryExtras.ChoiceScope(record.Version, record.BuildId));
                         var excluded = RepositoryExtras.MigrationExclusions(profile);
                         var chosen = excluded == null ? null : RepositoryExtras.ParseIdList(profile.GetValueOrDefault(RepositoryExtras.ChosenKey));
                         migration = migrate(record,

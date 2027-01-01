@@ -510,15 +510,9 @@
                         <Button.RenderTransform><ScaleTransform /></Button.RenderTransform>
                         <local:AiActivityStar x:Name="TitleStar" Width="17" Height="17" />
                     </Button>
-                    <!-- 运行日志入口从「更多」浮层移到标题栏右侧：日志是随时要看的东西，
-                         藏在二级菜单里太深；独立按钮也让「更多」回归它本来的任务列表职责。 -->
-                    <Button x:Name="ConsoleButton" Width="48" Height="48" Style="{StaticResource CaptionCommand}"
-                            Foreground="{StaticResource TextBrush}"
-                            HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                            AutomationProperties.AutomationId="ConsoleButton" Click="ConsoleButton_Click"
-                            ToolTipService.ToolTip="运行日志">
-                        <FontIcon Glyph="&#xE9D9;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" />
-                    </Button>
+                    <Button x:Name="MoreButton" Width="48" Height="48" Style="{StaticResource CaptionCommand}"
+                            Foreground="{StaticResource TextBrush}" Click="MoreButton_Click"
+                            AutomationProperties.AutomationId="UpdateActivityChip" AutomationProperties.AcceleratorKey="Ctrl+J" />
                 </StackPanel>
                 <!-- During entrance only. The OS takes over hit testing and rendering once settled. -->
                 <StackPanel x:Name="CaptionEntrance" Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Top"
@@ -741,9 +735,9 @@
                       ColumnSpacing="8" RowSpacing="0" XYFocusKeyboardNavigation="Enabled">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
                         <RowDefinition x:Name="RepositoryRow" Height="54" />
                         <RowDefinition x:Name="ActionsRow" Height="74" />
+                        <RowDefinition x:Name="HomeHintRow" Height="32" />
                     </Grid.RowDefinitions>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
@@ -791,54 +785,65 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- 主页「继续上次存档」直达卡片：有可用存档且端口就绪时显示，一点续玩。 -->
-                    <Grid x:Name="ContinueSaveCard" Grid.Row="1" Grid.ColumnSpan="2"
-                          Margin="0,0,0,6" Visibility="Collapsed" ColumnSpacing="4"
-                          AutomationProperties.AutomationId="ContinueSaveCard">
+                    <Grid x:Name="RepositoryStatusRow" Grid.Row="1" Margin="0,0,0,6">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <Button x:Name="ContinueSaveButton" Grid.Column="0" MinHeight="42" Padding="11,6"
-                                HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                                HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center"
-                                Background="{StaticResource HomeSurfaceBrush}" BorderBrush="{StaticResource CommandEdgeBrush}" BorderThickness="1"
-                                Foreground="{StaticResource TextBrush}" RenderTransformOrigin="0.5,0.5"
-                                Template="{StaticResource SolidSurfaceButtonTemplate}"
-                                FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}"
-                                AutomationProperties.AutomationId="ContinueSaveButton"
-                                Click="ContinueSaveButton_Click" KeyDown="ContinueSaveButton_KeyDown">
-                            <Button.RenderTransform><ScaleTransform /></Button.RenderTransform>
-                            <Grid ColumnSpacing="9">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <FontIcon Glyph="&#xE768;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12"
-                                          Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center"
-                                          AutomationProperties.AccessibilityView="Raw" />
-                                <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center" MinWidth="0">
-                                    <TextBlock x:Name="ContinueSaveTitle" FontSize="12.5" FontWeight="SemiBold"
-                                               Foreground="{StaticResource TextBrush}" TextTrimming="CharacterEllipsis" MaxLines="1" />
-                                    <TextBlock x:Name="ContinueSaveMeta" FontSize="12"
-                                               Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" MaxLines="1" />
-                                </StackPanel>
-                            </Grid>
-                        </Button>
-                    </Grid>
-
-                    <Grid x:Name="RepositoryStatusRow" Grid.Row="2" Grid.ColumnSpan="2" Margin="0,0,0,6">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <local:LauncherRepositoryPicker x:Name="RepositoryPicker" HorizontalAlignment="Left"
                                                         VerticalAlignment="Stretch" RenderTransformOrigin="0.5,0.5">
                             <local:LauncherRepositoryPicker.RenderTransform><ScaleTransform /></local:LauncherRepositoryPicker.RenderTransform>
                         </local:LauncherRepositoryPicker>
-                        <Button x:Name="InstallWarningButton" Grid.Column="1" Margin="4,0,0,0" Padding="5,0,0,0"
-                                Style="{StaticResource ShellCommand}" Height="Auto" MaxWidth="124"
-                                HorizontalAlignment="Right" VerticalAlignment="Stretch"
+                        <Button x:Name="SavePickerButton" Grid.Column="1" Padding="3,0,1,0" Height="Auto"
+                                Style="{StaticResource ShellCommand}" VerticalAlignment="Stretch"
+                                Click="SavePickerButton_Click" KeyDown="SavePickerButton_KeyDown"
+                                AutomationProperties.AutomationId="SavePickerButton">
+                            <StackPanel Orientation="Horizontal" Spacing="6" AutomationProperties.AccessibilityView="Raw">
+                                <Grid Width="29" Height="28">
+                                    <Grid x:Name="SaveBadgeDisk" Width="18" Height="18" VerticalAlignment="Center" HorizontalAlignment="Left">
+                                        <Path Stroke="{Binding Foreground, ElementName=SavePickerButton}" StrokeThickness="1.25"
+                                              StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                              Data="M3,16.25 Q1.75,16.25 1.75,15 V3 Q1.75,1.75 3,1.75 H12.5 L16.25,5.5 V15 Q16.25,16.25 15,16.25 Z M5,2 V6 Q5,6.75 5.75,6.75 H11 Q11.75,6.75 11.75,6 V2 M5,16 V11 Q5,10 6,10 H12 Q13,10 13,11 V16">
+                                            <Path.RenderTransform><ScaleTransform x:Name="SaveBadgeDiskScale" ScaleX="0.65" ScaleY="0.65" /></Path.RenderTransform>
+                                        </Path>
+                                    </Grid>
+                                    <TextBlock x:Name="SaveBadgeText" Foreground="{StaticResource GreetingAccentBrush}"
+                                               Loaded="SaveBadge_Loaded" Unloaded="SaveBadge_Unloaded" SizeChanged="SaveBadge_SizeChanged"
+                                               HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="10,0,0,0"
+                                               FontFamily="Segoe UI" FontSize="11" FontWeight="Bold" IsTextScaleFactorEnabled="False"
+                                               AutomationProperties.AutomationId="SaveBadgeText" />
+                                </Grid>
+                                <FontIcon Glyph="&#xE70E;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="10" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+
+                    <!-- Reserve one line even when healthy. Neither a warning nor a task changes the action row. -->
+                    <Grid Grid.Row="3" Grid.ColumnSpan="2" Margin="0,2,0,0">
+                        <Grid x:Name="LaunchHintHost">
+                            <TextBlock x:Name="LaunchHint" FontSize="12" MaxLines="1" Foreground="{StaticResource TextBrush}"
+                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Visibility="Collapsed"
+                                       AutomationProperties.LiveSetting="Polite" />
+                        </Grid>
+                        <Button x:Name="TaskWarningButton" Style="{StaticResource ShellCommand}" Padding="0" Height="Auto"
+                                Click="TaskWarning_Click" KeyDown="TaskWarning_KeyDown" Visibility="Collapsed"
+                                HorizontalAlignment="Left" HorizontalContentAlignment="Stretch" VerticalAlignment="Stretch"
+                                AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="TaskWarningButton">
+                            <Grid ColumnSpacing="5">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <FontIcon Glyph="&#xE7BA;" FontSize="14" Foreground="{ThemeResource SystemFillColorCautionBrush}" />
+                                <TextBlock x:Name="TaskWarningText" Grid.Column="1" FontSize="12" FontWeight="Normal"
+                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center" MaxLines="1" />
+                                <FontIcon Grid.Column="2" Glyph="&#xE76C;" FontSize="11" Foreground="{StaticResource GreetingAccentBrush}" />
+                            </Grid>
+                        </Button>
+                        <Button x:Name="InstallWarningButton" Padding="0"
+                                Style="{StaticResource ShellCommand}" Height="Auto"
+                                HorizontalAlignment="Left" VerticalAlignment="Stretch"
                                 HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center"
                                 Visibility="Collapsed" KeyDown="HomeWarning_KeyDown" AutomationProperties.LiveSetting="Polite"
                                 AutomationProperties.AutomationId="InstallWarningButton">
@@ -921,12 +926,10 @@
                                 </Flyout>
                             </Button.Flyout>
                         </Button>
-                        <Grid x:Name="HomeTaskHost" Grid.Column="2" Width="40" Margin="4,0,0,0"
-                              Visibility="Collapsed" VerticalAlignment="Stretch" />
                     </Grid>
 
                     <!-- 当前端口的参数入口，静止时仅显示图标。 -->
-                    <Button x:Name="ParamsButton" Grid.Row="3" Grid.Column="1" Padding="0" Height="44" Style="{StaticResource ShellCommand}"
+                    <Button x:Name="ParamsButton" Grid.Row="2" Grid.Column="1" Padding="0" Height="44" Style="{StaticResource ShellCommand}"
                             HorizontalAlignment="Stretch" VerticalAlignment="Center"
                             HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
                             RenderTransformOrigin="0.5,0.5"
@@ -937,7 +940,7 @@
                         <FontIcon x:Name="ParamsGlyph" Glyph="&#xE9E9;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="18" />
                     </Button>
 
-                    <Grid x:Name="LaunchActionHost" Grid.Row="3" Grid.Column="0" HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
+                    <Grid x:Name="LaunchActionHost" Grid.Row="2" Grid.Column="0" HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
@@ -966,8 +969,6 @@
                                                        MaxLines="1" SizeChanged="LaunchLabel_SizeChanged"/>
                                         </Viewbox>
                                     </StackPanel>
-                                    <TextBlock x:Name="LaunchHint" FontSize="12" MaxLines="1" TextAlignment="Center"
-                                               TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
                                 </StackPanel>
                                 <ProgressBar x:Name="LaunchProgressBar" Height="3" MinHeight="2" MaxHeight="3"
                                              HorizontalAlignment="Stretch" VerticalAlignment="Bottom" Margin="0,0,0,2"
@@ -1075,7 +1076,8 @@
                       </Grid>
                   </Grid>
               </Grid>
-              <!-- The optional repository picker is created after the shell has loaded. -->
+              <local:LauncherSavePickerPanel x:Name="SavePickerPanel" Canvas.ZIndex="8"
+                                            Foreground="{StaticResource TextBrush}" AutomationProperties.AutomationId="HomeSavePanel" />
               <!-- 画面参数浮层贴在启动按钮一侧，层级高于主页但低于设置/日志。 -->
               <local:LaunchParamsFlyoutPane x:Name="ParamsFlyout" Canvas.ZIndex="7" />
               <!-- 右侧 WinUI 3 亚克力 AI 助手抽屉（保留左侧问候语/头像/PortWatch 可见）。 -->
@@ -1110,6 +1112,14 @@
                 AutomationProperties.AutomationId="VersionFpsPreview" AutomationProperties.LiveSetting="Polite">
             <ScrollViewer x:Name="FrameScroll" IsTabStop="False" VerticalScrollBarVisibility="Auto"
                           HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
+            <Grid>
+            <StackPanel x:Name="SavePreviewBody" Visibility="Collapsed" Spacing="4">
+                <TextBlock x:Name="SavePreviewTitle" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap" Foreground="{StaticResource TextBrush}" />
+                <TextBlock x:Name="SavePreviewGroup" FontSize="12" TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" />
+                <TextBlock x:Name="SavePreviewPercent" FontSize="26" FontFamily="ms-appx:///Resources/fonts/RussoOne-Regular.ttf#Russo One, Segoe UI" />
+                <Rectangle Height="1" Margin="0,3" Fill="{StaticResource LineBrush}" />
+                <TextBlock x:Name="SavePreviewDetails" FontSize="13" TextWrapping="Wrap" Foreground="{StaticResource TextBrush}" />
+            </StackPanel>
             <StackPanel x:Name="FrameBody" Spacing="4">
                 <TextBlock x:Name="FrameVersion" FontSize="13" Foreground="{StaticResource TextBrush}"
                            FontWeight="SemiBold" MaxLines="2" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"/>
@@ -1129,6 +1139,7 @@
                     <TextBlock x:Name="FrameReference" FontSize="12" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"/>
                 </StackPanel>
             </StackPanel>
+            </Grid>
             </ScrollViewer>
         </Border>
         <!-- Present in the very first XAML tree, below onboarding and playback.

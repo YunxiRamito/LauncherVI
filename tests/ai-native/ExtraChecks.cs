@@ -10,7 +10,7 @@ namespace LauncherVI;
 
 public sealed partial class AiChatDrawerPane
 {
-    internal static async Task CheckExtrasAsync(Window window)
+    private static async Task CheckExtrasAsync(Grid host, LauncherDialogTheme theme)
     {
         static void Check(bool ok, string name)
         {
@@ -43,14 +43,23 @@ public sealed partial class AiChatDrawerPane
         LauncherInstalledBuilds.Record(build);
         Check(await launch.ResumeAsync(installed, 5, default) is null, "a new installation cannot inherit the prompt");
 
-        var host = new Grid();
-        window.Content = host;
-        window.AppWindow.IsShownInSwitchers = false;
-        window.AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(-30000, -30000, 980, 780));
-        window.AppWindow.Show(false);
-        await Until(() => host.IsLoaded, "extras host ready");
-        var theme = LauncherDialogTheme.FromPalette(
-            LauncherPalette.Create(new Windows.UI.ViewManagement.UISettings(), false, false), true);
+        var retry = launch.Interrupted.Begin(build.Repo, build.Version, directory, build.FileName,
+            LaunchExtraChoices.Identity(build), 5);
+        launch.Interrupted.Finish(retry, interrupted: true);
+        LauncherInstalledBuilds.Record(new InstalledBuild
+        {
+            Repo = build.Repo, Version = build.Version, BuildId = "replacement", Directory = directory,
+            FileName = build.FileName, SizeBytes = 1, InstalledAt = "2026-12-03T00:00:00Z", Sha256 = new string('b', 64),
+        });
+        Check(await launch.ResumeAsync(installed, 6, default) is null,
+            "a second registration for the same executable invalidates the interrupted installation");
+        LauncherInstalledBuilds.Forget(build.Repo, build.Version, "replacement");
+        LauncherInstalledBuilds.Forget(build.Repo, build.Version, build.BuildId);
+
+        // Match the window's dialog queue. A bare test grid otherwise has no serialization gate.
+        using var dialogs = new SemaphoreSlim(1, 1);
+        var owner = (FrameworkElement)host.XamlRoot.Content;
+        owner.Resources[LauncherCornerStyle.StateKey] = new WindowChromeState(dialogs);
         PendingRepositoryExtra file = new(new RepositoryExtra { Id = "runtime" }, "", false, "Runtime", "", 1);
         PendingRepositoryExtra mod = new(new RepositoryExtra { Id = "mod:test", IsMod = true }, "", false,
             "Mod", "Transfer", 0, "test", Migrate: true);
@@ -64,37 +73,59 @@ public sealed partial class AiChatDrawerPane
         foreach (var language in new[] { "zh-CN", "zh-Hant", "en", "ja" })
         {
             var text = new LauncherText(CultureInfo.GetCultureInfo(language), language);
-            Task<RepositoryExtrasSelection> Show(string label, CancellationToken token = default) =>
-                RepositoryExtrasDialog.ShowAsync(host.XamlRoot, [file, mod], label, ["blocked-item"],
-                    text, theme, host.DispatcherQueue, token);
-            var first = Show("test/first · 1");
+            var session = launch.ForBuild("1", "demo", allowLegacy: false).Interrupted;
+            const string firstRepo = "test/first", secondRepo = "test/second";
+            const int start = 8;
+            InterruptedExtras.Attempt? Retry(string repo, int generation) =>
+                session.Retry(repo, "1", repo, "test.exe", generation);
+            async Task<RepositoryExtrasSelection?> Show(string repo, int generation, PendingRepositoryExtra component,
+                CancellationToken token = default)
+            {
+                var attempt = session.Begin(repo, "1", repo, "test.exe", LaunchExtraChoices.Identity(build), generation);
+                var prompt = new LaunchExtraPrompt(repo + " · 1", [component, mod], ["blocked-item"]);
+                var result = await session.AskAsync<RepositoryExtrasSelection>(attempt,
+                    async () => await RepositoryExtrasDialog.ShowAsync(host.XamlRoot, prompt, text, theme, token),
+                    static answer => answer.Action, static () => true,
+                    error => throw new InvalidOperationException("Unexpected presentation error", error), token);
+                if (result != null) session.Finish(attempt, interrupted: false);
+                return result;
+            }
+            var first = Show(firstRepo, start, file);
             await Until(() => Contains("test/first · 1"), language + " first repository displayed");
-            var second = Show("test/second · 2");
-            Dialog()!.Hide();
-            Check(await first is { Action: RepositoryExtrasDialogAction.Interrupted, Selected.Count: 0, RememberChoice: false },
-                language + " closing does not opt out or install");
-            await Until(() => Contains("test/second · 2"), language + " second repository released from queue");
-            Press(Control<Button>("ExtrasNavButton")!);
-            Check(await second is { Action: RepositoryExtrasDialogAction.SkipAllTemporary, Selected.Count: 0 },
-                language + " explicit skip is distinct");
-            var third = Show("test/retry · 1");
-            await Until(() => Contains("test/retry · 1"), language + " retry opened");
+            var second = Show(secondRepo, start, file);
+            Check(!second.IsCompleted && Contains("test/first · 1"), language + " second repository waits for the first");
+            Press(Control<Button>("ExtrasClose")!);
+            Check(await first is null && Retry(firstRepo, start) == null && Retry(firstRepo, start + 1) != null,
+                language + " closing defers this repository without a submission");
+            await Until(() => Contains("test/second · 1"), language + " second repository released from queue");
+            var skip = Control<Button>("ExtrasNavButton")!;
+            Check(skip.Content is TextBlock label && label.Text == text.Get("extraDownloadSkip") &&
+                AutomationProperties.GetName(skip) == label.Text, language + " the skip action is explicit");
+            Press(skip);
+            Check(await second is { Action: RepositoryExtrasDialogAction.SkipAllTemporary, Selected.Count: 0,
+                RememberChoice: false } && Retry(secondRepo, start + 1) == null && Retry(firstRepo, start + 1) != null,
+                language + " explicit skip only settles the second repository");
+            var refreshed = file with { Title = "Refreshed runtime" };
+            var third = Show(firstRepo, start + 1, refreshed);
+            await Until(() => Contains("test/first · 1") && Contains(refreshed.Title), language + " retry uses a fresh list");
             Press(Control<Button>("ExtrasActionButton")!);
             await Until(() => Control<ScrollViewer>("ExtrasListMods")?.Visibility == Visibility.Visible &&
                 Contains("blocked-item"), language + " blocked reasons in Mod page");
             Press(Control<Button>("ExtrasActionButton")!);
             var answer = await third;
-            Check(answer.Action == RepositoryExtrasDialogAction.DownloadSelected &&
-                answer.Selected.SequenceEqual([file]) && answer.Unselected.SequenceEqual([mod]),
-                language + " confirm installs selected components only");
+            Check(answer is { Action: RepositoryExtrasDialogAction.DownloadSelected } &&
+                answer.Selected.SequenceEqual([refreshed]) && answer.Unselected.SequenceEqual([mod]) &&
+                Retry(firstRepo, start + 2) == null, language + " confirm installs only the latest selected components");
+            using var cancel = new CancellationTokenSource();
+            var cancelled = Show(secondRepo, start + 2, file, cancel.Token);
+            await Until(() => Contains("test/second · 1"), language + " cancellable prompt opened");
+            cancel.Cancel();
+            try { await cancelled; throw new InvalidOperationException("Cancellation was taken as a choice"); }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+            await Until(() => Dialog() is null, language + " cancelled prompt releases the next dialog");
+            Check(Retry(secondRepo, start + 3) != null && Retry(firstRepo, start + 3) == null,
+                language + " service cancellation never submits the pending choice");
         }
-        using var cancel = new CancellationTokenSource();
-        var cancelled = RepositoryExtrasDialog.ShowAsync(host.XamlRoot, [file], "test/cancel", [],
-            new LauncherText(CultureInfo.GetCultureInfo("en"), "en"), theme, host.DispatcherQueue, cancel.Token);
-        await Until(() => Contains("test/cancel"), "cancellable prompt opened");
-        cancel.Cancel();
-        try { await cancelled; throw new InvalidOperationException("Cancellation was taken as a choice"); }
-        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
-        await Until(() => Dialog() is null, "cancelled prompt releases the next dialog");
+        owner.Resources.Remove(LauncherCornerStyle.StateKey);
     }
 }

@@ -183,12 +183,12 @@ public sealed partial class MainWindow : Window
             _repositoryChanged.Subscribe(_modules.Plugin, "repository.changed",
                 repo => _pluginHost?.Events.RaiseRepositoryChanged(repo, repo));
             LoopingMotion.Register(Root, _hostWindowState);
-            ConsolePane.AttachServices(settings, jobs);
+            ConsolePane.AttachServices(jobs);
             AiChatDrawer.AttachServices(settings, managed, jobs, portOperation, repositories, gamePaths,
                 () => Volatile.Read(ref _portWatchClient)?.Current, _renewal.ForRequestAsync, () => preferences.Session().Login);
             PreferencesPane.NotificationClient = _infoWindowClient;
             PreferencesPane.BindPanes(settings, gamePaths, repositories, portOperation, updateCoordinator, jobs,
-                _renewal.ForRequestAsync, _operationReports, new(_modules.Mod, _modules.Plugin, _modules.Update, _modules.Workshop, _modules.Widgets), BindCloudSaves);
+                _renewal.ForRequestAsync, _operationReports, new(_modules.Mod, _modules.Plugin, _modules.Update, _modules.Workshop, _modules.Widgets), launchWrites.EditExtras, BindCloudSaves);
             ParamsFlyout.AttachServices(repositories, settings);
             _infoWindowClient.Attach(DispatcherQueue, _text, NoticeStyle, () => _account?.Uid ?? 0);
             Root.GotFocus += (_, e) => LauncherCrashContext.Record(LauncherCrashContext.Action.Focus, e.OriginalSource?.GetType().Name);
@@ -206,8 +206,9 @@ public sealed partial class MainWindow : Window
                 repositories.Publish, _icons, _modules.Repository.Token);
             _modules.Repository.OnClose("repository.picker", RepositoryPickerPanel.Shutdown);
             RepositoryPickerPanel.Name = nameof(RepositoryPickerPanel);
-            Canvas.SetZIndex(RepositoryPickerPanel, 8);
-            ScaledContent.Children.Insert(ScaledContent.Children.IndexOf(ParamsFlyout), RepositoryPickerPanel);
+            Canvas.SetZIndex(RepositoryPickerPanel, Canvas.GetZIndex(SavePickerPanel));
+            ScaledContent.Children.Insert(ScaledContent.Children.IndexOf(SavePickerPanel), RepositoryPickerPanel);
+            SavePickerPanel.ShareAppearance(RepositoryPickerPanel);
             ConfigureNativeTitleBar();
             ConfigureSpatialNavigation();
             _modules.Connection.Start("InitializeOnlineStatusUi", () => InitializeOnlineStatusUi());
@@ -239,7 +240,7 @@ public sealed partial class MainWindow : Window
                     Summary: "请分析当前运行日志中最近的警告或报错并给出修复建议。",
                     Stage: "console_log",
                     RepoId: SelectedRepository);
-                _ = _modules.AI.RunAsync("ai.error-context", () => AiChatDrawer.OpenWithErrorContextAsync(ctx, ConsoleButton, _reduceMotion));
+                _ = _modules.AI.RunAsync("ai.error-context", () => AiChatDrawer.OpenWithErrorContextAsync(ctx, MoreButton, _reduceMotion));
             };
             ParamsFlyout.SoundRequested += (_, id) => PlayThemeSound(id);
             AiChatDrawer.SoundRequested += (_, id) => PlayThemeSound(id);
@@ -393,9 +394,34 @@ public sealed partial class MainWindow : Window
                 UpdateFocusTargets();
             }
             ConsolePane.Dismissed += OnOverlayDismissed;
+            Root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(ConsolePane.OnShellPointerPressed), true);
             ParamsFlyout.Dismissed += OnOverlayDismissed;
             AiChatDrawer.Dismissed += OnOverlayDismissed;
             RepositoryPickerPanel.Dismissed += OnOverlayDismissed;
+            void OnSaveDismissed(object? sender, EventArgs args)
+            {
+                if (_closed) return;
+                OnOverlayDismissed(sender, args);
+                if (!MainInteractionBlocked && SavePickerButton.IsEnabled) SavePickerButton.Focus(FocusState.Programmatic);
+            }
+            void OnSaveSound(object? sender, string id) => _modules.Theme.TryRun("save.sound", () => PlayThemeSound(id));
+            void ManageSaves()
+            {
+                if (_closed || MainInteractionBlocked) return;
+                _modules.Theme.TryRun("save.sound", () => PlayThemeSound("selected"));
+                OpenSettingsCategory(PreferencesPane.SelectSavesCategory, SavePickerButton, "savesSection");
+            }
+            _modules.Save.OnClose("save.picker", () =>
+            {
+                SavePickerPanel.Dismissed -= OnSaveDismissed;
+                SavePickerPanel.SoundRequested -= OnSaveSound;
+                SavePickerPanel.CloudRequested -= TogglePickerCloud;
+                SavePickerPanel.ManageRequested -= ManageSaves;
+            });
+            SavePickerPanel.Dismissed += OnSaveDismissed;
+            SavePickerPanel.SoundRequested += OnSaveSound;
+            SavePickerPanel.CloudRequested += TogglePickerCloud;
+            SavePickerPanel.ManageRequested += ManageSaves;
             RepositoryPickerPanel.Dismissed += (_, _) => ApplyPendingRepositoryRefresh();
             ParamsFlyout.ParamsChanged += (_, _) => UpdateLaunchHint();
             ParamsFlyout.WorkshopRequested += publish =>
@@ -440,19 +466,22 @@ public sealed partial class MainWindow : Window
             ContentViewport.SizeChanged += (_, args) => ResizeScaledContent(args.NewSize.Width, args.NewSize.Height);
             ParamsFlyout.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => SyncHomePanelShade());
             ConsolePane.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => SyncHomePanelShade());
-            RepositoryPickerPanel.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) =>
+            RepositoryPickerPanel.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, PickerVisibilityChanged);
+            long saveVisibility = SavePickerPanel.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, PickerVisibilityChanged);
+            _modules.Save.OnClose("save.visibility", () => SavePickerPanel.UnregisterPropertyChangedCallback(UIElement.VisibilityProperty, saveVisibility));
+            void PickerVisibilityChanged(DependencyObject sender, DependencyProperty property)
             {
                 SyncHomePanelShade();
-                bool open = RepositoryPickerPanel.Visibility == Visibility.Visible;
+                bool open = RepositoryPickerPanel.Visibility == Visibility.Visible || SavePickerPanel.IsOpen;
                 // 面板打开时底层触发卡片完全被盖住；隐藏之以避免焦点霜化 1.03x 放大时从浮窗右下角露边。
-                ContinueSaveCard.Opacity = RepositoryStatusRow.Opacity = open ? 0 : 1;
+                RepositoryStatusRow.Opacity = open ? 0 : 1;
                 RepositoryStatusRow.IsHitTestVisible = !open;
                 if (open)
                 {
                     SetMainInteractive(false);
                     SyncRepositoryPickerAnchor();
                 }
-            });
+            }
             ControlPanel.Loaded += (_, _) =>
             {
                 UpdateFocusTargets();
@@ -701,8 +730,8 @@ public sealed partial class MainWindow : Window
         double captionHeight = ExtendsContentIntoTitleBar ? AppWindow.TitleBar.Height / scale : 0;
         CaptionEntrance.Height = captionHeight is >= 32 and <= 64 ? captionHeight : 48;
         double slot = inset > 0 ? Math.Clamp(inset / 3, 36, 60) : 48;
-        AiTitleButton.Width = ConsoleButton.Width = slot;
-        AiTitleButton.Height = ConsoleButton.Height = CaptionEntrance.Height;
+        AiTitleButton.Width = MoreButton.Width = slot;
+        AiTitleButton.Height = MoreButton.Height = CaptionEntrance.Height;
         UpdateTitleHitRegions();
     }
 
@@ -773,8 +802,8 @@ public sealed partial class MainWindow : Window
         HomeProfile.MaxWidth = contentWidth + inset + 4;
         if (CenteredHome)
         {
-            // Leave room above the centered controls for the ranking, title and any open save.
-            double gap = Math.Round(Math.Clamp((height - 346 - ContinueSaveHeight) * .4, 0, 160));
+            // Leave room above the centered controls for the ranking, title and fixed status line.
+            double gap = Math.Round(Math.Clamp((height - 346 - HomeHintRow.Height.Value) * .4, 0, 160));
             SkinLayoutScope.NativeMargin(HomeProfile, new Thickness(0, gap, 0, 0));
         }
         GreetingProfileRow.MaxWidth = contentWidth;
@@ -839,7 +868,7 @@ public sealed partial class MainWindow : Window
         SkinLayoutScope.NativeMargin(DashboardCardsHost, new Thickness(gutter, compact ? 12 : 21, 0, 0));
         SkinLayoutScope.NativeWidth(DashboardCardsHost, compact ? 264 : 300);
         // Let PortWatch use its existing compact layout when the dock grows.
-        double reserve = PluginSurfaceHost.Content is LauncherWidgetsSurface ? ContinueSaveHeight : 0;
+        double reserve = PluginSurfaceHost.Content is LauncherWidgetsSurface ? HomeHintRow.Height.Value : 0;
         PluginSurfaceHost.Margin = new Thickness(0, 0, 0, reserve);
         if (OnLaunchPage)
         {
@@ -861,8 +890,7 @@ public sealed partial class MainWindow : Window
         ParamsButton.Height = CenteredHome || LeftHome ? ActionsRow.Height.Value : parameterSize;
         ParamsGlyph.FontSize = OnLaunchPage ? 21 : compactDock ? 17 : 18;
         SkinLayoutScope.NativeMargin(RepositoryStatusRow, new Thickness(0, 0, 0, OnLaunchPage ? 8 : 6));
-        double statusWidth = ControlPanel.Width - parameterSize - ControlPanel.ColumnSpacing;
-        InstallWarningText.Visibility = statusWidth >= 196 ? Visibility.Visible : Visibility.Collapsed;
+        RepositoryStatusRow.ColumnSpacing = ControlPanel.ColumnSpacing;
         RepositoryPicker.SetCompactLayout(compactDock);
         FitHomeIdentity(space, height, compact);
         int slots = space >= 514 ? 3 : space >= 333 ? 2 : 1;
@@ -883,6 +911,7 @@ public sealed partial class MainWindow : Window
                 ? ControlPanel.Width
                 : ControlPanel.MaxWidth;
         double rightMargin = BottomDock.Margin.Right;
+        double? saveRight = null;
         double bottomGap = 0;
         // XML may reparent the selector and the editor can transform it in place. Measure
         // the real row in the popup's coordinate space, including the applied transform.
@@ -918,12 +947,19 @@ public sealed partial class MainWindow : Window
                     if (launchBounds.Height > 0)
                         bottomGap = Math.Max(0, ScaledContent.ActualHeight - launchBounds.Top) + 6;
                 }
+                if (SavePickerPanel.IsOpen && SavePickerButton.IsLoaded && SavePickerButton.ActualWidth > 0)
+                {
+                    var saveBounds = SavePickerButton.TransformToVisual(ScaledContent)
+                        .TransformBounds(new Rect(0, 0, SavePickerButton.ActualWidth, SavePickerButton.ActualHeight));
+                    saveRight = ScaledContent.ActualWidth - saveBounds.Right;
+                }
             }
             catch (Exception error) when (error is InvalidOperationException or ArgumentException)
             {
             }
         }
         RepositoryPickerPanel.SetDockAnchor(width, rightMargin, bottomGap, top);
+        SavePickerPanel.SetDockAnchor(new LauncherPickerDock(saveRight ?? rightMargin, bottomGap, top));
     }
 
     private void Root_Loaded(object sender, RoutedEventArgs args) =>
@@ -1217,6 +1253,13 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private void RepositoryPanel_GlobalPreviewKeyDown(object sender, KeyRoutedEventArgs args)
     {
+        if (!args.Handled && SavePickerPanel.IsOpen &&
+            args.Key is VirtualKey.Escape or VirtualKey.Back or VirtualKey.GamepadB or VirtualKey.GoBack && ShellOwnsShortcut())
+        {
+            args.Handled = true;
+            SavePickerPanel.RequestBack();
+            return;
+        }
         if (args.Handled || !RepositoryPicker.IsOpen || Root.XamlRoot is not { } root)
             return;
         if (args.Key is not (VirtualKey.Escape or VirtualKey.Back))
@@ -1242,7 +1285,7 @@ public sealed partial class MainWindow : Window
     // The in-place progress indicator deliberately leaves ForceStopButton accessible.
     // Only full-screen playback and overlaid panes own all home interactions.
     private bool TransientOverlayOpen => ConsolePane.IsOpen || ParamsFlyout.IsOpen
-        || AiChatDrawer.IsOpen || RepositoryPicker.IsOpen;
+        || AiChatDrawer.IsOpen || RepositoryPicker.IsOpen || SavePickerPanel.IsOpen;
 
     private bool MainOverlayOpen => PreferencesPane.IsOpen || TransientOverlayOpen;
 
@@ -1283,24 +1326,20 @@ public sealed partial class MainWindow : Window
         // 登记表必须和「Tab 能停下来的控件」一一对应：漏一个，焦点停在它上面时方向键
         // 就整段失效（SpatialControl_PreviewKeyDown 只认这张表，不在表里就没人接），
         // 用户看到的就是「方向键不按预期走、回车打开的不是仓库列表」。
-        // 标题栏的「运行日志 / 更新」两个按钮同样是 Tab 目标，之前漏登记了。
         _spatialControls.AddRange(new Control[]
         {
             HomeGraphics, HomeRepository, HomeSaves, LauncherAnnouncementDetails,
-            GreetingAvatarButton, ContinueSaveButton,
-            RepositoryPicker.FocusTargetButton, InstallWarningButton, LaunchButton, ForceStopButton,
-            ParamsButton, AiTitleButton, ConsoleButton
+            GreetingAvatarButton, RepositoryPicker.FocusTargetButton, SavePickerButton,
+            InstallWarningButton, TaskWarningButton, LaunchButton, ForceStopButton,
+            ParamsButton, AiTitleButton, MoreButton
         });
-        _spatialControls.AddRange(_titleUpdates?.Buttons ?? []);
         foreach (var item in HomeMenu.Children.OfType<Button>())
             _mainFocusFrost.Attach(item);
         _mainFocusFrost.Attach(GreetingAvatarButton);
         _mainFocusFrost.Attach(LauncherAnnouncementDetails);
         LauncherAnnouncementDetails.Loaded += (_, _) => UpdateFocusTargets();
-        _mainFocusFrost.Attach(ContinueSaveButton);
-        ContinueSaveCard.SizeChanged += (_, _) => UpdateLayoutWidth(ScaledContent.Width);
-        ContinueSaveCard.RegisterPropertyChangedCallback(UIElement.VisibilityProperty,
-            (_, _) => UpdateLayoutWidth(ScaledContent.Width));
+        _mainFocusFrost.Attach(SavePickerButton);
+        _mainFocusFrost.Attach(TaskWarningButton);
         _mainFocusFrost.Attach(RepositoryPicker.FocusTargetButton);
         _mainFocusFrost.Attach(InstallWarningButton);
         _mainFocusFrost.Attach(LaunchButton, isPrimaryAccent: true);
@@ -1308,8 +1347,6 @@ public sealed partial class MainWindow : Window
         _mainFocusFrost.Attach(ParamsButton);
         // Caption commands use the same rectangular states as the native window controls.
         _mainFocusFrost.Attach(DatabaseRefresh);
-        foreach (var button in _titleUpdates?.Buttons ?? [])
-            _mainFocusFrost.Attach(button);
         Root.PreviewKeyDown += SpatialControl_PreviewKeyDown;
         HookRepositoryKeyboardDiagnostics();
         foreach (Control control in _spatialControls)
@@ -1424,8 +1461,8 @@ public sealed partial class MainWindow : Window
     private Button? HomeActionTarget => AvailableButton(LaunchButton) ?? AvailableButton(ForceStopButton)
         ?? AvailableButton(ParamsButton);
 
-    private Button? FirstDockButton => AvailableButton(ContinueSaveButton)
-        ?? AvailableButton(RepositoryPicker.FocusTargetButton) ?? HomeActionTarget;
+    private Button? FirstDockButton => AvailableButton(RepositoryPicker.FocusTargetButton)
+        ?? AvailableButton(SavePickerButton) ?? HomeActionTarget;
 
     private Control? FindSpatialNeighbor(Control source, FocusNavigationDirection direction)
     {
@@ -1435,7 +1472,7 @@ public sealed partial class MainWindow : Window
         var bottom = BottomNavigationActive ? ActiveShellLink : null;
         var side = SideNavigationActive ? ActiveShellLink : null;
         if (side is not null && direction == FocusNavigationDirection.Left &&
-            (source == picker || source == ContinueSaveButton || source == LauncherAnnouncementDetails))
+            (source == picker || source == LauncherAnnouncementDetails))
             return ReachableShelfButton() ?? side;
         if (source is Button command && command.Parent == HomeMenu)
         {
@@ -1454,27 +1491,22 @@ public sealed partial class MainWindow : Window
             if (direction == FocusNavigationDirection.Down) return HomeMenuTarget ?? FirstDockButton ?? bottom;
             if (direction == FocusNavigationDirection.Up) return top;
         }
-        if (CanReceiveShellFocus(InstallWarningButton) && !RepositoryPicker.IsOpen)
-        {
-            if (source == picker && direction == FocusNavigationDirection.Right)
-                return InstallWarningButton;
-            if (source == ParamsButton && direction == FocusNavigationDirection.Up)
-                return InstallWarningButton;
-            if (source == InstallWarningButton && direction == FocusNavigationDirection.Left)
-                return AvailableButton(picker);
-            if (source == InstallWarningButton && direction == FocusNavigationDirection.Down)
-                return AvailableButton(ParamsButton) ?? HomeActionTarget ?? bottom;
-        }
-        if (source == ContinueSaveButton && direction == FocusNavigationDirection.Down)
-            return AvailableButton(picker) ?? HomeActionTarget ?? bottom;
-        if (source == picker && direction == FocusNavigationDirection.Up && FirstDockButton is { } save && save != picker)
-            return save;
+        var save = AvailableButton(SavePickerButton);
+        var hint = AvailableButton(InstallWarningButton) ?? AvailableButton(TaskWarningButton);
+        if (source == picker && direction == FocusNavigationDirection.Right) return save ?? avatar;
+        if (source == save && direction == FocusNavigationDirection.Left) return AvailableButton(picker);
+        if (source == save && direction == FocusNavigationDirection.Right) return avatar;
+        if (source == save && direction == FocusNavigationDirection.Down) return HomeActionTarget;
+        if (source == ParamsButton && direction == FocusNavigationDirection.Up) return save ?? AvailableButton(picker);
+        if (source == hint && direction == FocusNavigationDirection.Up) return HomeActionTarget;
+        if (source == hint && direction == FocusNavigationDirection.Down) return CenteredHome ? avatar : bottom;
         if (source == FirstDockButton && direction == FocusNavigationDirection.Up)
             return ReachableBuildButton() ?? HomeMenuTarget ?? AvailableButton(LauncherAnnouncementDetails) ?? top;
         if (source == picker && direction == FocusNavigationDirection.Left && ReachableShelfButton() is { } shelf)
             return shelf;
 
         bool action = source == LaunchButton || source == ForceStopButton || source == ParamsButton;
+        if (action && hint is not null && direction == FocusNavigationDirection.Down) return hint;
         if (bottom is not null && direction == FocusNavigationDirection.Down && (action || source == avatar))
             return CenteredHome && avatar is not null && source != avatar ? avatar : bottom;
         if (source == avatar && direction == FocusNavigationDirection.Up && CenteredHome)

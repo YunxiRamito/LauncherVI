@@ -11,6 +11,27 @@ namespace LauncherVI;
 /// <summary>升级时把已登记的 Mod 迁到同一仓库的新构建（纯搬迁自 LauncherWorkshopStore.cs）。</summary>
 internal static partial class LauncherWorkshopStore
 {
+    // Path ownership must still block overwrites when a directory has been reused. It is
+    // not sufficient evidence that a mod belongs to the currently selected build, though.
+    internal static bool MatchesDeploymentBuild(WorkshopInstalledRecord record, ModTargetBuild target)
+    {
+        if (record.PackComponents != null || record.PackLayout != null) return MatchesPackTarget(record, target);
+        return MatchesTargetBuild(record, target) &&
+            (record.InstallLayout == LauncherWorkshopCatalogParser.LayoutAppDataMods ||
+                record.TargetVersion == target.Version && record.TargetBuildId == target.BuildId);
+    }
+
+    internal static bool SupportsDeploymentCopy(WorkshopInstalledRecord source, ModTargetBuild target,
+        IReadOnlyList<ModTargetBuild> builds) =>
+        source.PackComponents == null && source.PackLayout == null &&
+        source.InstallLayout != LauncherWorkshopCatalogParser.LayoutAppDataMods &&
+        source.TargetRepo.Equals(target.Repo, StringComparison.OrdinalIgnoreCase) &&
+        !MatchesTargetBuild(source, target) && builds.Any(b => MatchesDeploymentBuild(source, b)) &&
+        SupportsWorkshopBuild(source.Id, target) && !LegacyExtraPending(source.Id, target) &&
+        (!IsXboxTrigger(source.Id) || CanInstallXboxTrigger(target)) &&
+        (!IsViseRuntime(source.Id) || (ViseRunnerPrefix(target.Directory, target.FileName) != null &&
+            !ViseCoreElsewhere(target.Directory, null) && !HasStandaloneViceHook(target.Directory)));
+
     // An empty profile is intentional too. Never assemble a default from unrelated old builds.
     internal static string? PreferredModDirectory(InstalledBuild target, string? lastUsed,
         IReadOnlyList<InstalledBuild> builds)

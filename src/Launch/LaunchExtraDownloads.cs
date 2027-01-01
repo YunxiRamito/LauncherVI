@@ -78,6 +78,7 @@ internal sealed class LaunchExtraDownloads(LauncherUpdateCoordinator coordinator
             catch (OperationCanceledException) when (extraTask.Token.IsCancellationRequested && !token.IsCancellationRequested)
             {
                 extraTask.Cancelled(strings.Get("consoleStateCancelled"));
+                Interlocked.CompareExchange(ref lastFailureHint, strings.Get("consoleStateCancelled"), null);
                 job.Log($"可选文件 {extra.Id}：已单独取消", "warn");
             }
             finally

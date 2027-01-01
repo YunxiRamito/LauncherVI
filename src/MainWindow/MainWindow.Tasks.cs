@@ -7,7 +7,7 @@ namespace LauncherVI;
 
 public sealed partial class MainWindow
 {
-    private void ConsoleButton_Click(object sender, RoutedEventArgs args) => OpenConsolePane();
+    private void MoreButton_Click(object sender, RoutedEventArgs args) => OpenTaskCenter();
 
     private bool _toolPalettePending;
     private void FlushToolPalette()
@@ -60,7 +60,6 @@ public sealed partial class MainWindow
     /// <summary>
     /// 打开运行日志的二级界面。日志不再是独立窗口：它和设置面板一样叠在主窗口里，
     /// 打开期间主界面降级为不可交互，关闭后焦点回到触发它的按钮。
-    /// 运行中任务列表也并入这个页面（原先在「更多」浮层里），因为两件事看的都是同一批任务。
     /// </summary>
     private void OpenConsolePane()
     {
@@ -68,7 +67,7 @@ public sealed partial class MainWindow
             return;
         SetMainInteractive(false);
         FlushToolPalette();
-        ConsolePane.Open(ConsoleButton, _reduceMotion);
+        ConsolePane.Open(MoreButton, _reduceMotion);
         SyncCornerRadiiAfterLayout(ConsolePane);
     }
 

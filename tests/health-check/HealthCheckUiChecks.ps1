@@ -43,7 +43,10 @@ foreach ($node in $xaml.SelectNodes('//*')) {
     }
     if ($node.LocalName -in 'Button','ToggleSwitch','RadioButton','TextBox','ComboBox','LauncherComboBox','PasswordBox','CheckBox','ListView') {
         if (!$name) { throw "Unnamed interactive control: $($node.LocalName)" }
-        if ($focusBlock -notmatch "\b$name\b") { throw "FocusStops() missing control: $name" }
+        if ($focusBlock -notmatch "\b$name\b" -and
+            ($focusBlock -notmatch 'DetailFocusStops\(\)' -or $detailFocusBlock -notmatch "\b$name\b")) {
+            throw "FocusStops() missing control: $name"
+        }
     }
 }
 foreach ($requiredDetailStop in @('OpenFolderButton','UninstallButton','HealthCheckRunButton','HealthCheckCancelButton')) {

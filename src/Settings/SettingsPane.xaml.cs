@@ -27,7 +27,7 @@ public sealed partial class SettingsPane : UserControl
     internal void BindPanes(WindowSettings settings, GameDirectoryAccess paths, RepositoryAccess repositories,
         Engine.LauncherPortOperation ports, Engine.LauncherUpdateCoordinator updates, Engine.LauncherJobManager jobs,
         Ai.AiProtocolClient.RenewSession renew, OperationReports reports, WorkshopReceivers receivers,
-        Action<LauncherRepositoryPane>? bindCloudSaves = null)
+        Func<string, Action<Dictionary<string, string>>, bool> editExtras, Action<LauncherRepositoryPane>? bindCloudSaves = null)
     {
         AiIntegrationControl.Renew = renew;
         _presetService = new(settings.Read, repositories.Read, ports, settings.TryCommit);
@@ -44,7 +44,7 @@ public sealed partial class SettingsPane : UserControl
         WorkshopControl.AttachServices(ports, updates, repositories, settings);
         BindWorkshopNotifications(receivers);
         PrecompileControl.AttachServices(jobs, ports, updates, paths, repositories, settings, reports);
-        _bindManage = pane => pane.AttachServices(ports, updates, repositories, settings);
+        _bindManage = pane => pane.AttachServices(ports, updates, repositories, settings, jobs, new LaunchExtraChoices(editExtras));
         AttachServices(updates, settings);
     }
 
@@ -414,12 +414,12 @@ public sealed partial class SettingsPane : UserControl
             ThemePackPreviewIntroButton, ThemePackPreviewLoadingButton, MotionEffectsComboBox];
         _appearanceCards = [ThemeCard, WindowStyleCard, ThemeKeySoundCard];
         // 通用页的控件与卡片顺序与 GeneralSettingsContent 一致：
-        // 语言 → 窗口比例 → 记住窗口位置 → 界面缩放 → 托盘行为 → 内存清理 → 一键启动。
+        // 语言 → 窗口比例 → 记住窗口位置 → 界面缩放 → 托盘行为 → 内存清理 → 日志模式 → 一键启动。
         _generalAppearanceFields = [LanguageSelector,
             WindowRatioComboBox, RememberWindowBoundsToggle, UiScaleModeComboBox, UiScaleNumberBox,
-            TrayCloseComboBox, MemoryCleanupToggle, OneClickLaunchToggle];
+            TrayCloseComboBox, MemoryCleanupToggle, LogModeToggle, OneClickLaunchToggle];
         _generalAppearanceCards = [LanguageCard, WindowRatioCard, RememberWindowBoundsCard, ScaleCard,
-            TrayBehaviorCard, MemoryCleanupCard, OneClickLaunchCard];
+            TrayBehaviorCard, MemoryCleanupCard, LogModeCard, OneClickLaunchCard];
         InitializePanelControls();
         _sliderRepeatTimer = DispatcherQueue.CreateTimer();
         _sliderRepeatTimer.Interval = TimeSpan.FromMilliseconds(50);
@@ -1259,6 +1259,10 @@ public sealed partial class SettingsPane : UserControl
         MemoryCleanupDescription.Text = _text("memoryCleanupDescription");
         AutomationProperties.SetName(MemoryCleanupToggle, MemoryCleanupLabel.Text);
         AutomationProperties.SetHelpText(MemoryCleanupToggle, MemoryCleanupDescription.Text);
+        LogModeLabel.Text = _text("consoleLogMode");
+        LogModeDescription.Text = _text("consoleLogModeHint");
+        AutomationProperties.SetName(LogModeToggle, LogModeLabel.Text);
+        AutomationProperties.SetHelpText(LogModeToggle, LogModeDescription.Text);
         SetItemText(ThemeComboBox, ["appearanceLight", "appearanceDark", "appearanceSystem"]);
         ApplyPersonalizationDescription();
         SetItemText(WindowStyleComboBox, ["appearanceWindowStyle", "appearanceWindowStyle"], ["Windows 10", "Windows 11"]);
@@ -1291,14 +1295,20 @@ public sealed partial class SettingsPane : UserControl
             comboBox.SelectedValue = selectedValue;
     }
 
-    private void MemoryCleanupToggle_Toggled(object sender, RoutedEventArgs args)
+    private void MemoryCleanupToggle_Toggled(object sender, RoutedEventArgs args) =>
+        SaveGeneralToggle(MemoryCleanupToggle, s => s.Launch.CleanMemoryBeforeGame, (s, v) => s.Launch.CleanMemoryBeforeGame = v);
+
+    private void LogModeToggle_Toggled(object sender, RoutedEventArgs args) =>
+        SaveGeneralToggle(LogModeToggle, s => s.Ui.LogMode, (s, v) => s.Ui.LogMode = v);
+
+    private void SaveGeneralToggle(ToggleSwitch toggle, Func<LauncherSettings, bool> read, Action<LauncherSettings, bool> write)
     {
-        if (!_appearanceReady || MemoryCleanupToggle.IsOn == _access.Current.Launch.CleanMemoryBeforeGame)
+        if (!_appearanceReady || toggle.IsOn == read(_access.Current))
             return;
-        bool enabled = MemoryCleanupToggle.IsOn;
-        if (!_access.Edit(settings => settings.Launch.CleanMemoryBeforeGame = enabled))
+        bool enabled = toggle.IsOn;
+        if (!_access.Edit(s => write(s, enabled)))
         {
-            MemoryCleanupToggle.IsOn = _access.Current.Launch.CleanMemoryBeforeGame;
+            toggle.IsOn = read(_access.Current);
             SetAppearanceSaveFailed(true);
             return;
         }
@@ -1363,6 +1373,14 @@ public sealed partial class SettingsPane : UserControl
             if (comboBox.Items[i] is ComboBoxItem item) item.Content = fallback is not null && i < fallback.Length ? fallback[i] : _text(keys[i]);
     }
 
+    private void SyncGeneralLaunchToggles()
+    {
+        var settings = _access.Current;
+        MemoryCleanupToggle.IsOn = settings.Launch.CleanMemoryBeforeGame;
+        LogModeToggle.IsOn = settings.Ui.LogMode;
+        OneClickLaunchToggle.IsOn = settings.Launch.OneClickLaunch;
+    }
+
     private void UpdateAppearanceControls()
     {
         _appearanceReady = false;
@@ -1374,8 +1392,7 @@ public sealed partial class SettingsPane : UserControl
             _ => 0,
         };
         RememberWindowBoundsToggle.IsOn = _appearance.RememberWindowBounds;
-        MemoryCleanupToggle.IsOn = _access.Current.Launch.CleanMemoryBeforeGame;
-        OneClickLaunchToggle.IsOn = _access.Current.Launch.OneClickLaunch;
+        SyncGeneralLaunchToggles();
         SyncTrayCloseToggle();
         UiScaleModeComboBox.SelectedIndex = _appearance.ScaleMode switch
         {
@@ -2459,6 +2476,7 @@ public sealed partial class SettingsPane : UserControl
         }
         if (general)
         {
+            SyncGeneralLaunchToggles();
             GeneralSettingsScrollViewer.ChangeView(null, 0, null, true);
         }
         if (widgets)

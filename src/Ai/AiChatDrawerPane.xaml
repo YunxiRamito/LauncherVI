@@ -125,7 +125,7 @@
         <Grid x:Name="Backdrop" Background="Transparent" Tapped="Backdrop_Tapped"
               AutomationProperties.AutomationId="AiDrawerBackdrop" IsTabStop="False" />
 
-        <Border x:Name="PaneSurface" Width="400" Margin="14,8,14,14" HorizontalAlignment="Right" VerticalAlignment="Stretch"
+        <Border x:Name="PaneSurface" Margin="14,8,14,14" HorizontalAlignment="Right" VerticalAlignment="Stretch"
                 BorderThickness="1" BorderBrush="{StaticResource AiLineBrush}"
                 CornerRadius="14"
                 RenderTransformOrigin="0.5,0.5">
@@ -138,6 +138,10 @@
             </Border.Background>
 
             <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition x:Name="ChatColumn" Width="398" />
+                </Grid.ColumnDefinitions>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
@@ -145,7 +149,7 @@
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
-                <Grid Padding="13,10" ColumnSpacing="8" BorderThickness="0,0,0,1" BorderBrush="{StaticResource AiLineBrush}"
+                <Grid Grid.Column="1" Padding="13,10" ColumnSpacing="8" BorderThickness="0,0,0,1" BorderBrush="{StaticResource AiLineBrush}"
                       Background="Transparent">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
@@ -187,7 +191,7 @@
                     </StackPanel>
                 </Grid>
 
-                <Grid x:Name="NoticePage" Grid.Row="1" Grid.RowSpan="3" Padding="18,8,18,18" RowSpacing="14"
+                <Grid Grid.Column="1" x:Name="NoticePage" Grid.Row="1" Grid.RowSpan="3" Padding="18,8,18,18" RowSpacing="14"
                       Visibility="Collapsed" AutomationProperties.AutomationId="AiOfficialDisclosureMessage">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="*" />
@@ -211,7 +215,7 @@
                 </Grid>
 
                 <!-- Inline Status / Quota / Auth / Ban InfoBar -->
-                <StackPanel x:Name="ChatAlerts" Grid.Row="1" Spacing="6" Margin="12,0">
+                <StackPanel Grid.Column="1" x:Name="ChatAlerts" Grid.Row="1" Spacing="6" Margin="12,0">
                     <Grid x:Name="ModerationStrip" Visibility="Collapsed" Margin="0,8,0,0" Padding="10,5,6,5"
                           ColumnSpacing="8" RowSpacing="6" Background="{StaticResource AiCardBrush}" CornerRadius="8"
                           BorderBrush="{StaticResource AiLineBrush}" BorderThickness="1">
@@ -266,7 +270,7 @@
                 </StackPanel>
 
                 <!-- Body: Empty State or Scrollable Chat Feed -->
-                <Grid Grid.Row="2">
+                <Grid Grid.Column="1" Grid.Row="2">
                 <ScrollViewer x:Name="ChatScrollViewer"
                               VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                               IsTabStop="False" Padding="13,12,13,10">
@@ -358,7 +362,7 @@
                 </Grid>
 
                 <!-- Footer: Multi-line Input + Send/Stop -->
-                <StackPanel x:Name="ChatFooter" Grid.Row="3" Spacing="5">
+                <StackPanel Grid.Column="1" x:Name="ChatFooter" Grid.Row="3" Spacing="5">
                     <Grid x:Name="ComposerStatsRow" Margin="16,0,11,0" ColumnSpacing="6" Visibility="Collapsed">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
@@ -435,7 +439,7 @@
                     </StackPanel>
                 </StackPanel>
 
-                <Grid x:Name="IntroMask" Grid.RowSpan="4" Canvas.ZIndex="10" Visibility="Collapsed" CornerRadius="13"
+                <Grid Grid.Column="1" x:Name="IntroMask" Grid.RowSpan="4" Canvas.ZIndex="10" Visibility="Collapsed" CornerRadius="13"
                       AutomationProperties.AccessibilityView="Raw">
                     <Grid.Background>
                         <SolidColorBrush x:Name="IntroSurface" />
@@ -454,60 +458,60 @@
                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Grid>
                 </Grid>
-            </Grid>
-        </Border>
 
-        <Grid x:Name="SessionsDismissLayer" Background="Transparent" Visibility="Collapsed"
-              Tapped="SessionsDismissLayer_Tapped" IsTabStop="False" />
-        <Border x:Name="SessionRail" HorizontalAlignment="Right" VerticalAlignment="Stretch"
-                Background="{StaticResource AiSurfaceBrush}" BorderBrush="{StaticResource AiLineBrush}"
-                BorderThickness="1" CornerRadius="14" Visibility="Collapsed"
-                AutomationProperties.AutomationId="AiDrawerSessionsPane">
-            <Border.RenderTransform><TranslateTransform x:Name="SessionOffset" /></Border.RenderTransform>
-            <Grid RowSpacing="10" Padding="10,10,10,12">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="*" />
-                    <RowDefinition Height="Auto" />
-                </Grid.RowDefinitions>
-                <Grid Margin="3,0,0,0">
-                    <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
-                        <Border Width="28" Height="28" CornerRadius="8" Background="{StaticResource AiAccentBrush}">
-                            <Viewbox Width="15" Height="15" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                <PathIcon Width="20" Height="20" Foreground="{StaticResource AiAccentTextBrush}"
-                                      Data="M10 0 L12.6 7.4 L20 10 L12.6 12.6 L10 20 L7.4 12.6 L0 10 L7.4 7.4 Z M10 5.8 L8.9 8.9 L5.8 10 L8.9 11.1 L10 14.2 L11.1 11.1 L14.2 10 L11.1 8.9 Z" />
-                            </Viewbox>
+                <Grid x:Name="SessionsDismissLayer" Grid.Column="1" Grid.RowSpan="4" Background="Transparent"
+                      Visibility="Collapsed" Tapped="SessionsDismissLayer_Tapped" IsTabStop="False" />
+                <Border x:Name="SessionRail" Grid.RowSpan="4" HorizontalAlignment="Left" VerticalAlignment="Stretch"
+                        Background="{StaticResource AiSurfaceBrush}" BorderBrush="{StaticResource AiLineBrush}"
+                        BorderThickness="0,0,1,0" Visibility="Collapsed"
+                        AutomationProperties.AutomationId="AiDrawerSessionsPane">
+                    <Border.RenderTransform><TranslateTransform x:Name="SessionOffset" /></Border.RenderTransform>
+                    <Grid x:Name="SessionContent" HorizontalAlignment="Left" RowSpacing="10" Padding="10,10,10,12">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <Grid Margin="3,0,0,0">
+                            <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
+                                <Border Width="28" Height="28" CornerRadius="8" Background="{StaticResource AiAccentBrush}">
+                                    <Viewbox Width="15" Height="15" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <PathIcon Width="20" Height="20" Foreground="{StaticResource AiAccentTextBrush}"
+                                              Data="M10 0 L12.6 7.4 L20 10 L12.6 12.6 L10 20 L7.4 12.6 L0 10 L7.4 7.4 Z M10 5.8 L8.9 8.9 L5.8 10 L8.9 11.1 L10 14.2 L11.1 11.1 L14.2 10 L11.1 8.9 Z" />
+                                    </Viewbox>
+                                </Border>
+                                <TextBlock x:Name="SessionsTitle" FontWeight="SemiBold" FontSize="15"
+                                           VerticalAlignment="Center" Foreground="{StaticResource AiTitleBrush}" />
+                            </StackPanel>
+                            <Button x:Name="CollapseSessionsButton" HorizontalAlignment="Right"
+                                    Style="{StaticResource AiHeaderIconBtnStyle}" Click="CollapseSessionsButton_Click"
+                                    AutomationProperties.AutomationId="AiDrawerCollapseSessions">
+                                <FontIcon Glyph="&#xE76C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13" />
+                            </Button>
+                        </Grid>
+                        <Button x:Name="NewChatButton" Grid.Row="1" Style="{StaticResource AiQuickChipStyle}"
+                                Click="NewChatButton_Click" AutomationProperties.AutomationId="AiDrawerNewChatButton">
+                            <StackPanel Orientation="Horizontal" Spacing="9">
+                                <FontIcon Glyph="&#xE710;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13" />
+                                <TextBlock x:Name="NewChatLabel" FontSize="13" FontWeight="SemiBold" />
+                            </StackPanel>
+                        </Button>
+                        <ScrollViewer x:Name="SessionsScroll" Grid.Row="2" VerticalScrollBarVisibility="Auto"
+                                      HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled"
+                                      IsTabStop="False" AutomationProperties.AutomationId="AiDrawerSessionsList">
+                            <StackPanel x:Name="SessionRows" Spacing="2" />
+                        </ScrollViewer>
+                        <Border Grid.Row="3" BorderThickness="0,1,0,0" BorderBrush="{StaticResource AiLineBrush}" Padding="0,8,0,0">
+                            <Button x:Name="MemoryButton" Style="{StaticResource AiQuickChipStyle}" Click="MemoryButton_Click"
+                                    Background="Transparent" BorderThickness="0" AutomationProperties.AutomationId="AiDrawerMemoryButton">
+                                <StackPanel Orientation="Horizontal" Spacing="9">
+                                    <FontIcon Glyph="&#xE82D;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" />
+                                    <TextBlock x:Name="MemoryLabel" FontSize="13" />
+                                </StackPanel>
+                            </Button>
                         </Border>
-                        <TextBlock Text="VI Agent" FontWeight="SemiBold" FontSize="15"
-                                   VerticalAlignment="Center" Foreground="{StaticResource AiTitleBrush}" />
-                    </StackPanel>
-                    <Button x:Name="CollapseSessionsButton" HorizontalAlignment="Right"
-                            Style="{StaticResource AiHeaderIconBtnStyle}" Click="CollapseSessionsButton_Click"
-                            AutomationProperties.AutomationId="AiDrawerCollapseSessions">
-                        <FontIcon Glyph="&#xE76C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13" />
-                    </Button>
-                </Grid>
-                <Button x:Name="NewChatButton" Grid.Row="1" Style="{StaticResource AiQuickChipStyle}"
-                        Click="NewChatButton_Click" AutomationProperties.AutomationId="AiDrawerNewChatButton">
-                    <StackPanel Orientation="Horizontal" Spacing="9">
-                        <FontIcon Glyph="&#xE710;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13" />
-                        <TextBlock x:Name="NewChatLabel" FontSize="13" FontWeight="SemiBold" />
-                    </StackPanel>
-                </Button>
-                <ScrollViewer x:Name="SessionsScroll" Grid.Row="2" VerticalScrollBarVisibility="Auto"
-                              HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled"
-                              IsTabStop="False" AutomationProperties.AutomationId="AiDrawerSessionsList">
-                    <StackPanel x:Name="SessionRows" Spacing="2" />
-                </ScrollViewer>
-                <Border Grid.Row="3" BorderThickness="0,1,0,0" BorderBrush="{StaticResource AiLineBrush}" Padding="0,8,0,0">
-                    <Button x:Name="MemoryButton" Style="{StaticResource AiQuickChipStyle}" Click="MemoryButton_Click"
-                            Background="Transparent" BorderThickness="0" AutomationProperties.AutomationId="AiDrawerMemoryButton">
-                        <StackPanel Orientation="Horizontal" Spacing="9">
-                            <FontIcon Glyph="&#xE82D;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" />
-                            <TextBlock x:Name="MemoryLabel" FontSize="13" />
-                        </StackPanel>
-                    </Button>
+                    </Grid>
                 </Border>
             </Grid>
         </Border>

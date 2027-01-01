@@ -205,6 +205,7 @@ public sealed partial class MainWindow
         {
             _checkCloudDialog?.Invoke();
             PreferencesPane.RefreshCloudSaveAccess();
+            if (SavePickerPanel.IsOpen) RefreshPickerCloud();
         });
         _accountChanged.Subscribe(_modules.Plugin, "account.plugins", _ => _pluginHost?.NotifyAccountChanged());
         _accountChanged.Subscribe(_modules.AI, "account.preferences", _ => PreferencesPane.NotifyAccountStateChanged());
