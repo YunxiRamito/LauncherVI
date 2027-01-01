@@ -23,6 +23,8 @@
 
 独立版 CNF 存档在 Windows 上运行 `dotnet run --project tests/engine-operations -- $env:GTAVI_TMP --save-routes` 及同入口的 `--save-backups`。验证多个服务目录、清单条目顺序、版本号、畸形清单、单槽和完整备份，以及与其他端口的隔离。另在受管临时目录运行 `dotnet run --project tests/mcp-server/save-folders`，检查指定仓库备份时的源目录、历史分区和当前选择。实机核对需使用独立测试数据。
 
+CNF 还原和云备份还需串行运行下方云存档专项。用合成档覆盖数据块排在头块之后、手动槽与自动槽 15、没有本机档案、最新版本为空、确认期间目标变化、上传后丢失回执及撤销写入。离屏存档页检查四语下的上传、取消覆盖、原槽还原、删除云端副本和从历史备份找回本机进度。账号专项检查缺少格式标记的空列表、混合格式及切换回普通仓库。接口回环和离屏测试不能代替游戏内读档验收。
+
 独立版 CNF 首次音频准备在 Windows 上运行 `dotnet run --project tests/cnf-audio-preparation`。测试使用离屏模拟进程，覆盖身份与控件校验、量程、读取超时、界面失效后恢复、取消和游戏窗口交接。配合 `tests/launch-progress` 与 `tests/game-exit` 检查进度和关闭请求。真机另用独立的空缓存测试扫描、转换和取消，确认正常启动后游戏窗口可见。切勿清空玩家缓存来制造首次启动。
 
 修改内置端口配置档后，在仓库根目录运行 `python -B -X utf8 tools/sync-port-profiles.py --profiles launch-profiles.json --validate-only`。这一步只读本地 JSON，检查四语选项、继承关系和同一环境变量的重复赋值。随后在 PowerShell 7 运行 `& ./tools/Compress-Resources.ps1 -Root (Get-Location).Path`，提交源码与对应的压缩资源。生成完整目录需要另外提供 schema、Clancy 目录、上游源码和二进制核对结果，详见脚本的 `--help`。

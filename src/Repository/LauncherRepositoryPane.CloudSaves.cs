@@ -61,7 +61,8 @@ public sealed partial class LauncherRepositoryPane
 
     private ContentDialog CloudDialog(string id, string title, StackPanel body, string? action, string? secondary = null)
     {
-        var dialog = LauncherDialog.Create(XamlRoot, DialogTheme(), Get(title), body,
+        string heading = CnfSaveView ? "CNF · " + Get(title) : Get(title);
+        var dialog = LauncherDialog.Create(XamlRoot, DialogTheme(), heading, body,
             primaryButtonText: action is null ? null : Get(action),
             secondaryButtonText: secondary is null ? null : Get(secondary),
             closeButtonText: Get(action is null || secondary is not null ? "errorDialogClose" : "cancel"),
@@ -74,14 +75,16 @@ public sealed partial class LauncherRepositoryPane
 
     private async Task RunCloudSaveAsync(bool backup)
     {
-        if (XamlRoot is null || SaveLifetime.IsCancellationRequested || (backup && !CanUseSelectedSlot) ||
+        if (XamlRoot is null || SaveLifetime.IsCancellationRequested || (backup && !CanBackupSelectedSlot) ||
             !BeginSaveWork(requireRows: backup)) return;
         int generation = _saveViewGeneration;
+        var snapshot = SaveSnapshot(_access.Current);
+        bool SameView() => generation == _saveViewGeneration && SameSaveContext(snapshot);
         using var work = CancellationTokenSource.CreateLinkedTokenSource(SaveLifetime);
         _cloudSaveWork = work;
         try
         {
-            var client = CaptureCloudSaves?.Invoke();
+            var client = CaptureCloudSaves?.Invoke()?.ForRepository(snapshot.Ui.SelectedRepo);
             if (client is null)
             {
                 if (LauncherOnlineStatus.ManualOffline) { ShowSavesNotice("contentCheckOffline"); return; }
@@ -92,7 +95,7 @@ public sealed partial class LauncherRepositoryPane
                         FolderLabel(Get("savesCloudLogin"), 14),
                         FolderLabel(Get("savesCloudEnabledHint"), 13, muted: true),
                     } }, "savesCloudSignInEnable");
-                if (await ShowSlotDialogAsync(signIn, work.Token) == ContentDialogResult.Primary && IsCurrentSaveView(generation))
+                if (await ShowSlotDialogAsync(signIn, work.Token) == ContentDialogResult.Primary && SameView())
                     RequestCloudSavePreference(true);
                 return;
             }
@@ -100,23 +103,26 @@ public sealed partial class LauncherRepositoryPane
             {
                 var enable = CloudDialog("SavesCloudEnable", "savesCloudEnabled",
                     new StackPanel { Children = { FolderLabel(Get("savesCloudEnabledHint"), 14) } }, "savesCloudEnabled");
-                if (await ShowSlotDialogAsync(enable, work.Token) != ContentDialogResult.Primary || !client.IsCurrent) return;
+                if (await ShowSlotDialogAsync(enable, work.Token) != ContentDialogResult.Primary || !client.IsCurrent || !SameView()) return;
                 RequestCloudSavePreference(true);
                 if (!client.IsCurrent || ReadCloudSavesEnabled?.Invoke() != true) return;
             }
             _cloudSession = client;
-            if (backup) await BackupCloudSlotAsync(client, work.Token);
-            else await BrowseCloudSavesAsync(client, work.Token);
+            bool Current() => !work.IsCancellationRequested && SameView() && client.IsCurrent &&
+                ReadCloudSavesEnabled?.Invoke() == true;
+            if (!Current()) return;
+            if (backup) await BackupCloudSlotAsync(client, Current, work.Token);
+            else await BrowseCloudSavesAsync(client, Current, work.Token);
         }
         catch (Exception error)
         {
-            if (!IsCurrentSaveView(generation) || SaveLifetime.IsCancellationRequested) return;
+            if (!SameView() || SaveLifetime.IsCancellationRequested) return;
             string reason = error switch
             {
                 LauncherAuthorizationUnavailableException => "accountNeedsSignIn",
                 OperationCanceledException when _cloudSession is { IsCurrent: false } => "savesCloudFailed",
                 OperationCanceledException => "savesFolderCanceled",
-                WorkshopSaveProfileException => "savesCloudProfile",
+                WorkshopSaveProfileException => CnfSaveView ? "savesCloudCnfBlocked" : "savesCloudProfile",
                 WorkshopSaveChangedException => "savesFolderChanged",
                 HttpRequestException { StatusCode: HttpStatusCode.Conflict } => "savesCloudFull",
                 HttpRequestException { StatusCode: HttpStatusCode.RequestEntityTooLarge or HttpStatusCode.UnprocessableEntity }
@@ -134,9 +140,9 @@ public sealed partial class LauncherRepositoryPane
         }
     }
 
-    private async Task BackupCloudSlotAsync(LauncherCloudSaveClient client, CancellationToken ct)
+    private async Task BackupCloudSlotAsync(LauncherCloudSaveClient client, Func<bool> current, CancellationToken ct)
     {
-        if (_selectedSaveView is not { } view || !CanUseSelectedSlot) return;
+        if (_selectedSaveView is not { } view || !CanBackupSelectedSlot) return;
         var settings = _access.Current;
         var scope = WorkshopSaveScope.Capture(settings);
         var slot = view.Choice.Slot;
@@ -147,7 +153,7 @@ public sealed partial class LauncherRepositoryPane
         var dialog = CloudDialog("SavesCloudConfirmBackup", "savesCloudBackup", body, "savesCloudBackup");
         if (await ShowSlotDialogAsync(dialog, ct) != ContentDialogResult.Primary) return;
         if (!client.IsCurrent) throw new LauncherAuthorizationUnavailableException();
-        if (!SaveRowsCurrent || !ReferenceEquals(view, _selectedSaveView) || !scope.Matches(_access.Current))
+        if (!current() || !SaveRowsCurrent || !ReferenceEquals(view, _selectedSaveView) || !scope.Matches(_access.Current))
             throw new WorkshopSaveChangedException();
         if (PortInUse?.Invoke() == true) { ShowSavesNotice("shaderCleanupBusy"); return; }
         var notice = ShowCloudBackup?.Invoke();
@@ -156,11 +162,10 @@ public sealed partial class LauncherRepositoryPane
         {
             ShowSavesNotice("savesCloudUploading");
             byte[] bytes = await Task.Run(() => LauncherSaves.PackCloudSave(_saveAccess, settings, scope, slot, ct), ct);
-            if (ReadCloudSavesEnabled?.Invoke() != true) throw new OperationCanceledException();
-            if (!scope.Matches(_access.Current)) throw new WorkshopSaveChangedException();
-            await client.UploadAsync(slot.Id, bytes, ct, notice?.Report);
+            if (!current() || !scope.Matches(_access.Current)) throw new WorkshopSaveChangedException();
+            await client.UploadAsync(LauncherSaves.CloudSlotId(slot), bytes, ct, notice?.Report);
             ct.ThrowIfCancellationRequested();
-            if (!client.IsCurrent) throw new LauncherAuthorizationUnavailableException();
+            if (!current()) return;
             outcome = true;
             ShowSavesNotice("savesCloudUploaded");
         }
@@ -169,7 +174,7 @@ public sealed partial class LauncherRepositoryPane
             outcome = false;
             throw;
         }
-        finally { notice?.Finish(ct.IsCancellationRequested || !client.IsCurrent ? null : outcome); }
+        finally { notice?.Finish(current() ? outcome : null); }
     }
 
     private string CloudSlotLabel(CloudSaveItem item)
@@ -182,13 +187,17 @@ public sealed partial class LauncherRepositoryPane
     private static string CloudSlotDetails(CloudSaveItem item) =>
         $"{item.CreatedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss} · {LauncherPaths.FormatBytes(item.Bytes)}";
 
-    private async Task BrowseCloudSavesAsync(LauncherCloudSaveClient client, CancellationToken ct)
+    private async Task BrowseCloudSavesAsync(LauncherCloudSaveClient client, Func<bool> current, CancellationToken ct)
     {
-        var entries = await WithFolderProgressAsync("savesCloudLoading", client.ListAsync, ct);
+        var entries = await WithFolderProgressAsync("savesCloudLoading", token =>
+        {
+            if (!current()) throw new WorkshopSaveChangedException();
+            return client.ListAsync(token);
+        }, ct);
         while (true)
         {
             ct.ThrowIfCancellationRequested();
-            if (!client.IsCurrent) throw new LauncherAuthorizationUnavailableException();
+            if (!current()) return;
             if (entries.Count == 0)
             {
                 var empty = new StackPanel { Children = { FolderLabel(Get("savesCloudEmpty"), 14) } };
@@ -223,10 +232,10 @@ public sealed partial class LauncherRepositoryPane
             }
             var action = await ShowSlotDialogAsync(dialog, ct);
             if (action == ContentDialogResult.None || selected is null) return;
-            if (!client.IsCurrent) throw new LauncherAuthorizationUnavailableException();
+            if (!current()) return;
             if (action == ContentDialogResult.Primary)
             {
-                if (await RestoreCloudSlotAsync(client, selected, ct)) return;
+                if (await RestoreCloudSlotAsync(client, selected, current, ct)) return;
                 continue;
             }
             var confirm = new StackPanel { Spacing = 8, Children =
@@ -238,28 +247,28 @@ public sealed partial class LauncherRepositoryPane
             if (await ShowSlotDialogAsync(delete, ct) != ContentDialogResult.Primary) continue;
             await WithFolderProgressAsync("savesCloudDeleting", async token =>
             {
+                if (!current()) throw new WorkshopSaveChangedException();
                 await client.DeleteAsync(selected, token);
                 return true;
             }, ct);
             ct.ThrowIfCancellationRequested();
-            if (client.IsCurrent) ShowSavesNotice("savesCloudDeleted");
+            if (current()) ShowSavesNotice("savesCloudDeleted");
             return;
         }
     }
 
     // False means Back in the shared target picker. The verified staging area is
     // disposed before the cloud list can open again, including on cancellation.
-    private async Task<bool> RestoreCloudSlotAsync(LauncherCloudSaveClient client, CloudSaveItem item, CancellationToken ct)
+    private async Task<bool> RestoreCloudSlotAsync(LauncherCloudSaveClient client, CloudSaveItem item,
+        Func<bool> current, CancellationToken ct)
     {
         var settings = _access.Current;
-        var snapshot = SaveSnapshot(settings);
         var scope = WorkshopSaveScope.Capture(settings);
-        bool Current() => client.IsCurrent && !ct.IsCancellationRequested && ReadCloudSavesEnabled?.Invoke() == true
-            && ReferenceEquals(settings, _access.Current)
-            && SameSaveContext(snapshot) && scope.Matches(settings);
+        bool Current() => current() && ReferenceEquals(settings, _access.Current) && scope.Matches(settings);
         if (PortInUse?.Invoke() == true) { ShowSavesNotice("shaderCleanupBusy"); return true; }
         using var stage = await WithFolderProgressAsync("savesCloudDownloading", async token =>
         {
+            if (!Current()) throw new WorkshopSaveChangedException();
             var bytes = await client.DownloadAsync(item, token);
             if (!Current()) throw new WorkshopSaveChangedException();
             return await Task.Run(() => LauncherSaves.StageCloudSaveAsync(_saveAccess, bytes, item.Sha256,
@@ -267,24 +276,53 @@ public sealed partial class LauncherRepositoryPane
         }, ct);
         ct.ThrowIfCancellationRequested();
         if (!Current()) throw new WorkshopSaveChangedException();
-        var options = stage.Targets(settings.Saves.ReservedManualSlots.GetValueOrDefault(stage.ReservationKey));
-        if (options.Count == 0) throw new WorkshopSaveProfileException();
-        var hashes = options.Where(m => m.Existing is not null)
-            .ToDictionary(m => m.RelativePath, m => m.DestinationHash, StringComparer.OrdinalIgnoreCase);
-        var row = new SlotChoices(stage.Source, options, options.FirstOrDefault(m => m.Existing is null)?.SlotNumber, hashes);
-        var selection = await PickImportTargetsAsync(scope.Root, [row], ct);
-        if (selection is null) return false;
-        if (selection is not [{ TargetSlot: int number } chosen]) return true;
-        var result = await WithFolderProgressAsync("savesImportWorking", token =>
+        bool cnf = LauncherSaves.IsCnf(scope.Repo);
+        int number;
+        bool replace;
+        if (cnf)
+        {
+            // Native manifests bind the data to its original slot, including autosave 15.
+            if (stage.Choices is not [{ Blocked: false, SlotNumber: int original } target] ||
+                original != stage.Source.Slot.SlotNumber)
+                throw new WorkshopSaveProfileException();
+            number = original;
+            replace = target.Existing is not null;
+            var body = new StackPanel { Spacing = 8, Children =
+            {
+                FolderLabel(SlotDescription(stage.Source.Slot), 14),
+                FolderLabel(target.Existing is { } local
+                    ? string.Format(Get("savesFolderExisting"), SlotDescription(local))
+                    : Get("savesCloudCnfNoLocal"), 13),
+                FolderLabel(Get("savesCnfRestoreNote"), 13, muted: true),
+            } };
+            var dialog = CloudDialog("SavesCloudCnfRestore", "savesCloudRestore", body, "savesRestoreConfirmAction", "back");
+            var action = await ShowSlotDialogAsync(dialog, ct);
+            if (action != ContentDialogResult.Primary) return action != ContentDialogResult.Secondary;
+        }
+        else
+        {
+            var options = stage.Targets(settings.Saves.ReservedManualSlots.GetValueOrDefault(stage.ReservationKey));
+            if (options.Count == 0) throw new WorkshopSaveProfileException();
+            var hashes = options.Where(m => m.Existing is not null)
+                .ToDictionary(m => m.RelativePath, m => m.DestinationHash, StringComparer.OrdinalIgnoreCase);
+            var row = new SlotChoices(stage.Source, options, options.FirstOrDefault(m => m.Existing is null)?.SlotNumber, hashes);
+            var selection = await PickImportTargetsAsync(scope.Root, [row], ct);
+            if (selection is null) return false;
+            if (selection is not [{ TargetSlot: int manual } chosen]) return true;
+            number = manual;
+            replace = chosen.Replace;
+        }
+        var result = await WithFolderProgressAsync(cnf ? "savesRestoreWorking" : "savesImportWorking", token =>
         {
             if (!Current()) throw new WorkshopSaveChangedException();
             if (PortInUse?.Invoke() == true) return Task.FromResult(SaveOperationResult.Fail("", "SaveBusy"));
-            return TrackSaveAsync("savesCloudRestore", () => stage.ImportAsync(number, token, chosen.Replace));
+            return TrackSaveAsync("savesCloudRestore", () => stage.ImportAsync(number, token, replace, Current));
         }, ct);
         ct.ThrowIfCancellationRequested();
         if (!Current()) throw new WorkshopSaveChangedException();
         RefreshSaves();
-        ShowImportResult(result);
+        if (cnf) ShowRestoreResult(result);
+        else ShowImportResult(result);
         return true;
     }
 }

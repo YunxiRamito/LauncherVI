@@ -34,7 +34,7 @@ internal static partial class LauncherSaves
 
     internal static bool MatchesBackupHistory(BackupHistoryEntry entry, BackupInfo info, LauncherSettings settings)
     {
-        if (entry.Info.Status != "ok" || entry.Info != info ||
+        if (entry.Info.Status != (IsCnf(settings.Ui.SelectedRepo) ? "cnf" : "ok") || entry.Info != info ||
             !TryLocalSavePath(BackupDirOf(settings), out var root) ||
             !LauncherPaths.TryResolveFileInside(root, Path.GetFileName(entry.File), out var path) ||
             !SavePathComparer.Equals(path, entry.File)) return false;

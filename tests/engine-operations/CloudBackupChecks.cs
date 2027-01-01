@@ -1,5 +1,6 @@
 using LauncherVI.Engine;
 using System.Security.Cryptography;
+using System.Text;
 
 namespace LauncherVI;
 
@@ -21,12 +22,16 @@ internal sealed class LauncherAuthorizationUnavailableException : Exception;
 internal sealed record CloudSaveItem(string SlotId, string Sha256, DateTimeOffset CreatedAt);
 internal sealed class LauncherCloudSaveClient
 {
+    internal LauncherCloudSaveClient? NativeClient { get; init; }
+    internal LauncherCloudSaveClient ForRepository(string? repo) =>
+        LauncherSaves.IsCnf(repo) ? NativeClient ?? this : this;
     internal long Uid { get; init; } = 7;
     internal bool IsCurrent { get; set; } = true;
     internal bool Online { get; set; } = true;
     internal int Uploads { get; private set; }
     internal int Lists { get; private set; }
     internal CloudSaveItem? LastPost { get; private set; }
+    internal byte[]? LastBytes { get; private set; }
     internal Func<CancellationToken, Task<CloudSaveItem[]>>? ReadList { get; set; }
     internal Func<CancellationToken, Task<byte[]>>? Download { get; set; }
     internal Func<CancellationToken, Task> Transfer { get; set; } = _ => Task.CompletedTask;
@@ -40,6 +45,7 @@ internal sealed class LauncherCloudSaveClient
     internal async Task<CloudSaveItem> UploadAsync(string slot, byte[] bytes, CancellationToken token, Action<long, long> report)
     {
         Uploads++;
+        LastBytes = bytes;
         LastPost = new(slot, Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), DateTimeOffset.UtcNow);
         report(0, bytes.Length);
         await Transfer(token);
@@ -359,5 +365,168 @@ internal static class CloudBackupChecks
         client.Online = true;
         check(disconnected.Run != null && await session.BackupAsync(disconnected, Show) == CloudBackupResult.Succeeded &&
             client.Uploads == 1, "disconnect during download preserves the local baseline for exit after reconnect");
+
+        try { await CheckCnfAsync(check); }
+        finally { LauncherSaves.CnfTestRoot.Value = null; }
+    }
+
+    private static async Task CheckCnfAsync(Action<bool, string> check)
+    {
+        const string repo = "recklessfish/cnf-v2";
+        string root = Path.Combine(LauncherPaths.DataDir, "cnf-cloud-checks");
+        void UsePlayer(string name)
+        {
+            string player = Path.Combine(root, name, "GameSave", "000900002C4E0001");
+            LauncherSaves.CnfTestRoot.Value = player;
+            if (LauncherSaves.CnfSavesDir != player || Directory.Exists(player))
+                throw new InvalidOperationException("Expected a fresh isolated CNF profile.");
+        }
+        UsePlayer("source");
+        var native = new LauncherCloudSaveClient();
+        var ordinary = new LauncherCloudSaveClient { NativeClient = native };
+        var settings = new LauncherSettings();
+        settings.Ui.SelectedRepo = repo;
+        settings.Saves.CloudBackupOwner = native.Uid;
+        settings.Saves.BackupDir = Path.Combine(root, "backups");
+        settings.Saves.Dir = Path.Combine(root, "ordinary");
+        var plan = new LaunchPlan { Exe = "cnf.exe", Env = { ["CNF_DATA_DIR"] = settings.Saves.Dir } };
+        var access = new SaveAccess(new(), () => settings);
+        var faults = new List<ModuleFault>();
+        using var modules = new ModuleManager(faults.Add);
+        var prompts = new List<CloudSaveConflict>();
+        var notices = new List<string>();
+        Func<bool> choose = () => true;
+        var session = new CloudSaveSession(new(settings), access, modules.Save, () => ordinary,
+            _ => throw new NotSupportedException(), _ => throw new NotSupportedException(),
+            (conflict, current, _) =>
+            {
+                prompts.Add(conflict);
+                return Task.FromResult(current() && choose());
+            }, (_, key) => notices.Add(key), () => { });
+        static (Action<long, long>, Action<bool?>) Show() => ((_, _) => { }, _ => { });
+        async Task<(CloudBackupSession? Backup, bool Stop)> Prepare()
+        {
+            using var lease = access.Operations.TryEnter() ?? throw new Exception("Launch lease unavailable.");
+            return await session.PrepareAsync(repo, plan, lease, () => true, default);
+        }
+        async Task<CloudBackupSession> Start()
+        {
+            var launch = await Prepare();
+            if (launch.Stop || launch.Backup?.Run is null || launch.Backup.Client != native)
+                throw new Exception("Missing CNF exit baseline.");
+            return launch.Backup;
+        }
+        static string Put(int number, string progress)
+        {
+            string id = LauncherSaves.SaveFolderSlotId(number);
+            var path = Directory.CreateDirectory(Path.Combine(LauncherSaves.CnfSavesDir, "scid-test%5F1", id[9..], "v0")).FullName;
+            using var writer = new BinaryWriter(File.Create(Path.Combine(path, "manifest")));
+            void Name(string name)
+            {
+                byte[] bytes = Encoding.UTF8.GetBytes(name);
+                writer.Write(bytes.Length);
+                writer.Write(bytes);
+            }
+            Name(id[..8]);
+            Name("");
+            writer.Write(2);
+            Name("Save Game Header");
+            Name("Save Game Data");
+            File.WriteAllBytes(Path.Combine(path, "0"), [.. new byte[0x24], .. Encoding.Unicode.GetBytes("CNF (42%)\0")]);
+            string data = Path.Combine(path, "1");
+            File.WriteAllText(data, progress);
+            return data;
+        }
+        string Data(int number) => LauncherSaves.CloudDataPath(WorkshopSaveScope.Capture(settings).CloudSlots()
+            .Single(slot => slot.SlotNumber == number));
+
+        var empty = await Start();
+        Put(15, "ASAV cloud");
+        native.Transfer = _ => throw new HttpRequestException("response lost");
+        check(await session.BackupAsync(empty, Show) == CloudBackupResult.Failed && session.CanRetry(empty) &&
+            native.LastPost?.SlotId == LauncherSaves.SaveFolderSlotId(15) && native.Uploads == 1,
+            "CNF captures the first autosave, hashes blob 1 and uploads the protocol slot");
+        var receipt = native.LastPost!;
+        byte[] archive = native.LastBytes!;
+        native.Transfer = _ => Task.CompletedTask;
+        native.ReadList = _ => Task.FromResult(new[] { receipt });
+        native.Download = _ => Task.FromResult(archive);
+        check(await session.BackupAsync(empty, Show) == CloudBackupResult.Succeeded && native.Uploads == 1,
+            "CNF reconciles a lost receipt in the same repository without a second POST");
+        UsePlayer("target");
+        var restored = await Start();
+        check(prompts is [{ Native: true, Local: null, LocalHash: null, Target: 15, Cloud.IsAutosave: true }] &&
+            File.ReadAllText(Data(15)) == "ASAV cloud" && await session.BackupAsync(restored, Show) == CloudBackupResult.Skipped,
+            "CNF restores into a missing player after consent and captures a new baseline");
+        string autosave = Data(15);
+        File.WriteAllText(autosave, "ASAV local");
+        string manual = Put(3, "ASAV manual");
+        File.SetLastWriteTimeUtc(manual, DateTime.UtcNow.AddMinutes(1));
+        choose = () => false;
+        var declined = await Start();
+        check(prompts.Count == 2 && prompts[^1] is { Target: 15, Local.IsAutosave: true } pair &&
+            pair.LocalHash == Convert.ToHexString(SHA256.HashData("ASAV local"u8)) &&
+            pair.CloudHash == Convert.ToHexString(SHA256.HashData("ASAV cloud"u8)) &&
+            File.ReadAllText(autosave) == "ASAV local" && await session.BackupAsync(declined, Show) == CloudBackupResult.Skipped,
+            "CNF compares the actual target instead of a newer unrelated manual slot and honors decline");
+        choose = () =>
+        {
+            var stamp = File.GetLastWriteTimeUtc(autosave);
+            File.WriteAllText(autosave, "ASAV newer");
+            File.SetLastWriteTimeUtc(autosave, stamp);
+            return true;
+        };
+        check((await Prepare()).Stop && File.ReadAllText(autosave) == "ASAV newer",
+            "CNF detects a same-length change during confirmation despite preserved timestamps");
+        choose = () => true;
+        var replaced = await Start();
+        check(File.ReadAllText(Data(15)) == "ASAV cloud" && File.ReadAllText(manual) == "ASAV manual" &&
+            await session.BackupAsync(replaced, Show) == CloudBackupResult.Skipped,
+            "CNF restores only the original autosave and does not re-upload the restore");
+        int shown = prompts.Count;
+        var changed = await Start();
+        string olderAuto = Data(15);
+        File.WriteAllText(olderAuto, "ASAV autosave changed");
+        File.SetLastWriteTimeUtc(olderAuto, DateTime.UtcNow.AddMinutes(-1));
+        File.WriteAllText(manual, "ASAV manual changed");
+        check(prompts.Count == shown && await session.BackupAsync(changed, Show) == CloudBackupResult.Succeeded &&
+            native.Uploads == 2 && native.LastPost?.SlotId == LauncherSaves.SaveFolderSlotId(3),
+            "CNF skips matching progress and uploads only the newest of two changed slots despite unchanged headers");
+        receipt = native.LastPost!;
+        archive = native.LastBytes!;
+        UsePlayer("manual");
+        choose = () => { Put(3, "ASAV locally created"); return true; };
+        check((await Prepare()).Stop && prompts[^1] is { Local: null, Target: 3 } &&
+            File.ReadAllText(Data(3)) == "ASAV locally created", "CNF cannot replace a slot created after an empty preview");
+        choose = () => true;
+        var manualRestore = await Start();
+        check(prompts[^1] is { Local.SlotNumber: 3, Target: 3 } &&
+            File.ReadAllText(Data(3)) == "ASAV manual changed" &&
+            await session.BackupAsync(manualRestore, Show) == CloudBackupResult.Skipped,
+            "CNF manual restores preserve the original slot without an immediate upload");
+
+        UsePlayer("deleted");
+        string history = Put(3, "ASAV deleted");
+        string container = new FileInfo(history).Directory!.Parent!.FullName;
+        string deleted = Directory.CreateDirectory(Path.Combine(container, "v1")).FullName;
+        string changedMarker = Path.Combine(container, "v2");
+        shown = prompts.Count;
+        choose = () => { Directory.CreateDirectory(changedMarker); return true; };
+        check((await Prepare()).Stop && prompts.Count == shown + 1 &&
+            prompts[^1] is { Native: true, Local: null, LocalHash: null, Target: 3 } &&
+            File.ReadAllText(history) == "ASAV deleted" && !Directory.EnumerateFileSystemEntries(deleted).Any() &&
+            !Directory.EnumerateFileSystemEntries(changedMarker).Any(),
+            "CNF rejects a new empty version during consent even though both previews show an empty slot");
+        choose = () => true;
+        var undeleted = await Start();
+        check(prompts.Count == shown + 2 && prompts[^1] is { Native: true, Local: null, LocalHash: null, Target: 3 } &&
+            File.ReadAllText(Data(3)) == "ASAV manual changed" &&
+            await session.BackupAsync(undeleted, Show) == CloudBackupResult.Skipped,
+            "CNF restores a deleted slot with history only after fresh consent and resets the exit baseline");
+        var stale = await Start();
+        settings.Ui.SelectedRepo = "recklessfish/CNF-Larp";
+        check(await session.BackupAsync(stale, Show) == CloudBackupResult.Invalidated && ordinary.Lists == 0 &&
+            ordinary.Uploads == 0 && !Directory.Exists(settings.Saves.Dir) && notices.Count == 0 &&
+            faults is [{ Operation: "saves.backup-upload" }], "CNF never uses the ordinary client or save root, including on retry");
     }
 }

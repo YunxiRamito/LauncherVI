@@ -737,18 +737,23 @@ internal static partial class LauncherSaves
 
     internal sealed record BackupInfo(int FileCount, int SlotCount, long TotalUncompressedBytes, string Status)
     {
+        internal string? CnfDigest { get; init; }
         internal bool SuspiciouslyEmpty => Status is "empty" or "no_save_slots";
     }
 
-    // Directory metadata only. A Player or SettingsProfileSettings container is not game progress.
+    // CNF binds confirmation to the full archive. Legacy previews use directory metadata.
     internal static BackupInfo InspectBackup(string file)
     {
         try
         {
             using var zip = ZipFile.OpenRead(file);
             if (zip.Entries.Count > LauncherArchive.MaxEntries) return new(0, 0, 0, "invalid_zip");
-            if (zip.Entries.Any(e => e.FullName.StartsWith(CnfArchiveRoot, StringComparison.Ordinal)))
-                return InspectCnfArchive(zip);
+            if (zip.Entries.Any(e => e.FullName.Replace('\\', '/').StartsWith(CnfArchiveRoot, StringComparison.OrdinalIgnoreCase)))
+            {
+                var info = InspectCnfArchive(zip);
+                using var input = File.OpenRead(file);
+                return info with { CnfDigest = Convert.ToHexString(SHA256.HashData(input)) };
+            }
             int files = 0;
             long bytes = 0;
             var versions = new Dictionary<string, (int Version, bool HasData)>(StringComparer.OrdinalIgnoreCase);
@@ -835,7 +840,9 @@ internal static partial class LauncherSaves
             foreach (var entry in current.Entries)
             {
                 var other = previous.GetEntry(entry.FullName);
-                if (other is null || entry.Length != other.Length || entry.Crc32 != other.Crc32) return false;
+                if (other is null || entry.Length != other.Length || entry.Crc32 != other.Crc32 ||
+                    (entry.FullName.StartsWith(CnfArchiveRoot, StringComparison.Ordinal) &&
+                        entry.LastWriteTime != other.LastWriteTime)) return false;
                 using var a = entry.Open();
                 using var b = other.Open();
                 int read;
@@ -2083,6 +2090,15 @@ internal static partial class LauncherSaves
         string? savesDir, Action<string>? onProgress, CancellationToken cancellation, Func<bool>? stillCurrent = null,
         Func<bool>? persistSelection = null, BackupInfo? confirmed = null)
     {
+        if (IsCnf(settings.Ui.SelectedRepo))
+        {
+            try
+            {
+                return await RunFolderMutationAsync(access, () => RestoreCnf(settings, archive, savesDir, onProgress,
+                    cancellation, stillCurrent, confirmed), cancellation).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { return SaveOperationResult.Fail("已取消还原存档。"); }
+        }
         using var lease = access.Operations.TryEnter();
         if (lease is null || Mcp.McpToolHelpers.DetectRunningGameProcesses(settings).Running) return FolderBusy();
         if (!archive.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) || !File.Exists(archive))

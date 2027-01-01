@@ -83,7 +83,7 @@ internal sealed class CloudSaveSession(WindowSettings settings, SaveAccess acces
             InvalidateBackup();
             if (ShouldAsk) await ask(token);
             if (token.IsCancellationRequested || !launchCurrent() || !Enabled() ||
-                capture() is not { } client) return;
+                capture()?.ForRepository(repo) is not { } client) return;
             int revision = _revision;
             bool Current() => !token.IsCancellationRequested && !lifetime.Token.IsCancellationRequested &&
                 revision == Volatile.Read(ref _revision) && client.IsCurrent;
@@ -214,7 +214,7 @@ internal sealed class CloudSaveSession(WindowSettings settings, SaveAccess acces
                 var items = await WaitAsync(backup.Client.ListAsync(stop));
                 if (!Valid()) return CloudBackupResult.Invalidated;
                 if (!backup.Client.Online) return CloudBackupResult.Failed;
-                if (items.Any(item => item.SlotId == change.Slot.Id &&
+                if (items.Any(item => item.SlotId == LauncherSaves.CloudSlotId(change.Slot) &&
                     string.Equals(item.Sha256, previous, StringComparison.OrdinalIgnoreCase)))
                     return await VerifyAsync(change);
                 pendingHash = null;
@@ -227,7 +227,7 @@ internal sealed class CloudSaveSession(WindowSettings settings, SaveAccess acces
             {
                 var digest = Convert.ToHexString(SHA256.HashData(zip));
                 if (!Current(backup, access.ReadSettings())) throw new WorkshopSaveChangedException();
-                return backup.Client.UploadAsync(change.Slot.Id, zip, stop, (sent, total) =>
+                return backup.Client.UploadAsync(LauncherSaves.CloudSlotId(change.Slot), zip, stop, (sent, total) =>
                 {
                     if (stop.IsCancellationRequested) return;
                     // The client reports zero bytes immediately before submitting the request.

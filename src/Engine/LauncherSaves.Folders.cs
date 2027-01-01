@@ -9,7 +9,8 @@ using LauncherVI.Mcp;
 namespace LauncherVI.Engine;
 
 internal sealed record SaveFolderScan(string Root, List<SaveSlot> Slots);
-internal sealed record LaunchSaveWrite(IDisposable Operation, Func<bool> StillCurrent);
+// A manual restore checks the same consent, but must acquire its own operation lease.
+internal sealed record LaunchSaveWrite(IDisposable? Operation, Func<bool> StillCurrent);
 internal sealed record SaveFolderSelection(string Root, SaveSlot Slot, bool Replace)
 {
     internal int? TargetSlot { get; init; }
@@ -831,7 +832,7 @@ internal static partial class LauncherSaves
                     RemapStagedSlot(write.Stage, selection.Slot, number, ct);
                 // A restored cloud save can be older than any other local slot.
                 // Activate the staged copy only for the explicit launch choice.
-                if (launch is not null) TouchSlotFiles(write.Stage);
+                if (launch?.Operation is not null) TouchSlotFiles(write.Stage);
             }
             if (McpToolHelpers.DetectRunningGameProcesses(settings).Running) return FolderBusy();
 

@@ -58,12 +58,27 @@ internal static class CloudSaveConsent
             return section;
         }
 
-        string action = conflict.Target is int target
-            ? string.Format(text.Get(target == conflict.Local.SlotNumber ? "savesCloudOverwrite" : "savesCloudUseEmpty"),
-                LauncherSaves.ManualSlotLabel(target))
-            : text.Get("savesCloudNoTarget");
-        var destination = LauncherDialog.Text(action, theme, fontSize: 14);
+        string TargetDescription()
+        {
+            if (conflict.Target is not int target)
+                return text.Get(conflict.Native ? "savesCloudCnfBlocked" : "savesCloudNoTarget");
+            if (conflict.Native)
+                return string.Format(text.Get(conflict.Local is null ? "savesCloudCnfEmpty" : "savesCloudCnfOverwrite"),
+                    target == LauncherSaves.ManualSlotCount ? text.Get("savesSlotAutosaveBadge") : ManualSlot(target));
+            return string.Format(text.Get(target == conflict.Local?.SlotNumber ? "savesCloudOverwrite" : "savesCloudUseEmpty"),
+                LauncherSaves.ManualSlotLabel(target));
+        }
+
+        var destination = LauncherDialog.Text(TargetDescription(), theme, fontSize: 14);
         AutomationProperties.SetAutomationId(destination, "SavesCloudTarget");
+        FrameworkElement local;
+        if (conflict.Local is { } slot && conflict.LocalHash is { } digest)
+            local = Summary("SavesCloudLocal", text.Get("savesCloudLocal"), slot, digest);
+        else
+        {
+            local = LauncherDialog.Text(text.Get("savesCloudCnfNoLocal"), theme, fontSize: 14);
+            AutomationProperties.SetAutomationId(local, "SavesCloudLocal");
+        }
         var remote = Summary("SavesCloudRemote", text.Get("savesCloudRemote"), conflict.Cloud, conflict.CloudHash);
         remote.Children.Add(LauncherDialog.Text(string.Format(text.Get("savesCloudBackupTime"),
             conflict.UploadedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")), theme, fontSize: 12));
@@ -72,7 +87,7 @@ internal static class CloudSaveConsent
             Spacing = 16,
             Children =
             {
-                Summary("SavesCloudLocal", text.Get("savesCloudLocal"), conflict.Local, conflict.LocalHash),
+                local,
                 remote,
                 destination,
             },

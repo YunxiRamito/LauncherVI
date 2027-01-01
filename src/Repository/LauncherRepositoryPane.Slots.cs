@@ -80,13 +80,7 @@ public sealed partial class LauncherRepositoryPane
 
     private string SaveSlotWarning => !CnfSaveView
         ? Loc("savesManualWarning", "部分槽位不可写，请检查存档位置和文件完整性。")
-        : _language switch
-        {
-            "en" => "CNF keeps its own saves. You can view, back up and export them here. Load a slot in the game.",
-            "ja" => "CNF 専用のセーブデータをここで確認、バックアップ、エクスポートできます。ロードはゲーム内で行ってください。",
-            "zh-Hant" or "zh-TW" => "CNF 使用獨立存檔。可在這裡查看、備份和匯出，請在遊戲內讀取存檔。",
-            _ => "CNF 使用独立存档。可在这里查看、备份和导出，请在游戏内读档。",
-        };
+        : Get("savesCnfHint");
 
     private static bool VisibleSaveStop(Control control)
     {
