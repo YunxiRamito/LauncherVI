@@ -15,6 +15,7 @@
     <Compile Include="../../src/Engine/LauncherLarpLaunch.cs" />
     <Compile Include="../../src/Engine/LaunchExitPolicy.cs" />
     <Compile Include="../../src/Launch/GameExitFlow.cs" />
+    <Compile Include="../../src/Launch/GameExitCompletion.cs" />
     <Compile Include="../../src/Launch/GameProcessHandoff.cs" />
     <Compile Include="../../src/Launch/GameOutput.cs" />
     <Compile Include="../../src/Launch/GameRunSampling.cs" />

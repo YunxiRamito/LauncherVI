@@ -420,7 +420,7 @@ public sealed partial class AiChatDrawerPane
         }
     }
 
-    private static Button? FindButton(DependencyObject parent, string name)
+    internal static Button? FindButton(DependencyObject parent, string name)
     {
         if (parent is Button b && b.Name == name) return b;
         for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)

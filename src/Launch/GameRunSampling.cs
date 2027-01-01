@@ -29,6 +29,7 @@ internal sealed class GameRunSampling(LaunchSessions.Attempt attempt, ModuleLife
     }
 
     internal Task<GameRunExitOutcome> Outcome => _exit.Task;
+    internal Task SamplerFinished { get; private set; } = Task.CompletedTask;
     internal bool PreparationCompleted { get; private set; }
 
     internal async Task CompleteStartupAsync(bool earlyExit, Func<bool> running, Action recordDirectory,
@@ -66,11 +67,27 @@ internal sealed class GameRunSampling(LaunchSessions.Attempt attempt, ModuleLife
         _exit.TrySetResult(new GameRunExitOutcome(code, forced, summary ?? string.Empty));
 
     // The local write may finish before the sampler uploads, or no sample may be produced.
-    internal async Task ObserveSamplerAsync(Task sampler)
+    internal Task ObserveSamplerAsync(Task sampler)
     {
         attempt.LocalMetrics = _metrics.Task;
+        return SamplerFinished = WatchSamplerAsync(sampler);
+    }
+
+    private async Task WatchSamplerAsync(Task sampler)
+    {
         try { await lifetime.ObserveAsync("launch.sampler", sampler).ConfigureAwait(false); }
         finally { FinishMetrics(); }
+    }
+
+    internal Task DispatchFeedbackAsync(Func<Action, bool> enqueue, Func<Task> show)
+    {
+        var posted = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!enqueue(() =>
+        {
+            try { posted.TrySetResult(lifetime.Token.IsCancellationRequested ? Task.CompletedTask : show()); }
+            catch (Exception error) { posted.TrySetException(error); }
+        })) return Task.CompletedTask;
+        return posted.Task.Unwrap().WaitAsync(lifetime.Token);
     }
 
     internal async Task QueueMetricsAsync(Func<Action, bool> enqueue, Func<Task> write)
