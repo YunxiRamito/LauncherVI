@@ -195,6 +195,19 @@ try {
 
 核对历史基线时，用该版本发布包内的 `LauncherVI.Updates.dll` 调用 `UpdateRuntimeIdentity.Capture`，传入保留语言资源子目录的完整安装副本，再与签名更新清单的 `runtime` 比较。单拷 WinUI DLL 会漏掉 `.mui` 版本资源。v2.0.0.2 标签下的源码修复清单曾写 8.0.34，该文件未随正式包分发。实发版本及已签名的更新清单对应 8.0.31。增量更新不会替换运行时，切换补丁版本须另行安排完整安装包迁移。
 
+### 首页弹幕重新启用
+
+在 Windows 桌面会话中将 `GTAVI_TMP` 指向独立临时目录，使用带故障注入的 Debug 构建。测试使用独立进程管道、临时设置及离线弹幕数据。`-SignedIn` 使用模拟账号。
+
+```powershell
+dotnet build LauncherVI.csproj -c Debug -p:Platform=x64 -p:LauncherModuleFaultTests=true -warnaserror
+$bin = 'bin/x64/Debug/net8.0-windows10.0.22621.0'
+& ./tests/module-isolation/verify-startup.ps1 -Bin $bin -DanmakuReload
+& ./tests/module-isolation/verify-startup.ps1 -Bin $bin -DanmakuReload -SignedIn
+```
+
+测试通过「小组件」开关重新加载弹幕，检查首帧、发送按钮和分隔线。首次启动超时应只重试一次，连续失败后应允许手动开启。运行中卡死或用户在启动中关闭时，均不得自动重启。结束时核对故障进程已退出。
+
 ### 热更新包与回滚
 
 在 Windows 仓库根目录，用 PowerShell 7 运行以下命令。建议先将 `GTAVI_TMP` 指向空的项目盘临时目录，避免过长的路径影响助手进程启动。

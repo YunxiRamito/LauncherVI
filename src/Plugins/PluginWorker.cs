@@ -28,13 +28,13 @@ internal sealed partial class PluginWorker : IDisposable, ICommandProviderV10, I
     private readonly Channel<Request> _queue = Channel.CreateBounded<Request>(32);
     private readonly CancellationTokenSource _stop = new();
     private readonly LoadedPlugin _plugin;
-    private readonly Action _changed;
+    private readonly Action<PluginWorker> _changed;
     private readonly SynchronizationContext? _ui = SynchronizationContext.Current;
     private readonly CancellationToken _token;
 
 
     private readonly Request _first;
-    internal PluginWorker(LoadedPlugin plugin, PluginHostFacade facade, string language, Action changed)
+    internal PluginWorker(LoadedPlugin plugin, PluginHostFacade facade, string language, Action<PluginWorker> changed)
     {
         _plugin = plugin;
         _facade = facade;
@@ -146,7 +146,7 @@ internal sealed partial class PluginWorker : IDisposable, ICommandProviderV10, I
             {
                 if (Volatile.Read(ref _disposed) != 0 || (!failure && _token.IsCancellationRequested)) return;
                 update();
-                _changed();
+                _changed(this);
             }
             catch (Exception e) { LauncherLog.Write("plugins", e.Message); }
             finally { applied.TrySetResult(); }
@@ -166,12 +166,15 @@ internal sealed partial class PluginWorker : IDisposable, ICommandProviderV10, I
     }
 
     internal CancellationToken Lifetime => _token;
+    internal bool StartupTimedOut { get; private set; }
 
     private volatile CallbackBudget? _budget;
 
     private async Task RunAsync(SemaphoreSlim boots)
     {
         bool booting = false;
+        bool receivedInitialReply = false;
+        bool childExited = false;
         try
         {
             await boots.WaitAsync(_token);
@@ -319,8 +322,11 @@ internal sealed partial class PluginWorker : IDisposable, ICommandProviderV10, I
                         Reply reply;
                         try { reply = await budget.WaitAsync(Exchange(request, budget), _token); }
                         finally { _budget = null; }
-                        if (request.Op == "start" && _plugin.NativeWidget)
-                            LauncherLog.Write("plugins", $"Danmaku worker ready pid={child.Id}");
+                        if (request.Op == "start")
+                        {
+                            receivedInitialReply = true;
+                            if (_plugin.NativeWidget) LauncherLog.Write("plugins", $"Danmaku worker ready pid={child.Id}");
+                        }
                         native = reply.Native;
                         if (request.Op == "view")
                         {
@@ -422,6 +428,7 @@ internal sealed partial class PluginWorker : IDisposable, ICommandProviderV10, I
                         await exited.WaitAsync(TimeSpan.FromSeconds(1));
                     }
                 }
+                childExited = true;
             }
         }
         catch (Exception e)
@@ -429,6 +436,7 @@ internal sealed partial class PluginWorker : IDisposable, ICommandProviderV10, I
             Revoke();
             _ = Publish(() =>
             {
+                StartupTimedOut = !receivedInitialReply && childExited && e is TimeoutException;
                 _plugin.Enabled = false;
                 _plugin.ReleaseReferences();
                 _plugin.Error = Volatile.Read(ref _overflow) != 0 ? "Plugin worker: notification queue full" : $"Plugin worker: {e.GetType().Name}";
@@ -577,6 +585,17 @@ internal sealed partial class PluginWorker : IDisposable, ICommandProviderV10, I
                 // this background loop starts. Verify the queue can dispatch.
                 native.Invoke(static () => true);
                 Signal(BootPhase.DispatcherReady);
+#if MODULE_FAULT_TESTS
+                if (first.Danmaku && Environment.GetEnvironmentVariable("LAUNCHER_VI_PROBE_DANMAKU_RELOAD") == "1")
+                {
+                    string stall = Path.Combine(LauncherPaths.DataDir, "stall-danmaku");
+                    if (File.Exists(stall))
+                    {
+                        File.Move(stall, stall + "-" + Environment.ProcessId);
+                        Thread.Sleep(Timeout.Infinite);
+                    }
+                }
+#endif
                 if (first.Compatibility) native.Invoke(Initialize);
                 return Exchange();
             });
