@@ -3190,6 +3190,7 @@ try
         var validators = new List<string?>();
         using var pooled = new CatalogHttpClient(new RoutingWorkshopHandler(request =>
         {
+            Assert(request.Method == HttpMethod.Get, "CC and cold workshop requests use GET directly");
             validators.Add(request.Headers.IfNoneMatch.FirstOrDefault()?.Tag);
             if (validators.Count == 2)
                 return new HttpResponseMessage(HttpStatusCode.NotModified);
@@ -3215,6 +3216,39 @@ try
         ReadShared(edge);
         Assert(validators.SequenceEqual([null, "\"workshop\"", null, null, null, null, "\"workshop\""]),
             "workshop validates 304, isolates origin, client version and authorized requests, honours no-store");
+
+        int mainRequests = 0;
+        using var mainClient = new CatalogHttpClient(new RoutingWorkshopHandler(request =>
+        {
+            int n = ++mainRequests;
+            bool probe = n is 2 or 3 or 5 or 7;
+            Assert(request.Method == (probe ? HttpMethod.Head : HttpMethod.Get) &&
+                request.Headers.UserAgent.ToString() == "LauncherVI/2.0.1", "workshop HEAD uses the same launcher variant");
+            Assert(n is 1 or 8 ? !request.Headers.IfNoneMatch.Any() :
+                request.Headers.IfNoneMatch.Single().ToString() == "W/\"workshop\"", "preserve weak workshop ETag");
+            if (n == 3) return new HttpResponseMessage(HttpStatusCode.MethodNotAllowed);
+            if (n == 5) return new HttpResponseMessage(HttpStatusCode.OK);
+            if (n is 4 or 8) return new HttpResponseMessage(HttpStatusCode.NotModified);
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+                { Content = new StringContent(probe ? "" : validJson) };
+            response.Headers.ETag = new(n == 7 ? "\"changed\"" : "\"workshop\"", isWeak: true);
+            return response;
+        }));
+        void ReadMain()
+        {
+            var page = LauncherWorkshopCatalogTransport.FetchExtensionsFromOriginsAsync(
+                [new Uri("https://vi.ramirinko.top")], mainClient, TimeSpan.FromSeconds(3), null, null,
+                default, "2.0.1").GetAwaiter().GetResult();
+            Assert(page.Items.Count == 1, "validated main workshop body");
+        }
+        ReadMain();
+        ReadMain();
+        Assert(mainRequests == 2, "matching weak HEAD saves a GET");
+        ReadMain();
+        ReadMain();
+        Assert(mainRequests == 6, "unsupported HEAD and missing ETag each fall back to GET");
+        try { ReadMain(); Assert(false, "unconditional 304 cannot confirm a changed catalog"); }
+        catch (HttpRequestException) { Assert(mainRequests == 8, "changed HEAD requires a full response"); }
 
         int step = 0;
         using var malformed = new CatalogHttpClient(new RoutingWorkshopHandler(request =>

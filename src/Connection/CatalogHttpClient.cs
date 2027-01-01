@@ -33,6 +33,43 @@ internal sealed class CatalogHttpClient(HttpMessageHandler handler) : HttpClient
                url.AbsolutePath is LauncherCatalogRoutes.RepositoryV2Path or "/api/launcher/catalog/repos" or "/api/launcher/extensions";
     }
 
+    // The main site's CDN can return the entire JSON for a matching conditional
+    // GET. Probe only those two endpoints and use exactly the original variant.
+    private static async Task<HttpResponseMessage?> ValidateHeadAsync(HttpClient client, HttpRequestMessage request,
+        CancellationToken cancellation)
+    {
+        if (request.RequestUri is not { Host: "vi.ramirinko.top", AbsolutePath:
+            LauncherCatalogRoutes.RepositoryV2Path or "/api/launcher/extensions" } ||
+            request.Headers.IfNoneMatch.Count != 1)
+            return null;
+        var expected = request.Headers.IfNoneMatch.Single();
+        if (expected.Tag == "*") return null;
+        using var head = new HttpRequestMessage(HttpMethod.Head, request.RequestUri);
+        foreach (var header in request.Headers)
+            head.Headers.TryAddWithoutValidation(header.Key, header.Value);
+        HttpResponseMessage response;
+        try
+        {
+            response = await client.SendAsync(head, HttpCompletionOption.ResponseHeadersRead, cancellation)
+                .ConfigureAwait(false);
+        }
+        catch (Exception error) when (!cancellation.IsCancellationRequested && error is HttpRequestException or IOException)
+        {
+            return null;
+        }
+        if (response.StatusCode is HttpStatusCode.OK or HttpStatusCode.NotModified)
+        {
+            var returned = response.Headers.ETag;
+            if (expected.Equals(returned) ||
+                (response.StatusCode == HttpStatusCode.NotModified && !response.Headers.Contains("ETag")))
+                return response;
+            // Never use a new HEAD tag for the GET. We don't have its body yet.
+            if (returned is not null) request.Headers.IfNoneMatch.Clear();
+        }
+        response.Dispose();
+        return null;
+    }
+
     internal static async Task<(T Parsed, string? Body, string? Etag)> ReadAsync<T>(
         HttpClient client, HttpRequestMessage request, Func<string, T> parse,
         bool sharePending, CancellationToken cancellation)
@@ -71,18 +108,23 @@ internal sealed class CatalogHttpClient(HttpMessageHandler handler) : HttpClient
             if (!supplied && cached?.Etag is { } validator)
                 request.Headers.IfNoneMatch.ParseAdd(validator);
 
-            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseContentRead,
-                linked.Token).ConfigureAwait(false);
+            using var head = slot is null ? null :
+                await ValidateHeadAsync(client, request, linked.Token).ConfigureAwait(false);
+            linked.Token.ThrowIfCancellationRequested();
+            using var get = head is null ? await client.SendAsync(request, HttpCompletionOption.ResponseContentRead,
+                linked.Token).ConfigureAwait(false) : null;
+            var response = head ?? get!;
             string? etag = response.Headers.ETag?.ToString();
+            bool unchanged = head is not null ||
+                (response.StatusCode == HttpStatusCode.NotModified && request.Headers.IfNoneMatch.Count > 0 &&
+                 (etag is null || request.Headers.IfNoneMatch.Any(tag => tag.ToString() == etag)));
             string body;
-            if (response.StatusCode == HttpStatusCode.NotModified && supplied &&
-                (etag is null || request.Headers.IfNoneMatch.Any(tag => tag.ToString() == etag)))
+            if (unchanged && supplied)
             {
                 linked.Token.ThrowIfCancellationRequested();
                 return (default!, null, etag);
             }
-            if (response.StatusCode == HttpStatusCode.NotModified && !supplied && cached?.Etag is { } prior &&
-                (etag is null || etag == prior))
+            if (unchanged && cached?.Etag is { } prior)
             {
                 body = cached.Body;
                 etag ??= prior;

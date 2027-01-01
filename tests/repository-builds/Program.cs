@@ -478,18 +478,28 @@ if (args is ["--catalog-routes"])
         using var pooled = new CatalogHttpClient(new FixtureHttpHandler(async (request, token) =>
         {
             int n = Interlocked.Increment(ref sent);
+            string version = RepositoryLaunchRequirement.Current.ToString(4);
+            Check(request.Headers.GetValues("X-Launcher-Version").Single() == version &&
+                request.Headers.UserAgent.ToString() == "LauncherVI/" + version, "GET and HEAD carry the same launcher version");
             if (n == 1)
             {
+                Check(request.Method == HttpMethod.Get, "main cold start skips HEAD");
                 entered.SetResult();
                 await releaseRead.Task.WaitAsync(token);
             }
+            else if (n is 4 or 6)
+                Check(request.Method == HttpMethod.Get && !request.Headers.IfNoneMatch.Any(),
+                    "changed HEAD requires the new body, never its validator");
             else
             {
-                Check(request.Headers.IfNoneMatch.Single().Tag == "\"v1\"", "subsequent request revalidates the online body");
+                Check(request.Method == HttpMethod.Head &&
+                    request.Headers.IfNoneMatch.Single().Tag == (n == 7 ? "\"v2\"" : "\"v1\""),
+                    "HEAD validates the caller's current catalog, even if another browser already fetched a newer one");
                 if (n == 2) return new HttpResponseMessage(HttpStatusCode.NotModified);
             }
             var ok = new HttpResponseMessage(HttpStatusCode.OK)
-                { Content = new StringContent(n == 1 ? body : body.Replace("nvidia", "intel")) };
+                { Content = new StringContent(request.Method == HttpMethod.Head ? "" :
+                    n == 1 ? body : body.Replace("nvidia", "intel")) };
             ok.Headers.ETag = new(n == 1 ? "\"v1\"" : "\"v2\"");
             return ok;
         }));
@@ -512,8 +522,30 @@ if (args is ["--catalog-routes"])
               checkedLive.Find("owner/demo")?.RecommendedFor is ["nvidia"],
               "coalesce concurrent reads but deployment still revalidates with a fresh HTTP request");
         var updated = await Read(browse: false);
-        Check(sent == 3 && updated.Find("owner/demo")?.RecommendedFor is ["intel"],
+        Check(sent == 4 && updated.Find("owner/demo")?.RecommendedFor is ["intel"],
               "new online contract replaces response on next deployment");
+        var staleRefresh = await new RepositoryDownloader(pooled).RefreshCatalogIfChangedAsync(firstLive, default);
+        Check(sent == 6 && staleRefresh.Updated && staleRefresh.Catalog?.Find("owner/demo")?.RecommendedFor is ["intel"],
+              "explicit older contract receives the changed response");
+        var matchedRefresh = await new RepositoryDownloader(pooled).RefreshCatalogIfChangedAsync(updated, default);
+        Check(sent == 7 && matchedRefresh.NotModified && ReferenceEquals(updated, matchedRefresh.Catalog),
+              "matching HEAD 200 preserves the caller's validated catalog");
+
+        using var stopHead = new CancellationTokenSource();
+        int cancellationRequests = 0;
+        using var duringHead = new CatalogHttpClient(new FixtureHttpHandler((request, _) =>
+        {
+            ++cancellationRequests;
+            Check(request.Method == HttpMethod.Head, "known caller ETag can validate on a fresh connection");
+            stopHead.Cancel();
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.MethodNotAllowed));
+        }));
+        try
+        {
+            await new RepositoryDownloader(duringHead).RefreshCatalogIfChangedAsync(updated, stopHead.Token);
+            Check(false, "late HEAD must observe cancellation");
+        }
+        catch (OperationCanceledException) { Check(cancellationRequests == 1, "no fallback GET after cancellation"); }
 
         int restarts = 0;
         using var interrupted = new CatalogHttpClient(new FixtureHttpHandler(async (_, token) =>
