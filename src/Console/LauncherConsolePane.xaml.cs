@@ -9,6 +9,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
+using Windows.ApplicationModel.DataTransfer;
 using Windows.UI;
 using Color = Windows.UI.Color;
 using VirtualKey = Windows.System.VirtualKey;
@@ -76,6 +77,9 @@ public sealed partial class LauncherConsolePane : UserControl
     private SolidColorBrush? _paneSpeedTint;
     private int _animationGeneration;
     private Func<string, string> _text = key => key;
+    private CancellationTokenSource? _sharing;
+    private string _shareStatus = "consoleShareHint";
+    private string? _exportedFile;
 
     private Brush _logTextBrush = new SolidColorBrush(Colors.White);
     private Color _levelInfo;
@@ -101,12 +105,18 @@ public sealed partial class LauncherConsolePane : UserControl
         AskAiRequested?.Invoke(this, EventArgs.Empty);
 
     private LauncherJobManager _jobManager = null!;
+    private Func<string> _gameDirectory = null!;
 
-    internal void AttachServices(LauncherJobManager jobs) => _jobManager = jobs;
+    internal void AttachServices(LauncherJobManager jobs, Func<string> gameDirectory)
+    {
+        _jobManager = jobs;
+        _gameDirectory = gameDirectory;
+    }
 
     public LauncherConsolePane()
     {
         InitializeComponent();
+        Unloaded += (_, _) => ResetShare();
         _overlayBlur = new LauncherOverlayBlur(HomeBlur, Backdrop, "Console");
         HomeBlur.Unloaded += (_, _) => _overlayBlur.Release();
         RegisterPropertyChangedCallback(VisibilityProperty, (_, _) =>
@@ -179,8 +189,10 @@ public sealed partial class LauncherConsolePane : UserControl
         AutomationProperties.SetName(OutputScroller, PaneHeading.Text);
         AutomationProperties.SetName(ClearButton, Text("consoleClear"));
         AutomationProperties.SetName(CopyButton, Text("consoleCopy"));
+        AutomationProperties.SetName(ExportButton, Text("consoleExport"));
         AutomationProperties.SetName(CancelAllButton, Text("moreCancelAll"));
         // 文案换了以后分段头和提示都要重取：已渲染的日志行本身不用重画。
+        UpdateShareStatus();
         UpdateSectionHeaders();
         ApplyHint();
     }
@@ -388,6 +400,7 @@ public sealed partial class LauncherConsolePane : UserControl
             return;
         _isClosing = true;
         AskAiConsoleButton.SetMotion(false);
+        _sharing?.Cancel();
         Animate(opening: false, ++_animationGeneration);
     }
 
@@ -524,6 +537,7 @@ public sealed partial class LauncherConsolePane : UserControl
         _loadToken++;
         _loaded = false;
         _hint = HintState.Loading;
+        ResetShare();
         ApplyHint();
         _ = LoadAsync(_loadToken);
     }
@@ -623,6 +637,7 @@ public sealed partial class LauncherConsolePane : UserControl
 
     private void RefreshOutput()
     {
+        UpdateShareButtons();
         UpdateSectionHeaders();
         _hint = PreviousBody.Children.Count == 0 && CurrentBody.Children.Count == 0
             ? HintState.Empty : HintState.None;
@@ -879,6 +894,7 @@ public sealed partial class LauncherConsolePane : UserControl
         PreviousHeader.Visibility = Visibility.Collapsed;
         CurrentHeader.Visibility = Visibility.Collapsed;
         _hint = HintState.Cleared;
+        ResetShare();
         ApplyHint();
     }
 
@@ -904,30 +920,84 @@ public sealed partial class LauncherConsolePane : UserControl
         RequestBack();
     }
 
-    private void CopyButton_Click(object sender, RoutedEventArgs args)
+    private bool CanShare => _isOpen && !_isClosing && _loaded && _sharing is null &&
+        (_currentLines.Count != 0 || _previousLines.Count != 0);
+
+    private void UpdateShareButtons() => CopyButton.IsEnabled = ExportButton.IsEnabled = CanShare;
+
+    private void UpdateShareStatus()
     {
-        var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
-        package.SetText(BuildTranscript());
-        Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+        ShareStatus.Text = _exportedFile is null ? Text(_shareStatus) : $"{Text(_shareStatus)} {_exportedFile}";
+        UpdateShareButtons();
     }
 
-    /// <summary>
-    /// 一键导出：把「上次 + 本次」两段完整抄成一个文件，再打开日志目录。
-    /// 导出两段会话的缓存（不受日志等级筛选影响），因为目的就是发给别人排查。
-    /// </summary>
-    private void ExportButton_Click(object sender, RoutedEventArgs args)
+    private void ResetShare()
     {
+        _sharing?.Cancel();
+        _sharing = null;
+        _shareStatus = "consoleShareHint";
+        _exportedFile = null;
+        UpdateShareStatus();
+    }
+
+    private async void CopyButton_Click(object sender, RoutedEventArgs args) => await ShareAsync(export: false);
+
+    private async void ExportButton_Click(object sender, RoutedEventArgs args) => await ShareAsync(export: true);
+
+    /// <summary>两段会话的缓存都参与分享，不受等级筛选影响。旧操作不得覆盖清屏或重开后的状态。</summary>
+    private async Task ShareAsync(bool export)
+    {
+        if (!CanShare) return;
+        using var operation = new CancellationTokenSource();
+        _sharing = operation;
+        _shareStatus = "consoleSharing";
+        _exportedFile = null;
+        UpdateShareStatus();
         try
         {
-            Directory.CreateDirectory(LauncherPaths.LogDir);
-            string exportPath = Path.Combine(LauncherPaths.LogDir, $"launcher-export-{DateTime.Now:yyyyMMdd-HHmmss}.txt");
-            File.WriteAllText(exportPath, BuildTranscript(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-            LauncherPaths.RevealInExplorer(exportPath);
-            LauncherLog.Write("console", $"{Text("consoleExportLog")}（{exportPath}）");
+            string transcript = BuildTranscript();
+            string gameDirectory = _gameDirectory();
+            string dataDirectory = LauncherPaths.DataDir;
+            string logDirectory = LauncherPaths.LogDir;
+            var token = operation.Token;
+            var share = await Task.Run(() => new LauncherLogShare(transcript, dataDirectory, gameDirectory), token);
+            token.ThrowIfCancellationRequested();
+            if (export)
+            {
+                string path = await Task.Run(() => share.Export(logDirectory, token), token);
+                token.ThrowIfCancellationRequested();
+                _shareStatus = "consoleExportLog";
+                _exportedFile = Path.GetFileName(path);
+                LauncherPaths.RevealInExplorer(path);
+                LauncherLog.Write("console", $"{Text(_shareStatus)} {_exportedFile}");
+            }
+            else
+            {
+                var package = new DataPackage();
+                package.SetText(share.Text);
+                bool copied = Clipboard.SetContentWithOptions(package, new ClipboardContentOptions
+                {
+                    IsAllowedInHistory = false,
+                    IsRoamable = false,
+                });
+                _shareStatus = copied ? "consoleCopied" : "consoleShareFailed";
+            }
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException)
+        catch (OperationCanceledException) when (operation.IsCancellationRequested) { }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException
+            or InvalidOperationException or ArgumentException or System.Runtime.InteropServices.COMException)
         {
-            LauncherLog.Warn("console", $"导出日志失败：{error.GetType().Name}: {error.Message}");
+            if (operation.IsCancellationRequested) return;
+            _shareStatus = "consoleShareFailed";
+            LauncherLog.Warn("console", $"日志分享失败：{error.GetType().Name}");
+        }
+        finally
+        {
+            if (ReferenceEquals(_sharing, operation))
+            {
+                _sharing = null;
+                if (!operation.IsCancellationRequested) UpdateShareStatus();
+            }
         }
     }
 

@@ -93,7 +93,7 @@ public sealed partial class AiChatDrawerPane
         Press(ConsoleEntry()!);
         await Until(() => opened == 1 && !tasks.IsActivityFlyoutOpen && Visible(more), "log action dismisses the flyout once");
         var console = new LauncherConsolePane();
-        console.AttachServices(Program.Runtime.Jobs);
+        console.AttachServices(Program.Runtime.Jobs, () => @"D:\FixtureGame");
         console.ApplyLocalization(text);
         host.Children.Add(console);
         await console.CheckLogReadingAsync(button);
@@ -115,6 +115,8 @@ public sealed partial class LauncherConsolePane
         foreach (var language in new[] { "en", "ja", "zh-Hant", "zh-CN" })
         {
             ApplyLocalization(new LauncherText(System.Globalization.CultureInfo.GetCultureInfo(language), language));
+            if (ShareStatus.Text == "consoleShareHint" || string.IsNullOrWhiteSpace(ShareStatus.Text))
+                throw new InvalidOperationException($"Missing {language} log sharing hint");
             CancelAllButton.Visibility = Visibility.Visible;
             LogFooter.Width = 610;
             UpdateLayout();
@@ -180,8 +182,13 @@ public sealed partial class LauncherConsolePane
         await AiChatDrawerPane.Until(() => CurrentBody.Children.Count == 2, "warnings include errors");
         LevelPicker.SelectedIndex = 2;
         await AiChatDrawerPane.Until(() => CurrentBody.Children.Count == 1, "errors exclude warnings");
+        if (!CopyButton.IsEnabled || !ExportButton.IsEnabled || !BuildTranscript().Contains("[warn] fixture"))
+            throw new InvalidOperationException("Share actions must include all cached levels, regardless of display filter.");
         LevelPicker.SelectedIndex = 0;
         await AiChatDrawerPane.Until(() => CurrentBody.Children.Count == 172, "all levels restore cached lines");
+        AiChatDrawerPane.Press(ClearButton);
+        await AiChatDrawerPane.Until(() => !CopyButton.IsEnabled && !ExportButton.IsEnabled &&
+            BuildTranscript().Length == 0 && ShareStatus.Text == Text("consoleShareHint"), "clearing disables both share actions");
         Dismiss();
         await AiChatDrawerPane.Until(() => !IsOpen && Visibility == Visibility.Collapsed, "log pane dismissed");
     }

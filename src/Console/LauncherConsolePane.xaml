@@ -73,6 +73,7 @@
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                     <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
                 <Grid ColumnSpacing="10">
@@ -119,7 +120,11 @@
                     </Grid>
                 </Border>
 
-                <local:ConsoleFooterPanel x:Name="LogFooter" Grid.Row="2">
+                <TextBlock x:Name="ShareStatus" Grid.Row="2" FontSize="12" TextWrapping="Wrap"
+                           Foreground="{StaticResource ConsoleMutedBrush}"
+                           AutomationProperties.AutomationId="ConsoleShareStatus" AutomationProperties.LiveSetting="Polite" />
+
+                <local:ConsoleFooterPanel x:Name="LogFooter" Grid.Row="3">
                     <Grid ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
