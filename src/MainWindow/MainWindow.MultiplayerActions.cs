@@ -140,7 +140,7 @@ public sealed partial class MainWindow
 
     private void MultiplayerJoin_Click(object sender, RoutedEventArgs e)
     {
-        if (sender == MultiplayerJoin ? _mpView != MultiplayerView.Official :
+        if (ReferenceEquals(sender, MultiplayerJoin) ? _mpView != MultiplayerView.Official :
             _mpView != MultiplayerView.Explore || _mpActiveKey is null || !_multiplayer.Selected(_mpActiveKey)) return;
         MultiplayerActionAsync("join", JoinSelectedMultiplayerAsync);
     }
