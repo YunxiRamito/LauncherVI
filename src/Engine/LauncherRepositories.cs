@@ -339,6 +339,9 @@ internal sealed class RepositoryRecord
     /// </summary>
     internal IReadOnlyList<string> Categories { get; init; } = [];
 
+    /// <summary>仅用于仓库列表排序和标记，不提供新的兼容性或安装权限。</summary>
+    internal IReadOnlyList<string> RecommendedFor { get; init; } = [];
+
     internal string Icon { get; init; } = string.Empty;
     internal IReadOnlyDictionary<string, string> Titles { get; init; } = new Dictionary<string, string>();
     internal IReadOnlyDictionary<string, string> Descriptions { get; init; } = new Dictionary<string, string>();
@@ -358,6 +361,7 @@ internal sealed class RepositoryRecord
         Repo = Repo,
         Category = Category,
         Categories = Categories,
+        RecommendedFor = RecommendedFor,
         Icon = Icon,
         Titles = Titles,
         Descriptions = Descriptions,
@@ -372,6 +376,35 @@ internal sealed class RepositoryRecord
             if (map.TryGetValue(key, out string? value) && !string.IsNullOrWhiteSpace(value))
                 return value;
         return null;
+    }
+}
+
+internal static class RepositoryRecommendations
+{
+    /// <summary>按目录顺序为每个筛选品牌保留首个可用推荐。未筛选时显示各品牌推荐的并集。</summary>
+    internal static IReadOnlySet<string> Select(IEnumerable<RepositoryRecord> visible, IEnumerable<string> selectedBrands)
+    {
+        var pending = selectedBrands.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (pending.Count == 0)
+            pending.UnionWith(RepositoryBuildMatcher.VendorOrder);
+        var selected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var repo in visible)
+        {
+            foreach (string brand in repo.RecommendedFor)
+            {
+                if (!pending.Contains(brand) ||
+                    (repo.Categories.Count > 0 && !repo.Categories.Contains(brand, StringComparer.OrdinalIgnoreCase)))
+                    continue;
+                // 与列表的品牌筛选一致。预告、仅剩本地契约、需要新版启动器的构建不能占用推荐位。
+                if (!repo.Versions.Any(version => version.IsLauncherCompatible && !version.Retired &&
+                        version.Builds.Any(build => build.Asset.IsUsable &&
+                            RepositoryBuildMatcher.MatchesSelectedVendors(build, [brand]))))
+                    continue;
+                selected.Add(repo.Repo);
+                pending.Remove(brand);
+            }
+        }
+        return selected;
     }
 }
 
@@ -518,6 +551,10 @@ internal sealed class RepositoryCatalog
                 Repo = repo,
                 Category = categories.FirstOrDefault() ?? string.Empty,
                 Categories = categories,
+                RecommendedFor = Strings(item["recommendedFor"])
+                    .Select(value => value.Trim().ToLowerInvariant())
+                    .Where(value => RepositoryBuildMatcher.VendorOrder.Contains(value, StringComparer.OrdinalIgnoreCase))
+                    .Distinct(StringComparer.Ordinal).ToArray(),
                 Icon = Text(item["icon"]),
                 Titles = LocaleMap(item["title"]),
                 Descriptions = LocaleMap(item["description"]),

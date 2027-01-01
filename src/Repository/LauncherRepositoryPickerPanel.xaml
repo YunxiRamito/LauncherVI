@@ -17,6 +17,12 @@
         <SolidColorBrush x:Key="PanelMutedBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PanelAccentBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PanelAccentSoftBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="RecommendationInk" Color="#351A36" />
+        <LinearGradientBrush x:Key="RecommendationFill" StartPoint="0,0.1" EndPoint="1,0.9">
+            <GradientStop Offset="0" Color="#FFB5AB" />
+            <GradientStop Offset="0.6" Color="#F4A6DE" />
+            <GradientStop Offset="1" Color="#C6B6FF" />
+        </LinearGradientBrush>
         <!-- Fluent 2 中性微边线、卡片底与分割线：克制不染粉，深浅主题自适应。 -->
         <SolidColorBrush x:Key="PanelCardBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PanelCardBorderBrush" Color="Transparent" />
@@ -202,7 +208,7 @@
                                     <DataTemplate x:DataType="local:LauncherRepositoryPickerGroup">
                                         <StackPanel Spacing="0"
                                                     AutomationProperties.Name="{x:Bind AccessibleName, Mode=OneTime}">
-                                            <!-- 仅在第二组顶部保留一条克制分割线，上下留足 12px 呼吸感。 -->
+                                            <!-- 首组之外的各组上方保留分割线。 -->
                                             <Border Height="1" Margin="2,8,2,10"
                                                     Background="{StaticResource PanelDividerBrush}"
                                                     Visibility="{x:Bind TopDividerVisibility, Mode=OneTime}" />
@@ -290,17 +296,20 @@
 
                                         <!-- 中间主体：标题 + 紧跟版本号、简介、显卡 + 无焦「展开简介 ⌄」微按钮 -->
                                         <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                                            <!-- HorizontalAlignment=Left + */Auto：短标题时版本号紧贴其后，长标题时优先截断标题不吞版本号。 -->
+                                            <!-- 推荐标签紧随标题。推荐行的版本独占下一行，避免英文标签与长版本号挤掉仓库名。 -->
                                             <Grid HorizontalAlignment="Left">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="*" />
                                                     <ColumnDefinition Width="Auto" />
                                                 </Grid.ColumnDefinitions>
-                                                <TextBlock Text="{x:Bind Title, Mode=OneTime}"
+                                                <TextBlock x:Name="RepositoryTitle" Text="{x:Bind Title, Mode=OneTime}"
                                                            Style="{StaticResource PickerItemTitle}"
                                                            TextWrapping="Wrap"
                                                            TextTrimming="{x:Bind TitleTrim, Mode=OneWay}"
                                                            MaxLines="{x:Bind TitleLines, Mode=OneWay}" />
+                                                <ContentPresenter Grid.Column="1" Margin="6,0,0,0" VerticalAlignment="Top"
+                                                                  Visibility="{x:Bind RecommendationVisibility, Mode=OneTime}"
+                                                                  Content="{x:Bind RecommendationBadge, Mode=OneTime}" />
                                                 <TextBlock Grid.Column="1"
                                                            Text="{x:Bind InlineVersionText, Mode=OneTime}"
                                                            Visibility="{x:Bind InlineVersionVisibility, Mode=OneTime}"
@@ -309,6 +318,11 @@
                                                            FontSize="10.5" FontWeight="SemiBold"
                                                            Foreground="{x:Bind VersionTagBrush, Mode=OneTime}" />
                                             </Grid>
+
+                                            <TextBlock Text="{x:Bind InlineVersionText, Mode=OneTime}"
+                                                       Visibility="{x:Bind RecommendedVersionVisibility, Mode=OneTime}"
+                                                       FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"
+                                                       Foreground="{x:Bind VersionTagBrush, Mode=OneTime}" />
 
                                             <Grid x:Name="SummaryHost" Visibility="{x:Bind SummaryRowVisibility, Mode=OneTime}">
                                                 <TextBlock x:Name="SummaryText"

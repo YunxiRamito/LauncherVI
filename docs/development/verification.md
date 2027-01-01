@@ -6,6 +6,13 @@
 
 从改动可能造成的用户损失选择检查。只改文档时核对命令、链接和公开范围。改动运行代码时，先复现原问题，再用同一输入验证修复。每项测试说明它能证明什么。
 
+## 仓库推荐与显卡筛选
+
+仓库目录维持原有数组结构。每个仓库可选填 `"recommendedFor": ["nvidia", "intel"]`，数组可以包含 `nvidia`、`amd`、`intel`。按当前筛选取各厂商首个兼容且仍可用的推荐，多选时去重。无推荐时沿用原排序。推荐只控制展示，不改变选中仓库、版本、部署资格或启动参数。
+
+- `tests/repository-builds` 的 `--catalog-routes`、`--contracts` 检查旧目录、无效数据、重复推荐、版本门槛和本地契约合并。
+- `tests/ai-native/Run.ps1 -VersionBadgesOnly` 用内存目录验证四语推荐标签、部署分组、品牌切换、改选与撤销推荐、焦点所在的选中项以及首页紧凑显示。图标使用 Windows 的 FavoriteStarFill（U+E735）。普通模式使用三色渐变，高对比度下使用系统配色。
+
 合入 `main` 须通过 [CI 工作流](../../.github/workflows/ci.yml) 的 `build-and-test`，并保持分支与最新的 `main` 同步。[合并规则](https://github.com/YunxiRamito/LauncherVI/rules/31027677) 只接受 GitHub Actions 报告的同名检查。改工作流时保留这个任务名和所有 PR 的触发条件。若必须更名，先让新旧任务同时运行，再迁移必需检查并移除旧名称。
 
 ## 按改动选最小验证

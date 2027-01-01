@@ -342,11 +342,45 @@ if (args is ["--catalog-routes"])
 {
     try
     {
+        const string suggestions = """
+            {"repos":[
+              {"repo":"owner/legacy","versions":[{"name":"1","executable":{"assetId":"1","fileName":"a.exe","sizeBytes":1}}]},
+              {"repo":"owner/bad","recommendedFor":"amd","versions":[{"name":"1","executable":{"assetId":"2","fileName":"b.exe","sizeBytes":1}}]},
+              {"repo":"owner/future","recommendedFor":["nvidia"],"versions":[{"name":"1","minLauncherVersion":"99.0.0",
+                "executable":{"assetId":"3","fileName":"c.exe","sizeBytes":1}}]},
+              {"repo":"owner/mismatch","recommendedFor":["amd"],"gpuVendor":"AMD","versions":[{"name":"1",
+                "gpuCompatibility":{"vendors":["Nvidia"]},"executable":{"assetId":"4","fileName":"d.exe","sizeBytes":1}}]},
+              {"repo":"owner/shared","recommendedFor":[" NVIDIA ","amd","AMD",null,7,{},false,"unknown"],"versions":[{"name":"1",
+                "executable":{"assetId":"5","fileName":"e.exe","sizeBytes":1}}]},
+              {"repo":"owner/second","recommendedFor":["amd","Intel"],"versions":[{"name":"1","builds":[
+                {"id":"u","gpuCompatibility":{"vendors":["AMD","Intel"]},"executable":{"assetId":"6","fileName":"f.exe","sizeBytes":1}}]}]}
+            ]}
+            """;
+        var vendorRows = RepositoryCatalog.Parse(suggestions).Repositories;
+        Check(vendorRows.Count == 6 && vendorRows[0].RecommendedFor.Count == 0 && vendorRows[1].RecommendedFor.Count == 0 &&
+              vendorRows[4].RecommendedFor.SequenceEqual(["nvidia", "amd"]) && vendorRows[4].Categories.Count == 0,
+              "optional recommendations ignore bad fields and never add supported GPU tags");
+        Check(RepositoryRecommendations.Select(vendorRows, ["AMD"]).SetEquals(["OWNER/shared"]) &&
+              RepositoryRecommendations.Select(vendorRows, ["nvidia"]).SetEquals(["owner/shared"]) &&
+              RepositoryRecommendations.Select(vendorRows, ["intel"]).SetEquals(["owner/second"]),
+              "first eligible recommendation per brand skips incompatible builds and future launchers");
+        Check(RepositoryRecommendations.Select(vendorRows, []).SetEquals(["owner/shared", "owner/second"]) &&
+              RepositoryRecommendations.Select(vendorRows, ["intel", "amd"]).Count == 2 &&
+              RepositoryRecommendations.Select(vendorRows, ["nvidia", "amd"]).Count == 1 &&
+              RepositoryRecommendations.Select(vendorRows, ["unknown"]).Count == 0,
+              "all and multi-brand filters deduplicate shared recommendations");
+        Check(RepositoryRecommendations.Select(vendorRows.Skip(5), ["amd"]).SetEquals(["owner/second"]),
+              "hidden rows cannot consume a recommendation");
+        vendorRows[4].Versions[0].Retired = true;
+        Check(RepositoryRecommendations.Select(vendorRows, ["nvidia"]).Count == 0 &&
+              RepositoryRecommendations.Select(vendorRows, ["amd"]).SetEquals(["owner/second"]),
+              "retired contracts cannot retain a recommendation");
+
         const string body = """
-            [{"repo":"owner/demo","versions":[{"name":"v1","builds":[{"id":"u","executable":{
+            [{"repo":"owner/demo","recommendedFor":["nvidia"],"versions":[{"name":"v1","builds":[{"id":"u","executable":{
              "assetId":"a1","fileName":"a.exe","sizeBytes":10,
              "sha256":"59ec4f75bcd2c1dd2988b60b935fb902dc4fbc608e2739e91c335b403ef76f9b"}}]}]},
-             {"repo":"owner/soon","previewOnly":true,"versions":[]}]
+             {"repo":"owner/soon","recommendedFor":["amd"],"previewOnly":true,"versions":[]}]
             """;
         var requests = new List<(Uri Route, string? Etag)>();
         string mode = "tls";
@@ -379,7 +413,8 @@ if (args is ["--catalog-routes"])
             }
             if (request.Headers.IfNoneMatch.Any())
                 return new HttpResponseMessage(HttpStatusCode.NotModified);
-            var ok = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) };
+            string responseBody = mode == "native" ? body.Replace("nvidia", "intel") : body;
+            var ok = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(responseBody) };
             ok.Headers.ETag = new("\"mirror\"");
             return ok;
         }));
@@ -391,6 +426,9 @@ if (args is ["--catalog-routes"])
               live.Find("owner/demo") is not null, "first run succeeds via mirror after TLS failure");
         Check(api.LoadListing() is { Repositories.Count: 1, Previews.Count: 1 } &&
               LauncherRepositoryContractCache.LoadOffline() is null, "complete listing is separate from launch contracts");
+        Check(api.LoadListing() is { Repositories: [var cachedRow], Previews: [var previewRow] } &&
+              cachedRow.RecommendedFor.SequenceEqual(["nvidia"]) && previewRow.RecommendedFor.Count == 0,
+              "listing preserves recommendations without promoting previews");
         var refreshed = await api.RefreshCatalogIfChangedAsync(live, CancellationToken.None);
         Check(refreshed.NotModified && !refreshed.UsedFallback && requests[^2].Etag is null &&
               requests[^1].Etag == "\"mirror\"", "ETag is only sent to its issuing origin");
@@ -403,7 +441,10 @@ if (args is ["--catalog-routes"])
         }
         mode = "native";
         int v2Start = requests.Count;
-        _ = await api.RefreshCatalogIfChangedAsync(live, CancellationToken.None);
+        var changedHints = await api.RefreshCatalogIfChangedAsync(live, CancellationToken.None);
+        Check(changedHints.Updated && changedHints.Catalog?.Find("owner/demo")?.RecommendedFor is ["intel"] &&
+              api.LoadListing()?.Find("owner/demo")?.RecommendedFor is ["intel"],
+              "a recommendation-only response change refreshes the live and cached listing");
         Check(requests.Count == v2Start + 1 && requests[^1].Etag is null &&
             requests[^1].Route.AbsolutePath == LauncherCatalogRoutes.RepositoryV2Path,
             "prefer v2 and never forward a legacy ETag to the new route");
@@ -5335,11 +5376,15 @@ async Task CheckRepositoryContractsAsync()
     Check(onlyV2.Count == 1 && onlyV2[0].Version == "v2", "未安装的版本不进快照");
 
     // 线上裁掉 v1：v1 从快照补回、标已下架；v2 仍以线上为准。
-    string liveTrimmed = CatalogOf(RepoJson("owner/keep", VersionNode("v2", "--newer")));
-    var trimmed = RepositoryCatalog.Parse(liveTrimmed);
+    var trimmed = RepositoryCatalog.Parse($$"""
+        [{"repo":"owner/keep","gpuVendor":"Nvidia","recommendedFor":["nvidia"],
+          "versions":[{{VersionNode("v2", "--newer")}}]}]
+        """);
     var refreshedTrimmed = LauncherRepositoryContractCache.Refresh(entries, trimmed, bothInstalled);
     var mergedTrimmed = LauncherRepositoryContractCache.Merge(trimmed, refreshedTrimmed, IsBoth);
     var keepRepo = mergedTrimmed.Find("owner/keep");
+    Check(RepositoryRecommendations.Select(mergedTrimmed.Repositories, ["nvidia"]).Contains("owner/keep"),
+        "合并已下架版本保留当前目录的推荐");
     var restoredV1 = keepRepo?.Versions.FirstOrDefault(version => version.Name == "v1");
     var liveV2 = keepRepo?.Versions.FirstOrDefault(version => version.Name == "v2");
     Check(restoredV1 is { Retired: true } && restoredV1.Launch.Arguments.SequenceEqual(["--old"]),
