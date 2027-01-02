@@ -16,6 +16,10 @@
 Set-StrictMode -Version Latest
 
 $script:LauncherWhaleSprite = 'assets/themeplayer/ai/danmaku-whale-level-2.png'
+$script:LauncherModuleFiles = @(
+    'LauncherVI.Workshop.dll', 'LauncherVI.Multiplayer.dll',
+    'LauncherVI.CloudSave.dll', 'LauncherVI.Repository.dll'
+)
 
 # 判断某个相对路径属于「启动器自有」还是「运行时/SDK」。
 $script:AppFileNames = @(
@@ -34,10 +38,6 @@ $script:AppFileNames = @(
     'LauncherVI.UpdateHelper.deps.json'
     'LauncherVI.UpdateHelper.runtimeconfig.json'
     'LauncherVI.UpdateHelper.files'
-    'LauncherVI.pdb'
-    'LauncherVI.PluginApi.pdb'
-    'LauncherVI.Updates.pdb'
-    'LauncherVI.InfoHost.pdb'
     'Markdig.dll'
     'App.xbf'
     # WebView2 的托管/原生宿主：主题画布要用，版本跟着代码走，不算「运行时那一坨」。
@@ -49,7 +49,7 @@ $script:AppFileNames = @(
     'Microsoft.Graphics.Canvas.Interop.dll'
     'Register-LauncherProtocol.ps1'
     'Unregister-LauncherProtocol.ps1'
-)
+) + $script:LauncherModuleFiles
 
 $script:AppPrefixes = @(
     'plugins\'
@@ -140,6 +140,7 @@ function Get-LauncherPayloadClass {
     $relative = $RelativePath.Replace('/', '\')
     $name = Split-Path -Path $relative -Leaf
 
+    if ($name -like '*.pdb') { return 'unknown' }
     if ($relative -in 'licenses\fluentui-system-icons.txt', 'licenses\webwallgl.txt') { return 'app' }
     if ($script:AppFileNames -contains $name) { return 'app' }
     foreach ($prefix in $script:AppNamePrefixes) {
@@ -369,7 +370,8 @@ function Get-LauncherRuntimeIdentity {
 function Write-LauncherAppOnlyZip {
     param(
         [Parameter(Mandatory = $true)]$Payload,
-        [Parameter(Mandatory = $true)][string]$Destination
+        [Parameter(Mandatory = $true)][string]$Destination,
+        [string]$CanonicalizeWithDotnet
     )
 
     if (Test-Path -LiteralPath $Destination) { Remove-Item -LiteralPath $Destination -Force }
@@ -392,6 +394,18 @@ function Write-LauncherAppOnlyZip {
         finally { $archive.Dispose() }
     }
     finally { $stream.Dispose() }
+
+    # Produce exactly the bytes the .NET 8 client will reconstruct, regardless
+    # of the PowerShell host's compression library, locale or file timestamps.
+    if ($CanonicalizeWithDotnet) {
+        $canonical = "$Destination.$([guid]::NewGuid().ToString('N')).tmp"
+        try {
+            & $CanonicalizeWithDotnet run --project "$PSScriptRoot/DeltaBuilder/DeltaBuilder.csproj" -c Release -- canonicalize $Destination $canonical | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "完整应用包规范化失败，退出码 $LASTEXITCODE" }
+            [IO.File]::Move($canonical, $Destination, $true)
+        }
+        finally { [IO.File]::Delete($canonical) }
+    }
 
     $total = (($Payload.App | ForEach-Object { (Get-Item -LiteralPath (Join-Path $Payload.Root $_)).Length } |
             Measure-Object -Sum).Sum)
@@ -452,6 +466,14 @@ function Assert-LauncherAppOnlyZip {
     }
     $runtime = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($relative in $Payload.Runtime) { [void]$runtime.Add($relative.Replace('\', '/')) }
+    # A future build may reintroduce a retired asset. In that case remove its
+    # retirement rule before issuing an update that would clean up a live file.
+    $retired = Get-Content -LiteralPath "$PSScriptRoot/../Updates/ObsoleteFiles.json" -Raw | ConvertFrom-Json
+    foreach ($rule in $retired) {
+        if ($rule.path -in $expected -or $runtime.Contains($rule.path)) {
+            throw "发布文件与旧文件清理规则冲突，请先移除对应规则：$($rule.path)"
+        }
+    }
 
     $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $archive = [IO.Compression.ZipFile]::OpenRead($Path)
@@ -459,6 +481,7 @@ function Assert-LauncherAppOnlyZip {
         foreach ($item in $archive.Entries) {
             $entry = $item.FullName.Replace('\', '/')
             if (!$seen.Add($entry)) { throw "更新包包含重复路径：$entry" }
+            if ($entry -like '*.pdb') { throw "完整包不得包含调试符号：$entry" }
             if ($entry.StartsWith('plugins/com.launcher.danmaku/', [StringComparison]::OrdinalIgnoreCase)) {
                 throw 'Installer payload still contains the obsolete danmaku plugin.'
             }
@@ -476,7 +499,7 @@ function Assert-LauncherAppOnlyZip {
     }
     finally { $archive.Dispose() }
 
-    foreach ($requiredEntry in ($requiredInZip + $UiSounds)) {
+    foreach ($requiredEntry in ($requiredInZip + $script:LauncherModuleFiles + $UiSounds)) {
         if (!$seen.Contains($requiredEntry)) { throw "更新包缺少 $requiredEntry（更新完会缺文件）：$Path" }
     }
     if ($expected.Count) { throw "更新包缺少发布清单中的文件：$($expected -join ', ')" }

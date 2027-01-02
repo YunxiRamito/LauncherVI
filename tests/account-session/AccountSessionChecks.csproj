@@ -11,6 +11,7 @@
     <Compile Include="../../src/Account/WindowAccount.cs" />
     <Compile Include="CloudSaveChecks.cs" />
     <Compile Include="../../src/Shared/LauncherCloudSaveClient.cs" />
+    <Compile Include="../../src/Save/CloudSaveProtocol.cs" />
     <Compile Include="../../src/Connection/OnlineOperation.cs" />
     <Compile Include="../../src/Account/AccountRenewal.cs" />
     <Compile Include="../../src/Ai/AiRequestSession.cs" />

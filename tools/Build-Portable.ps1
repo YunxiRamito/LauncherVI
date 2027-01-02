@@ -79,6 +79,9 @@ if ($payloadSizeMB -lt 80) {
 }
 Write-Host ("Verified self-contained portable folder: {0:N1} MB" -f $payloadSizeMB)
 
+if (Get-ChildItem -LiteralPath $folder -Recurse -File -Force -Filter '*.pdb' | Select-Object -First 1) {
+    throw 'Portable payload contains private debug symbols. Rebuild without symbols.'
+}
 Write-Host 'Compressing the standalone portable zip...'
 if (Test-Path -LiteralPath $portableZip) { Remove-Item -LiteralPath $portableZip -Force }
 Add-Type -AssemblyName System.IO.Compression.FileSystem

@@ -19,6 +19,7 @@ internal static class CompiledWindowChecks
 
     internal static void Verify(string path)
     {
+        VerifyBusinessAssemblies(path);
         var probe = Scan(typeof(CompiledWindowChecks).Assembly.Location, nameof(CompiledWindowChecks));
         if (!probe.Where(Forbidden).Contains("System.IO.File.Exists"))
             throw new InvalidOperationException("Async call probe missing");
@@ -26,6 +27,40 @@ internal static class CompiledWindowChecks
         foreach (var call in calls.Where(Forbidden))
             throw new InvalidOperationException($"Window directly calls {call}");
         Console.WriteLine($"PASS compiled MainWindow including nested methods ({calls.Count} distinct call targets)");
+    }
+
+    private static void VerifyBusinessAssemblies(string path)
+    {
+        using var hostFile = File.OpenRead(path);
+        using var host = new PEReader(hostFile);
+        var launcher = host.GetMetadataReader();
+        var references = launcher.AssemblyReferences.Select(h => launcher.GetString(launcher.GetAssemblyReference(h).Name))
+            .ToHashSet(StringComparer.Ordinal);
+        var hostTypes = Types(launcher);
+        VerifyModule("CloudSave", "LauncherVI.CloudSaveProtocol");
+        VerifyModule("Workshop", "LauncherVI.WorkshopCompatibilityStore");
+        VerifyModule("Repository", "LauncherVI.Engine.LauncherPortRegistry");
+        VerifyModule("Multiplayer", "LauncherVI.MultiplayerListing");
+        Console.WriteLine("PASS four independent application modules");
+
+        static HashSet<string> Types(MetadataReader reader) => reader.TypeDefinitions.Select(reader.GetTypeDefinition)
+            .Where(t => !t.Namespace.IsNil)
+            .Select(t => reader.GetString(t.Namespace) + "." + reader.GetString(t.Name))
+            .ToHashSet(StringComparer.Ordinal);
+
+        void VerifyModule(string name, string contract)
+        {
+            string assembly = "LauncherVI." + name;
+            using var file = File.OpenRead(Path.Combine(Path.GetDirectoryName(path)!, assembly + ".dll"));
+            using var pe = new PEReader(file);
+            var module = pe.GetMetadataReader();
+            var types = Types(module);
+            if (!references.Contains(assembly) || module.GetString(module.GetAssemblyDefinition().Name) != assembly ||
+                !types.Contains(contract) || types.Overlaps(hostTypes) ||
+                module.AssemblyReferences.Any(h => module.GetString(module.GetAssemblyReference(h).Name)
+                    .StartsWith("LauncherVI", StringComparison.Ordinal)))
+                throw new InvalidDataException($"Invalid or duplicated business module {assembly}");
+        }
     }
 
     private static bool Forbidden(string call) =>

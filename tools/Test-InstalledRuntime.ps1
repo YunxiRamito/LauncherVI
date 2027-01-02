@@ -49,6 +49,7 @@ $sizeMB = [math]::Round(((Get-ChildItem $appDir -Recurse -File | Measure-Object 
 Write-Host ("Self-contained app payload size: {0:N1} MB" -f $sizeMB)
 if ($sizeMB -lt 80) { throw "Payload only $sizeMB MB - runtime appears missing." }
 . (Join-Path $PSScriptRoot 'LauncherPayload.ps1')
+& "$PSScriptRoot/Export-LauncherSymbols.ps1" -AppDirectory $appDir -ArchiveRoot "$publishRoot/private-symbols"
 $payload = Split-LauncherPayload -Root $appDir
 # This list is validated by Publish-Host above and is independent of the ZIP classifier.
 foreach ($line in [IO.File]::ReadAllLines((Join-Path $root 'bootstrap/LauncherVI.runtime-files'))) {
@@ -61,7 +62,7 @@ $runtime = Get-LauncherRuntimeIdentity -Root $appDir
 $reported = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $appDir 'Microsoft.ui.xaml.dll')).FileVersion
 Write-Host "PASS: released WinUI binary and 86 language resources match. Windows reports $(ConvertTo-LauncherRuntimeVersion $reported)."
 $zip = Join-Path $publishRoot "LauncherVI-$fileVersion.zip"
-$package = Write-LauncherAppOnlyZip -Payload $payload -Destination $zip
+$package = Write-LauncherAppOnlyZip -Payload $payload -Destination $zip -CanonicalizeWithDotnet $dotnet
 Assert-LauncherAppOnlyZip -Path $zip -Payload $payload -FontInventory $fonts
 Write-Host "PASS: $($package.Count) application files including $($fonts.files.Count) font and license resources. Excluded $($payload.Runtime.Count) runtime files."
 

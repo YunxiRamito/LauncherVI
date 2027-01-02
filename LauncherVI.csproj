@@ -61,6 +61,11 @@
     <Compile Remove="InfoHost/**/*.cs" />
     <Compile Remove="Updates/**/*.cs" />
     <Compile Remove="tools/**/*.cs" />
+    <!-- The libraries compile the original sources in place. Keep WinUI and account state in the host. -->
+    <Compile Remove="src/Assemblies/**/*.cs;src/Save/CloudSaveProtocol.cs" />
+    <Compile Remove="src/Engine/LauncherPortRegistry.cs;src/Engine/LauncherVersionNames.cs" />
+    <Compile Remove="src/Workshop/WorkshopCompatibility.cs;src/Workshop/WorkshopCompatibilityManifest.cs" />
+    <Compile Remove="src/Launch/MultiplayerServer.cs;src/Launch/MultiplayerDirectory.cs;src/Launch/MultiplayerMedia.cs;src/Launch/MultiplayerNotices.cs;src/Launch/MultiplayerEnvironment.cs;src/Launch/MultiplayerComponentHashes.cs" />
     <ApplicationDefinition Remove="InfoHost/App.xaml" />
     <Page Remove="InfoHost/**/*.xaml" />
     <Content Remove="assets/readme/**" />
@@ -134,6 +139,8 @@
                       GlobalPropertiesToRemove="PublishDir;SelfContained;WindowsAppSDKSelfContained;LauncherSelfContained" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools.WinUIAnalyzer" Version="0.8.0" PrivateAssets="all" />
     <ProjectReference Include="InfoHost/LauncherVI.InfoHost.csproj" ReferenceOutputAssembly="false" Private="false" GlobalPropertiesToRemove="PublishDir;RuntimeIdentifier;SelfContained;Platform" />
+    <ProjectReference Include="src/Assemblies/CloudSave/LauncherVI.CloudSave.csproj;src/Assemblies/Workshop/LauncherVI.Workshop.csproj;src/Assemblies/Repository/LauncherVI.Repository.csproj;src/Assemblies/Multiplayer/LauncherVI.Multiplayer.csproj"
+                      GlobalPropertiesToRemove="WindowsAppSDKSelfContained;LauncherSelfContained;PublishDir;RuntimeIdentifier;SelfContained;Platform;Version;FileVersion;AssemblyVersion;InformationalVersion" />
     <ProjectReference Include="Updates/LauncherVI.Updates.csproj" />
     <ProjectReference Include="Updates/UpdateHelper/UpdateHelper.csproj" ReferenceOutputAssembly="false" Private="false" />
   </ItemGroup>
