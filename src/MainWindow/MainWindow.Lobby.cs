@@ -206,9 +206,15 @@ public sealed partial class MainWindow
         }
         StopLobbyVideo();
         _ = _modules.Theme.CancelOwnedAsync("lobby.replace", ref _lobbyArt);
+        // A directory refresh replaces the listing even when the verified cover is unchanged.
+        bool keepCover = !_highContrast && !_network.ManualOffline && LobbyCover.Source is not null &&
+            listing is { CoverHash: { Length: 64 } hash, CoverUri: { } uri } &&
+            _lobbyListing is { } previous && previous.Id == listing.Id &&
+            previous.CoverHash == hash && previous.CoverUri == uri;
         _lobbyListing = listing;
         _lobbyPresentation = listing?.Presentation ?? new();
-        ClearLobbyCover();
+        if (keepCover) CropLobbyPhoto();
+        else ClearLobbyCover();
         LobbyServerIcon.Source = null;
         ShowLobbyIcon();
         _lobbyTransition?.Stop();
@@ -222,7 +228,7 @@ public sealed partial class MainWindow
         var source = _lobbyArt = CancellationTokenSource.CreateLinkedTokenSource(_multiplayer.PageToken,
             _modules.Theme.Token, _network.NetworkToken);
         var token = source.Token;
-        if (listing.CoverUri is not null) Fetch(false);
+        if (!keepCover && listing.CoverUri is not null) Fetch(false);
         if (listing.IconUri is not null) Fetch(true);
         SyncLobbyVideo();
 
