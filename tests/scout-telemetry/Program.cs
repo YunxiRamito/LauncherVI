@@ -18,6 +18,79 @@ void Check(bool value, string label)
     checks++;
 }
 
+// The native wrapper stops piping game output. Replay the real Darner
+// session::figures format through a shared file without a GPU or elevation.
+string darnerRoot = Path.Combine(Path.GetTempPath(), "scout-darner-" + Guid.NewGuid().ToString("N"));
+string darnerLogs = Directory.CreateDirectory(Path.Combine(darnerRoot, "logs")).FullName;
+try
+{
+    const string stem = "darner-play-20261230-131314-123";
+    string log = Path.Combine(darnerLogs, stem + "-native.log");
+    var start = DateTimeOffset.UtcNow.AddSeconds(-1);
+    string Rate(int seconds, int fps = 20, int draws = 5123) =>
+        $"{start.AddSeconds(seconds).UtcDateTime:O}  INFO darner_gpu::host: {fps}.0 fps, 50.0 ms/frame, {draws} draws/frame\n";
+    string Timing(int seconds) =>
+        $"{start.AddSeconds(seconds).UtcDateTime:O}  INFO darner_gpu::host: times between presents over 100 frames: shortest 20.0 ms, median 20.0, 95th percentile 20.0, 99th 80.0, longest 300.0\n";
+    string announcement = "log            " + Path.Combine(darnerLogs, stem + ".log");
+    File.WriteAllText(log, Rate(1, 95));
+    var native = new FallbackFpsCollector();
+    native.ObserveText(announcement);
+    native.BindDarnerNative(123, darnerRoot);
+    native.AttachActivityGate(() => true);
+    using var tail = native.Darner!;
+    void Poll(int second, long epoch = 1, bool active = true) =>
+        tail.Poll(darnerRoot, start, start.AddSeconds(second), active, (234, epoch), default);
+    Poll(0);
+    native.ObserveText("darner 399 fps");
+    File.AppendAllText(log, Rate(5, 99, 1));
+    Poll(5);
+    Check(native.EnteredWorld == false && native.Evidence == FrameEvidence.Filtered,
+        "Darner excludes wrapper title, startup history and menu frames");
+    File.AppendAllText(log, Rate(10, 99));
+    Poll(10, active: false);
+    File.AppendAllText(log, Rate(15, 99));
+    Poll(15, epoch: 2);
+    Check(native.IsConfirmedInWorld && native.TryFinalize() == null, "Darner foreground transition cannot bridge inactivity");
+    File.AppendAllText(log, Rate(20, 99).Replace("darner_gpu::host", "unrelated") +
+        "30.0 fps, 33.3 ms a frame, the longest 70.0 ms; 90 fps with generated ones\n" +
+        Rate(20, 20)[..18]);
+    Poll(20, epoch: 2);
+    Check(native.Evidence == FrameEvidence.Filtered && tail.Generated, "Darner excludes unrelated and generated figures");
+    File.AppendAllText(log, Rate(20)[18..]);
+    Poll(21, epoch: 2);
+    for (int second = 25; second <= 55; second += 5)
+    {
+        File.AppendAllText(log, Timing(second) + Rate(second) + Rate(second, 98));
+        Poll(second, epoch: 2);
+    }
+    var result = native.TryFinalize();
+    Check(result is { AvgFps: 20, Low1Fps: 12.5, ValidFrames: 8, Segments.DurationSec: 35 },
+        "native log produces 35 seconds of eligible original FPS, paired 99th and no duplicate samples");
+    Check(DarnerFrameLog.PreferNative(new BenchmarkFrameStats(20, 10, null, 90), result)
+        && DarnerFrameLog.PreferNative(new BenchmarkFrameStats(20, 10, null, 90, Segments: new(29, null, null)), result)
+        && !DarnerFrameLog.PreferNative(result, result) && !DarnerFrameLog.PreferNative(result, null),
+        "a partial ETW trace cannot displace a complete Darner session");
+    File.AppendAllText(log, Rate(60, 88));
+    tail.Poll(darnerRoot, start, start.AddSeconds(60), true, (234, 2), new CancellationToken(true));
+    tail.Dispose();
+    Poll(60, epoch: 2);
+    Check(native.TryFinalize() == result, "cancelled and closed Darner runs cannot take later readings");
+
+    var other = new FallbackFpsCollector();
+    other.BindDarnerNative(124, darnerRoot);
+    other.AttachActivityGate(() => true);
+    using var wrong = other.Darner!;
+    other.ObserveText(announcement);
+    wrong.Poll(darnerRoot, start, start, true, (234, 1), default);
+    File.AppendAllText(log, Rate(5));
+    wrong.Poll(darnerRoot, start, start.AddSeconds(5), true, (234, 1), default);
+    Check(other.Evidence == FrameEvidence.None, "same folder, other wrapper PID is ignored");
+}
+finally
+{
+    Directory.Delete(darnerRoot, recursive: true);
+}
+
 var sample = new FallbackFpsCollector();
 Check(sample.DetectedVramStreamPressure == null && sample.EnteredWorld == null, "unsupported fields stay unknown");
 sample.ObserveText("streamed memory: unknown refusals");

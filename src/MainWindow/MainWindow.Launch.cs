@@ -514,7 +514,13 @@ public sealed partial class MainWindow
                         gpu, sampling: owner, benchmarkFpsObserver: fps, exitedBeforeWindow: early,
                         runVersion: run.Version, runContract: contractVersion, runPortDir: run.PortDirectory,
                         recoveryCapture: capture, cloud: cloud, pairedScout: pairedScout, multiplayer: multiplayer is not null),
-                    () => _text.Language switch
+                    () => repo.Equals("TrustNo1/Darner", StringComparison.OrdinalIgnoreCase) ? _text.Language switch
+                    {
+                        "en" => "Could not detect the native Darner game process. Check Darner’s startup log and try again.",
+                        "ja" => "Darner のネイティブゲームプロセスを検出できません。Darner の起動ログを確認してから再試行してください。",
+                        "zh-TW" or "zh-Hant" => "未偵測到 Darner 原生遊戲程序。請檢查 Darner 的啟動記錄後再試。",
+                        _ => "未检测到 Darner 原生游戏进程。请检查 Darner 的启动日志后重试。"
+                    } : _text.Language switch
                     {
                         "en" => "No game window was detected. Check Nerr's preparation log before retrying.",
                         "ja" => "ゲーム画面を確認できません。Nerr の準備ログを確認してから再試行してください。",

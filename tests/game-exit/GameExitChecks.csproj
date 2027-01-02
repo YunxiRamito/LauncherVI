@@ -11,12 +11,14 @@
     <Compile Include="../../src/Plugins/PluginLaunchHandoff.cs" />
     <Compile Include="../../src/Core/*.cs" />
     <Compile Include="../../src/Engine/LauncherProcess.cs" />
+    <Compile Include="../../src/Engine/LauncherVersionNames.cs" />
     <Compile Include="../../src/Engine/LauncherContractPlans.cs" />
     <Compile Include="../../src/Engine/LauncherLarpLaunch.cs" />
     <Compile Include="../../src/Engine/LaunchExitPolicy.cs" />
     <Compile Include="../../src/Launch/GameExitFlow.cs" />
     <Compile Include="../../src/Launch/GameExitCompletion.cs" />
     <Compile Include="../../src/Launch/GameProcessHandoff.cs" />
+    <Compile Include="../../src/Launch/DarnerNative.cs" />
     <Compile Include="../../src/Launch/GameOutput.cs" />
     <Compile Include="../../src/Launch/GameRunSampling.cs" />
     <Compile Include="../../src/Launch/GameExitObservation.cs" />

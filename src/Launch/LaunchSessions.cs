@@ -182,20 +182,37 @@ internal sealed class LaunchSessions(TimeProvider clock, Action<LaunchSessionInf
             else target.Dispose();
         }
 
-        // Nerr remains the stop target until a verified child takes over.
+        // A wrapper remains the stop target until a verified child takes over.
         internal void AttachWrapper(Process process)
         {
             Process = process;
             owner._live.Add(this);
         }
 
-        internal void AttachGame(Process game, int pid, bool deferStarted = false)
+        // Darner still writes to the inherited pipes while it watches startup.
+        // Keep the original reader alive without giving it a second exit watcher.
+        private Process? _outputOwner;
+
+        internal void ReplaceWrapper(Process replacement)
+        {
+            var wrapper = Process!;
+            owner.Stops.Clear(wrapper);
+            if (_outputOwner is null) _outputOwner = wrapper;
+            else Release(wrapper);
+            Process = replacement;
+        }
+
+        internal void AttachGame(Process game, int pid, bool deferStarted = false, bool keepWrapperOutput = false)
         {
             if (_start.HasValue && ReferenceEquals(Process, game)) return;
             if (Process is { } wrapper)
             {
                 owner.Stops.Clear(wrapper);
-                Release(wrapper);
+                if (!ReferenceEquals(wrapper, game))
+                {
+                    if (keepWrapperOutput && _outputOwner is null) _outputOwner = wrapper;
+                    else Release(wrapper);
+                }
                 Forced = false;
             }
             else
@@ -276,7 +293,12 @@ internal sealed class LaunchSessions(TimeProvider clock, Action<LaunchSessionInf
             owner.Game.Ended(process);
             try
             {
-                try { Release(process); }
+                try
+                {
+                    Release(process);
+                    _outputOwner?.Dispose();
+                    _outputOwner = null;
+                }
                 catch (Exception error) when (report != null) { report("game.dispose", error); }
             }
             finally
