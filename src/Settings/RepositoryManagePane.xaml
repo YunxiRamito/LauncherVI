@@ -829,6 +829,8 @@
                                 TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
                             <TextBlock x:Name="InstalledSummary" FontSize="12" Foreground="{StaticResource RepoMutedBrush}" TextWrapping="Wrap" />
                             <StackPanel x:Name="ComponentChoices" Spacing="6" />
+                            <StackPanel x:Name="ComponentInventory" Spacing="6" Visibility="Collapsed"
+                                AutomationProperties.AutomationId="RepositoryComponentInventory" />
                             <ContentControl x:Name="ModChoices" HorizontalContentAlignment="Stretch" IsTabStop="False" />
                         </StackPanel>
 

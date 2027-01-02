@@ -9,7 +9,7 @@ internal sealed class OptionalExtraBatch(LauncherUpdateCoordinator coordinator, 
     VersionContractContext context)
 {
     internal DeploymentMods? Mods { get; private set; }
-    internal List<string> Installed { get; } = [];
+    internal List<RepositoryExtra> Installed { get; } = [];
 
     internal async Task<List<PendingRepositoryExtra>> ScanAsync(LauncherSettings settings,
         IReadOnlyDictionary<string, string> resolved, InstalledBuild? build, LauncherJob? job, CancellationToken token,
@@ -53,7 +53,7 @@ internal sealed class OptionalExtraBatch(LauncherUpdateCoordinator coordinator, 
             if (await RepositoryExtras.IsOptionalInstalledForLaunchAsync(state, target, extra, installed.PortDir, token))
             {
                 job?.Log($"可选文件 {extra.Id}：已就绪（{target}）", "debug");
-                if (!extra.IsMod) Installed.Add(Localized(extra.Titles, extra.Id));
+                if (!extra.IsMod) Installed.Add(extra);
                 if (!isSeedExtra && extra.Source is not { Files.Count: > 0 }
                     && !RepositoryExtras.IsSettledState(state, target, extra.Marker))
                     detectedDone.Add((extra.Id, RepositoryExtras.DoneState));
@@ -125,7 +125,7 @@ internal sealed class OptionalExtraBatch(LauncherUpdateCoordinator coordinator, 
     }
 
     /// <summary>四语文案：按当前语言，退回简中，再退回给定兜底。</summary>
-    private string Localized(IReadOnlyDictionary<string, string> map, string fallback)
+    internal string Localized(IReadOnlyDictionary<string, string> map, string fallback)
     {
         foreach (string key in new[] { text.Language, "zh-CN", "en", "ja", "zh-Hant", "zh-TW" })
         {

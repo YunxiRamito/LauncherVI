@@ -29,7 +29,9 @@ internal sealed class RepositoryConfiguration(InstalledBuild target, RepositoryV
     private LaunchExtraChoices _scope = null!;
     internal IReadOnlyList<PendingRepositoryExtra> Items { get; private set; } = [];
     internal IReadOnlyCollection<string> CheckedIds { get; private set; } = [];
-    internal IReadOnlyList<string> Installed(bool mods) => mods ? _batch.Mods?.InstalledTitles ?? [] : _batch.Installed;
+    internal IReadOnlyList<string> InstalledMods => _batch.Mods?.InstalledTitles ?? [];
+    internal sealed record ComponentStatus(string Id, string Title, string Description, string? RequiredStatus);
+    internal IReadOnlyList<ComponentStatus> Components { get; private set; } = [];
     internal bool CatalogAvailable => _batch.Mods?.CatalogAvailable == true;
 
     internal async Task<bool> LoadAsync(CancellationToken token)
@@ -50,6 +52,21 @@ internal sealed class RepositoryConfiguration(InstalledBuild target, RepositoryV
         Items = await _batch.ScanAsync(_owner, resolved, target, null, token, () => !IsStale);
         token.ThrowIfCancellationRequested();
         if (IsStale) return false;
+        // Deployed and required components are read-only. Keep them out of the
+        // picker, remembered choices and installation queue, even on an empty build.
+        ComponentStatus Describe(RepositoryExtra item, string? status = null) =>
+            new(item.Id, _batch.Localized(item.Titles, item.Id), _batch.Localized(item.Bodies, ""), status);
+        var components = _batch.Installed.Select(item => Describe(item)).ToList();
+        foreach (var item in version.Extras.Where(e => e.Required))
+        {
+            var path = LauncherVersionContract.Expand(item.Target, context);
+            var check = await RepositoryExtras.CheckRequiredFilesAsync(item, path, token, _port.PortDir);
+            token.ThrowIfCancellationRequested();
+            if (IsStale) return false;
+            components.Add(Describe(item, text.Get(check.Installed ? "repoCheckExtrasVerified"
+                : check.IntegrityFailure ? "repoCheckExtrasFailed" : "repoCheckExtrasMissing")));
+        }
+        Components = components;
         CheckedIds = _scope.Restore(_owner, target.Repo, Items, text.Language) ?? [];
         return true;
     }

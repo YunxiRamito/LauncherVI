@@ -26,7 +26,7 @@ public sealed partial class RepositoryManagePane
 
     private void LocalizeConfig()
     {
-        ComponentsTab.Text = _loc("extraSectionComponentsTitle");
+        ComponentsTab.Text = _loc("modsExtrasTitle");
         ModsTab.Text = _loc("extraSectionModsTitle");
         MaintenanceTab.Text = _loc("repoConfigMaintenance");
         ReviewPrevious.Content = _loc("repoConfigReviewPrevious");
@@ -53,6 +53,7 @@ public sealed partial class RepositoryManagePane
         _feedback = "";
         ModChoices.Content = null;
         ComponentChoices.Children.Clear();
+        ComponentInventory.Children.Clear();
         _checks.Clear();
     }
 
@@ -210,6 +211,49 @@ public sealed partial class RepositoryManagePane
         RenderConfig();
     }
 
+    private TextBlock ComponentHeading(string title, int count) => new()
+    {
+        Text = $"{title} ({count})", FontSize = 14, FontWeight = FontWeights.SemiBold,
+        Foreground = _textBrush, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 2),
+    };
+
+    private void ShowComponentInventory(RepositoryConfiguration config)
+    {
+        ComponentInventory.ChildrenTransitions = _reduceMotion || IsHighContrast() ? null
+            : new TransitionCollection { new AddDeleteThemeTransition(), new RepositionThemeTransition() };
+        foreach (var group in config.Components.GroupBy(item => item.RequiredStatus != null))
+        {
+            string heading = _loc(group.Key ? "requiredExtraTitle" : "repoManageStatusInstalled");
+            ComponentInventory.Children.Add(ComponentHeading(heading, group.Count()));
+            foreach (var item in group)
+            {
+                var detail = new StackPanel { Spacing = 3 };
+                detail.Children.Add(new TextBlock
+                {
+                    Text = item.Title, FontSize = 14, FontWeight = FontWeights.SemiBold,
+                    Foreground = _textBrush, TextWrapping = TextWrapping.Wrap,
+                });
+                if (item.Description.Length > 0) detail.Children.Add(new TextBlock
+                {
+                    Text = item.Description, FontSize = 12, Foreground = _mutedBrush, TextWrapping = TextWrapping.Wrap,
+                });
+                if (item.RequiredStatus != null) detail.Children.Add(new TextBlock
+                {
+                    Text = item.RequiredStatus, FontSize = 12, Foreground = _textBrush, TextWrapping = TextWrapping.Wrap,
+                });
+                var row = new Border
+                {
+                    Child = detail, MinHeight = 48, Padding = new Thickness(16, 12, 16, 12),
+                    Background = _rowNormalBrush, BorderBrush = _lineBrush,
+                    BorderThickness = new Thickness(1), CornerRadius = FieldCorner,
+                };
+                AutomationProperties.SetAutomationId(row, (group.Key ? "RepositoryRequired_" : "RepositoryInstalled_") + item.Id);
+                AutomationProperties.SetName(row, $"{item.Title} · {item.RequiredStatus ?? heading}");
+                ComponentInventory.Children.Add(row);
+            }
+        }
+    }
+
     private async Task LoadConfigAsync(InstalledBuild target, RepositoryVersion contract)
     {
         using var request = new CancellationTokenSource();
@@ -222,7 +266,10 @@ public sealed partial class RepositoryManagePane
             if (!ready) { _feedback = _loc("repoConfigUnavailable"); return; }
             var theme = LauncherDialogTheme.FromBrushes(_cardBrush, _lineBrush, _textBrush, _textBrush,
                 _mutedBrush, _accentBrush, _rounded);
-            foreach (var item in config.Items.Where(i => !i.Extra.IsMod))
+            var pending = config.Items.Where(i => !i.Extra.IsMod).ToArray();
+            if (pending.Length > 0)
+                ComponentChoices.Children.Add(ComponentHeading(_loc("extraSectionComponentsTitle"), pending.Length));
+            foreach (var item in pending)
             {
                 var detail = new StackPanel { Spacing = 3 };
                 detail.Children.Add(new TextBlock
@@ -249,6 +296,7 @@ public sealed partial class RepositoryManagePane
                     BorderBrush = _lineBrush, BorderThickness = new Thickness(1), CornerRadius = FieldCorner,
                 });
             }
+            ShowComponentInventory(config);
             var mods = config.Items.Where(i => i.Extra.IsMod).ToArray();
             if (mods.Length > 0) ModChoices.Content = new ExtraGallery(mods, _launcherText!, theme, config.CheckedIds, UpdateSelectionSummary);
             LauncherCornerStyle.Sweep(ConfigPanel, _rounded);
@@ -289,13 +337,15 @@ public sealed partial class RepositoryManagePane
         ConfigCommands.Visibility = Sections.SelectedIndex != 2 && _config?.Items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         ComponentChoices.Visibility = !mods && any ? Visibility.Visible : Visibility.Collapsed;
         ModChoices.Visibility = mods && any ? Visibility.Visible : Visibility.Collapsed;
-        var installed = _config?.Installed(mods) ?? [];
+        bool inventory = !mods && _config?.Components.Count > 0;
+        ComponentInventory.Visibility = inventory ? Visibility.Visible : Visibility.Collapsed;
+        var installed = mods ? _config?.InstalledMods ?? [] : [];
         InstalledSummary.Visibility = installed.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         InstalledSummary.Text = _loc("repoManageStatusInstalled") + " · " + string.Join(" · ", installed);
         ConfigStatus.Text = _feedback.Length > 0 ? _feedback : loading ? _loc("repoConfigLoading")
             : _config == null ? _loc("repoConfigUnavailable")
             : mods && !_config.CatalogAvailable ? _loc("repoConfigOffline")
-            : any ? "" : _loc("repoConfigEmpty");
+            : any || inventory || installed.Count > 0 ? "" : _loc("repoConfigEmpty");
         ConfigStatus.Visibility = ConfigStatus.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         SyncPreferences();
         foreach (var (box, _) in _checks) box.IsEnabled = !applying;
