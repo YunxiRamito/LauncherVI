@@ -317,9 +317,24 @@ internal sealed partial record ModMenu(string Id, ModMenu.Field[] Fields)
         return field with { Align = align, Source = source, Shape = shape, Size = size };
     }
 
-    private static Field[] ParseFields(JsonElement fields, HashSet<string> keys, string? parent = null)
+    private sealed class FieldLimits
     {
-        if (fields.GetArrayLength() == 0 || fields.GetArrayLength() > 24 - keys.Count) throw new JsonException();
+        private readonly HashSet<string> _keys = new(StringComparer.OrdinalIgnoreCase);
+        private int _groups;
+
+        internal void Add(string key, string type)
+        {
+            if (!ValidKey(key) || !_keys.Add(key)) throw new JsonException();
+            // Each group needs at least one child, so the former 24-node limit
+            // allowed at most 12 groups. Keep that bound across all pages.
+            if (type == "group") _groups++;
+            if (_groups > 12 || _keys.Count - _groups > 24) throw new JsonException();
+        }
+    }
+
+    private static Field[] ParseFields(JsonElement fields, FieldLimits limits, string? parent = null)
+    {
+        if (fields.GetArrayLength() is < 1 or > 24) throw new JsonException();
         var result = new List<Field>();
         // Layout coordinates are local to the page or group. Keys are global across the whole menu.
         var occupied = new HashSet<(int Row, int Column)>();
@@ -328,7 +343,7 @@ internal sealed partial record ModMenu(string Id, ModMenu.Field[] Fields)
             string type = node.GetProperty("type").GetString() ?? throw new JsonException();
             CheckProperties(node, type);
             string key = node.GetProperty("key").GetString() ?? throw new JsonException();
-            if (!ValidKey(key) || !keys.Add(key) || keys.Count > 24) throw new JsonException();
+            limits.Add(key, type);
             var layout = ParseLayout(node, result.Count + 1);
             var condition = ParseCondition(node);
             for (int col = layout.Column; col < layout.Column + layout.Span; ++col)
@@ -351,7 +366,7 @@ internal sealed partial record ModMenu(string Id, ModMenu.Field[] Fields)
                 if (parent == "group" || (type == "submenu" && parent != null)) throw new JsonException();
                 result.Add(new Field(key, type, label, default,
                     Expanded: node.TryGetProperty("expanded", out var expanded) && expanded.GetBoolean(),
-                    Fields: ParseFields(node.GetProperty("fields"), keys, type))
+                    Fields: ParseFields(node.GetProperty("fields"), limits, type))
                     { Layout = layout, VisibleWhen = condition });
                 continue;
             }

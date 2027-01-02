@@ -49,7 +49,7 @@ internal sealed partial record ModMenu
     {
         CheckProperties(root);
         if (root.GetProperty("schema").GetInt32() != 1) throw new JsonException();
-        var fields = ParseFields(root.GetProperty("fields"), new(StringComparer.OrdinalIgnoreCase));
+        var fields = ParseFields(root.GetProperty("fields"), new FieldLimits());
         ValidateConditions(fields);
         ValidateScripts(fields);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

@@ -888,6 +888,9 @@
     "id": "community.no-honor",
     "version": "1.1.0",
     "sha256": "1acc221315b96fed3eee5e830a97912642e180faa8767e16477f96500d09d170",
+    "compatibleReleases": {
+      "1.1.1": "5eda8980e60c35a0849c46e3dfd80cb974610393dd7466d3ed2d935858367b93"
+    },
     "anchor": "no_honor.luau",
     "scriptStorage": true,
     "menu": {

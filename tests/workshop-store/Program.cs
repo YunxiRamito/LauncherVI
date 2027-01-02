@@ -827,17 +827,32 @@ try
             }
         });
 
-        Check("Mod menu counts groups toward the limit and rejects empty or nested groups", () =>
+        Check("Mod menu counts groups separately while bounding fields, rows and global keys", () =>
         {
             string Group(string key, string children) =>
                 $$"""{"key":"{{key}}","type":"group","label":{"en":"Group"},"fields":[{{children}}]}""";
-            string Children(int count) => string.Join(",", Enumerable.Range(0, count).Select(i =>
+            string Children(int count, int offset = 0) => string.Join(",", Enumerable.Range(offset, count).Select(i =>
                 $$"""{"key":"toggle{{i}}","type":"toggle","label":{"en":"Show"},"default":false}"""));
-            ModMenu? ResolveGroup(string members) => ModMenu.Resolve([InstallMenu("demo.size", "12",
-                """{"schema":1,"fields":[""" + Group("outer", members) + "]}")]);
-            Assert(ResolveGroup(Children(23))?.Inputs.Count() == 23, "24 items including the group should be allowed");
-            Assert(ResolveGroup(Children(24)) is null, "25 items including the group");
-            Assert(ResolveGroup("") is null && ResolveGroup(Group("inner", Children(1))) is null, "empty or nested group");
+            string Groups(int count, int width) => string.Join(",", Enumerable.Range(0, count).Select(i =>
+                Group($"group{i}", Children(width, i * width))));
+            ModMenu? Parse(string fields) => ModMenu.Resolve([InstallMenu("demo.size", "12",
+                """{"schema":1,"fields":[""" + fields + "]}")]);
+
+            // Police Ecology Optimize 1.57 has five groups with twenty inputs in total.
+            var menu = Parse(Groups(5, 4)) ?? throw new InvalidDataException("grouped menu was hidden");
+            var values = Defaults(menu);
+            Assert(menu.Fields.Length == 5 && values.Count == 20, "groups consumed input slots");
+            values["toggle19"] = JsonSerializer.SerializeToElement(true);
+            menu.Save(values);
+            Assert(menu.Read()["toggle19"].GetBoolean(), "last grouped field did not round-trip");
+            Assert(Parse(Groups(12, 2))?.Inputs.Count() == 24, "12 groups and 24 fields");
+            Assert(Parse(Groups(13, 1)) is null, "13 groups");
+            Assert(Parse(Groups(5, 5)) is null, "25 fields across groups");
+            Assert(Parse(Group("outer", Children(24)))?.Inputs.Count() == 24, "24 fields in one group");
+            Assert(Parse(Group("outer", Children(25))) is null, "25 rows in one group");
+            Assert(Parse(Group("outer", "")) is null && Parse(Group("outer", Group("inner", Children(1)))) is null,
+                "empty or nested group");
+            Assert(Parse(Groups(5, 4).Replace("toggle19", "GROUP0")) is null, "group and input share a key");
         });
 
         Check("Mod menu layout author example saves every default as a flat setting", () =>
@@ -926,9 +941,9 @@ try
                 $$"""{"key":"flag{{i}}","type":"toggle","label":{"en":"Flag"},"default":false}"""));
             ModMenu? Parse(string fields) => ModMenu.Resolve([InstallMenu("demo.pages", "16",
                 """{"schema":1,"fields":[""" + fields + "]}")]);
-            string options = Container("group", "options", Toggles(22));
-            Assert(Parse(Page(options))?.Inputs.Count() == 22, "24 items including page and group should be allowed");
-            Assert(Parse(Page(Container("group", "options", Toggles(23)))) is null, "25 items across three levels");
+            string options = Container("group", "options", Toggles(23));
+            Assert(Parse(Page(options))?.Inputs.Count() == 23, "24 items including page, plus a group");
+            Assert(Parse(Page(Container("group", "options", Toggles(24)))) is null, "25 items across three levels");
             Assert(Parse(Page(options) + "," + Toggles(1).Replace("flag0", "last")) is null, "25th item after a page");
             foreach (string invalid in new[] {
                 Page(""), Page(Toggles(1), "\"expanded\":false,"), Page(Toggles(1), "\"default\":null,"),

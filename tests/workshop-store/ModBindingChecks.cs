@@ -129,6 +129,31 @@ internal static class ModBindingChecks
         menu.Save(values);
         Require(File.ReadAllText(store) == """{"enabled":false}""", "script initialize");
 
+        // The reviewed flat script keeps one Boolean in the VISE script's own storage.
+        var honor111 = Install(honor.Id, "honor-111", "bin/vise/scripts/no_honor.luau");
+        honor111.Version = "1.1.1";
+        Require(ModMenu.Resolve([honor111]) == null, "No Honor accepted the previous digest under a new version");
+        honor111.Sha256 = "5eda8980e60c35a0849c46e3dfd80cb974610393dd7466d3ed2d935858367b93";
+        var currentHonor = ModMenu.ResolveRows([honor111]);
+        Require(currentHonor.ContainsKey(honor111), "No Honor 1.1.1 missing its reviewed menu");
+        var honorMenu = currentHonor[honor111];
+        string honorStore = Path.Combine(honor111.InstalledPath, "bin/vise/scripts/.data/no_honor.json");
+        var toggle = honorMenu.Inputs.Single();
+        Require(toggle is { Key: "enabled", Type: "toggle" } && toggle.Default.GetBoolean() &&
+            !Values(honorMenu)["enabled"].GetBoolean() && !File.Exists(honorStore),
+            "No Honor inherits the 1.1.0 shared preference without creating script storage");
+        Put(honorStore, """{"enabled":false,"other":42}""");
+        var honorValues = Values(honorMenu);
+        Require(!honorValues["enabled"].GetBoolean(), "No Honor prior user preference");
+        honorValues["enabled"] = JsonSerializer.SerializeToElement(true);
+        honorMenu.Save(honorValues);
+        using (var saved = JsonDocument.Parse(File.ReadAllBytes(honorStore)))
+            Require(saved.RootElement.GetProperty("enabled").GetBoolean() &&
+                saved.RootElement.GetProperty("other").GetInt32() == 42, "No Honor JSON write or unrelated key");
+        honor111.Version = "1.1.2";
+        Require(!ModMenu.ResolveRows([honor, honor111]).ContainsKey(honor111),
+            "No Honor projected a reviewed menu onto an unknown version");
+
         // The six player configs were created after installation and are absent from the package manifests.
         honor.InstallLayout = LauncherWorkshopCatalogParser.LayoutVisePlugins;
         honor.Dependencies = [LauncherWorkshopCatalogParser.ViseRuntimeId];
