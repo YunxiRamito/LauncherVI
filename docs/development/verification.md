@@ -218,7 +218,7 @@ try {
 
 ### 首页弹幕重新启用
 
-在 Windows 桌面会话中将 `GTAVI_TMP` 指向独立临时目录，使用带故障注入的 Debug 构建。测试使用独立进程管道、临时设置及离线弹幕数据。`-SignedIn` 使用模拟账号。
+在 Windows 桌面会话中将 `GTAVI_TMP` 指向独立临时目录，使用带故障注入的 Debug 构建。测试使用临时设置及离线弹幕数据。默认以访客身份运行，加 `-SignedIn` 使用模拟账号。
 
 ```powershell
 dotnet build LauncherVI.csproj -c Debug -p:Platform=x64 -p:LauncherModuleFaultTests=true -warnaserror
@@ -227,7 +227,11 @@ $bin = 'bin/x64/Debug/net8.0-windows10.0.22621.0'
 & ./tests/module-isolation/verify-startup.ps1 -Bin $bin -DanmakuReload -SignedIn
 ```
 
-测试通过「小组件」开关重新加载弹幕，检查首帧、发送按钮和分隔线。首次启动超时应只重试一次，连续失败后应允许手动开启。运行中卡死或用户在启动中关闭时，均不得自动重启。结束时核对故障进程已退出。
+检查首页弹幕按钮与头像同排、分隔线可见，点击按钮能打开并收起输入框。通过「设置 → 小组件」连续关闭和开启两轮。关闭时旧按钮、浮层和分隔线应一起消失，重新开启后按钮在设置面板背后不可点击，返回首页后只有一个浮层且新按钮可用。
+
+挂载时查看 `[widgets] 已挂载内置弹幕`。回放完成后检查 `[modules] Danmaku reload passed` 和脚本退出码。弹幕在主进程运行，测试目录不应出现 `danmaku-worker` 标记。
+
+可选的 CPU 对照只用于本地诊断。在单次测试进程中设置环境变量 `LAUNCHER_VI_PROBE_BADGE_CPU=1` 再执行上述模拟账号回放。等窗口稳定后，观察同一枚模拟身份徽章静止、播放动画、恢复静止三个阶段的 `Badge CPU` 日志。每段采样 5.5 秒，`cores` 为进程 CPU 时间除以实际经过时间。除以逻辑处理器数再乘 100 可折算为整机百分比。后台编译或窗口变动会影响对照，重复测试时保持窗口和环境一致。
 
 ### 热更新包与回滚
 

@@ -75,6 +75,10 @@ public sealed partial class MainWindow
                 UpdateLayoutWidth(ScaledContent.Width);
             SyncOverlayGeometry();
         }
+        HomeDanmakuHost.SizeChanged += HostResized;
+        lifetime.OnClose("danmaku.resize", () => HomeDanmakuHost.SizeChanged -= HostResized);
+        HomeDanmakuHost.KeyDown += PluginOverlayHost_KeyDown;
+        lifetime.OnClose("danmaku.key", () => HomeDanmakuHost.KeyDown -= PluginOverlayHost_KeyDown);
         PluginOverlayHost.SizeChanged += HostResized;
         lifetime.OnClose("overlay.resize", () => PluginOverlayHost.SizeChanged -= HostResized);
         XamlRoot? observed = null;
@@ -177,7 +181,8 @@ public sealed partial class MainWindow
                 _overlayMounts.Add(mounted);
         }
 
-        PluginOverlayHost.Visibility = _overlayMounts.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        PluginOverlayHost.Visibility = _overlayMounts.Any(m => !m.Plugin.IsDanmakuWidget) ? Visibility.Visible : Visibility.Collapsed;
+        HomeDanmakuHost.Visibility = DanmakuButtonHost.Content is Button ? Visibility.Visible : Visibility.Collapsed;
         UpdateLayoutWidth(ScaledContent.Width);
         SyncOverlayGeometry();
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, SyncOverlayGeometry);
@@ -198,15 +203,7 @@ public sealed partial class MainWindow
         {
             var style = new PluginWorker.WidgetStyle(ActiveSkinPack?.Skin?.Appearance is not null,
                 _skinPolicy.Radius, EffectiveWidgetStyle, new());
-            if (mount.Plugin.Worker is { } worker)
-            {
-                foreach (var (key, color) in ((IPluginHostBridge)this).SnapshotTheme().Palette)
-                    style.Colors[key] = color;
-                style.Colors["AccentBrush"] = _danmakuAccent.Color;
-                style.Colors["AccentLabelBrush"] = _danmakuLabel.Color;
-                worker.UpdateDanmaku(style);
-            }
-            else style.Apply(mount.Element);
+            style.Apply(mount.Element);
         }
         catch (Exception error)
         {
@@ -289,11 +286,19 @@ public sealed partial class MainWindow
             if (element is null)
             {
                 context.Detach();
+                if (plugin.IsDanmakuWidget) _pluginHost.DanmakuMountFailed(plugin);
                 return null;
             }
 
             mount.Element = element;
             SyncDanmakuWidgetStyle(mount);
+            if (plugin.OverlayProvider is LauncherV.Danmaku.DanmakuComponent component)
+            {
+                DanmakuButtonHost.Content = component.ToggleButton ?? throw new InvalidOperationException("Missing danmaku button");
+                HomeDanmakuHost.Children.Add(element);
+                LauncherLog.Write("widgets", "已挂载内置弹幕");
+                return mount;
+            }
             PluginOverlayHost.Children.Add(element);
             LauncherLog.Write("plugins", $"已挂载插件浮层：{plugin.Manifest.Id}");
             return mount;
@@ -301,12 +306,13 @@ public sealed partial class MainWindow
         catch (Exception error)
         {
             mount.Context?.Detach();
+            if (plugin.IsDanmakuWidget) _pluginHost.DanmakuMountFailed(plugin);
             // 浮层建不起来只是少一层画面，不能把主页带走。
             LauncherLog.Write("plugins", $"{plugin.Manifest.Id} 浮层构建失败：{error}");
             try
             {
                 if (mount.Element is not null)
-                    PluginOverlayHost.Children.Remove(mount.Element);
+                    RemoveOverlayElement(mount);
             }
             catch (Exception detachError) when (detachError is InvalidOperationException or ArgumentException)
             {
@@ -316,13 +322,22 @@ public sealed partial class MainWindow
         }
     }
 
+    private void RemoveOverlayElement(OverlayMount mount)
+    {
+        if (mount.Plugin.IsDanmakuWidget)
+        {
+            DanmakuButtonHost.Content = null;
+            HomeDanmakuHost.Children.Remove(mount.Element);
+        }
+        else PluginOverlayHost.Children.Remove(mount.Element);
+    }
+
     private void UnmountOverlay(OverlayMount mount)
     {
-        if (mount.Plugin.IsDanmakuWidget) mount.Plugin.Worker?.SetCaptureVisible(false);
         mount.Context.Detach();
         try
         {
-            PluginOverlayHost?.Children.Remove(mount.Element);
+            RemoveOverlayElement(mount);
         }
         catch (Exception error) when (error is InvalidOperationException or ArgumentException)
         {
@@ -341,14 +356,6 @@ public sealed partial class MainWindow
             UnmountOverlay(old);
             ApplyPluginOverlays();
         },
-        SyncDanmakuWidgetStyle, () => _overlayPanelsOpen,
-        open =>
-        {
-            _overlayPanelsOpen = open;
-            ApplyOverlayVisibility();
-        },
-        SyncOverlayGeometry, id => _pluginHost!.SettingsFor(id),
-        () => _pluginHost!.SetDanmakuWidgetEnabled(true),
         () => _pluginHost!.SetEnabled("probe.overlay", true),
         () => PluginSurfaceHost.Content, () => _pluginSurfaceElement!, () => _widgetsSurface,
         ControlPanel, GreetingProfileRow, () => RefreshPluginSurfaceWidgets()).RunAsync();
@@ -379,15 +386,14 @@ public sealed partial class MainWindow
         if (PluginOverlayHost is null || _overlayMounts.Count == 0)
             return;
 
-        double width = PluginOverlayHost.ActualWidth;
-        double height = PluginOverlayHost.ActualHeight;
-        if (width <= 0 || height <= 0)
-            return;
-
-        double scale = PluginOverlayHost.XamlRoot?.RasterizationScale ?? 1;
-        Rect anchorRect = ComputeOverlayAnchorRect(out var accountSlot);
         foreach (var mount in _overlayMounts)
         {
+            bool native = mount.Plugin.IsDanmakuWidget;
+            var host = native ? HomeDanmakuHost : PluginOverlayHost;
+            double width = host.ActualWidth, height = host.ActualHeight;
+            if (width <= 0 || height <= 0) continue;
+            double scale = host.XamlRoot?.RasterizationScale ?? 1;
+            Rect anchorRect = ComputeOverlayAnchorRect(native, out var accountSlot);
             mount.Element.Width = width;
             mount.Element.Height = height;
 #if MODULE_FAULT_TESTS
@@ -398,9 +404,8 @@ public sealed partial class MainWindow
         }
     }
 
-    // Both layers share PageMotionHost. Stop at the Viewbox to include its layout scale
-    // and the editor's transforms, without applying a page transition a second time.
-    private Rect OverlayLayoutBounds(FrameworkElement element)
+    // The built-in dock uses the account's layout units. External overlays use viewport DIPs.
+    private Rect OverlayLayoutBounds(FrameworkElement element, bool native = true)
     {
         if (!element.IsLoaded || element.Visibility != Visibility.Visible ||
             element.ActualWidth <= 0 || element.ActualHeight <= 0 || element.XamlRoot != ScaledViewport.XamlRoot)
@@ -419,7 +424,7 @@ public sealed partial class MainWindow
                 local.Y -= slide.Y;
                 source = BottomDock;
             }
-            var bounds = source.TransformToVisual(ScaledViewport).TransformBounds(local);
+            var bounds = source.TransformToVisual(native ? ScaledContent : ScaledViewport).TransformBounds(local);
             return double.IsFinite(bounds.Left) && double.IsFinite(bounds.Top) &&
                 double.IsFinite(bounds.Right) && double.IsFinite(bounds.Bottom) ? bounds : default;
         }
@@ -460,25 +465,24 @@ public sealed partial class MainWindow
         return new Rect(left, top, Math.Max(0, right - left), Math.Max(0, bottom - top));
     }
 
-    private Rect ComputeOverlayAnchorRect(out Rect accountSlot)
+    private Rect ComputeOverlayAnchorRect(bool native, out Rect accountSlot)
     {
         accountSlot = default;
-        var stage = OverlayLayoutBounds(Stage);
-        var controls = OverlayLayoutBounds(ControlPanel);
+        Rect Bounds(FrameworkElement element) => OverlayLayoutBounds(element, native);
+        var stage = Bounds(Stage);
+        var controls = Bounds(ControlPanel);
         if (stage.Width <= 0 || controls.Height <= 0) return default;
 
-        var profile = OverlayLayoutBounds(HomeProfile);
+        var profile = Bounds(HomeProfile);
         double scale = stage.Width / Stage.ActualWidth;
         double width = Math.Min(384 * scale, Math.Max(0, stage.Width - (BottomDock.Margin.Left + BottomDock.Margin.Right) * scale));
         double right = Math.Max(stage.Right - BottomDock.Margin.Right * scale, profile.Right);
-        right = Math.Min(right, PluginOverlayHost.ActualWidth - 8);
+        right = Math.Min(right, (native ? HomeDanmakuHost : PluginOverlayHost).ActualWidth - 8);
         double top = profile.Height > 0 ? profile.Top : controls.Bottom;
 
         if (!OnLaunchPage && profile.Width > 0)
         {
-            // The plugin consumes slot.Right as the separator and slot.Bottom as the button
-            // centre. The profile's own inset scales with it, unlike the native-DIP button.
-            double inset = (HomeProfile.Padding.Left + HomeProfile.BorderThickness.Left) * profile.Width / HomeProfile.ActualWidth;
+            double inset = (DanmakuButtonHost.ActualWidth + HomeProfile.BorderThickness.Left) * profile.Width / HomeProfile.ActualWidth;
             double separator = Math.Min(right - 1, profile.Left + inset);
             double center = profile.Top + profile.Height / 2;
             double start = Math.Min(controls.Right + 2 * scale, profile.Left);
@@ -500,7 +504,7 @@ public sealed partial class MainWindow
                     foreach (var card in _widgetsSurface.Cards)
                     {
                         if (card.Opacity == 0) continue;
-                        var bounds = OverlayLayoutBounds(card);
+                        var bounds = Bounds(card);
                         if (bounds.Height > 0 && bounds.Left < profile.Left + 322 && bounds.Right > profile.Left &&
                             bounds.Top < profile.Top)
                             ceiling = Math.Max(ceiling, Math.Min(profile.Top, bounds.Bottom + 8));
@@ -516,9 +520,9 @@ public sealed partial class MainWindow
             double feedLeft = right - 312 - 8;
             if (_compactLayout || (CenteredHome && controls.Right > feedLeft))
                 top = Math.Min(top, controls.Top);
-            ReserveRow(OverlayLayoutBounds(RepositoryIdentity));
-            ReserveRow(OverlayLayoutBounds(LaunchActionHost));
-            ReserveRow(OverlayLayoutBounds(RepositoryStatusRow));
+            ReserveRow(Bounds(RepositoryIdentity));
+            ReserveRow(Bounds(LaunchActionHost));
+            ReserveRow(Bounds(RepositoryStatusRow));
 
             void ReserveRow(Rect row)
             {
@@ -550,13 +554,18 @@ public sealed partial class MainWindow
             if (visible != mount.AppliedVisible)
             {
                 mount.AppliedVisible = visible;
-                if (mount.Plugin.IsDanmakuWidget) mount.Plugin.Worker?.SetCaptureVisible(visible);
                 mount.Element.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
             }
 
             // 命中测试逐层设置：容器本身没有背景（空白处仍然穿透），
             // 这样「只有一个浮层要点击」不会把整块铺满窗口的容器变成吞点击的罩子。
             mount.Element.IsHitTestVisible = visible && !wordmarkEntrance && mount.WantsHitTest;
+            if (mount.Plugin.IsDanmakuWidget)
+            {
+                DanmakuButtonHost.Opacity = visible ? 1 : 0;
+                DanmakuButtonHost.IsHitTestVisible = mount.Element.IsHitTestVisible;
+                DanmakuButtonHost.IsEnabled = mount.Element.IsHitTestVisible;
+            }
         }
 
         PluginOverlayHost.IsHitTestVisible = true;
@@ -565,12 +574,11 @@ public sealed partial class MainWindow
     /// <summary>从主页键盘焦点向上进入可见浮层的首个可操作控件（如弹幕输入框或「弹」按钮）。</summary>
     private bool TryFocusOverlayDock()
     {
-        if (PluginOverlayHost is null || PluginOverlayHost.Visibility != Visibility.Visible || !PluginOverlayHost.IsHitTestVisible)
-            return false;
-
-        Control? preferred = FindOverlayFocusTarget(PluginOverlayHost, "DanmakuSendInput")
-            ?? FindOverlayFocusTarget(PluginOverlayHost, "DanmakuBubbleButton")
-            ?? FindAnyOverlayFocusTarget(PluginOverlayHost);
+        Control? preferred = null;
+        if (DanmakuButtonHost is { Visibility: Visibility.Visible, IsHitTestVisible: true, Content: Button bubble })
+            preferred = FindOverlayFocusTarget(HomeDanmakuHost, "DanmakuSendInput") ?? bubble;
+        if (PluginOverlayHost is { Visibility: Visibility.Visible, IsHitTestVisible: true })
+            preferred ??= FindAnyOverlayFocusTarget(PluginOverlayHost);
         return preferred is not null && preferred.Focus(FocusState.Keyboard);
     }
 

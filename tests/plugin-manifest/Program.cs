@@ -1045,8 +1045,7 @@ internal static class Program
     }
 
     /// <summary>
-    /// 交付的弹幕插件用的就是这份清单：它的每一项都必须能画出来，否则「⋯」菜单里会出现
-    /// 一个空壳或者一半字段。
+    /// 内置弹幕沿用原设置键。嵌入的设置描述必须能渲染，且不能作为磁盘插件执行。
     /// </summary>
     private static void DanmakuManifestSettingsAreRenderable()
     {
@@ -1075,15 +1074,21 @@ internal static class Program
         if (manifest is null)
             return;
 
-        Check("com.launcher.danmaku 可加载", manifest.IsLoadable(out string reason), reason);
+        Check("弹幕设置描述没有插件入口，不能被独立加载",
+            PluginStartupPolicy.IsDeclarative(manifest) && !manifest.IsLoadable(out _));
+        Check("内置弹幕设置沿用保留 ID", manifest.Id == PluginStartupPolicy.DanmakuId &&
+            PluginStartupPolicy.IsBundledDanmaku(manifest, manifest.Id, true));
+        Check("同名磁盘清单无法占用内置弹幕 ID",
+            !DanmakuWidgetPackage.MayLoad(manifest, Path.GetDirectoryName(path)!, root, true) &&
+            !DanmakuWidgetPackage.MayLoad(manifest, Path.GetDirectoryName(path)!, root, false));
         DanmakuStartupChecks(manifest);
         Check("com.launcher.danmaku 声明了 settings", manifest.Settings is not null);
         var fields = manifest.Settings?.UsableFields() ?? [];
-        Check("弹幕插件的 15 个配置项全部可渲染", fields.Count == 15, fields.Count.ToString());
+        Check("内置弹幕的 15 个配置项全部可渲染", fields.Count == 15, fields.Count.ToString());
         Check("每个配置项都有四语言标签",
             fields.All(field => (field.Labels?.Count ?? 0) >= 4),
             string.Join(',', fields.Where(field => (field.Labels?.Count ?? 0) < 4).Select(field => field.Key)));
-        Check("每个配置项的 key 与插件读的键对得上", fields.All(field =>
+        Check("每个配置项的 key 与弹幕读取的键对得上", fields.All(field =>
             field.Key is "fontScale" or "opacity" or "lanes" or "speed" or "motion" or "effects" or "showGuests"
                 or "blockedWords" or "streamUrl" or "allowSend" or "useAccount" or "groupTag"
                 or "showAvatars" or "showBadges" or "showLikes"));

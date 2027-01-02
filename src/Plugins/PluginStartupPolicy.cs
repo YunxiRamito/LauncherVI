@@ -14,7 +14,9 @@ internal static class PluginStartupPolicy
         isBuiltIn &&
         string.Equals(manifest.Id, DanmakuId, StringComparison.OrdinalIgnoreCase) &&
         string.Equals(folderName, manifest.Id, StringComparison.OrdinalIgnoreCase) &&
-        string.Equals(manifest.EntryAssembly, "LauncherV.Danmaku.dll", StringComparison.OrdinalIgnoreCase);
+        // The embedded settings have no DLL entry. Preserve the same preference rules for legacy manifests.
+        ((IsDeclarative(manifest) && manifest.Overlay && manifest.Settings is not null) ||
+         string.Equals(manifest.EntryAssembly, "LauncherV.Danmaku.dll", StringComparison.OrdinalIgnoreCase));
 
     internal sealed class Compatibility
     {

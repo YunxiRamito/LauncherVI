@@ -779,33 +779,28 @@ public sealed partial class MainWindow : Window
 
         ScaledContent.Width = Math.Round(width / scale);
         ScaledContent.Height = Math.Round(height / scale);
-        UpdateLayoutWidth(ScaledContent.Width, scale);
+        UpdateLayoutWidth(ScaledContent.Width);
         QueueSyncOverlayGeometry();
     }
 
     // The dock follows the canvas. The title bar keeps a fixed window inset.
     private static double HomeGutter(double width) => Math.Round(Math.Clamp(width * .055 - 18, 12, 72));
 
-    private void ArrangeHomeDock(double width, double height, double space, double uiScale)
+    private void ArrangeHomeDock(double width, double height, double space)
     {
-        // The plugin lives outside the scaled viewport. Reserve its slot in addition
-        // to the account, before allocating the remaining width to the launch controls.
-        bool danmaku = _overlayMounts.Any(mount => mount.Plugin.IsDanmakuWidget && !mount.HiddenByPlugin);
-        // Match DanmakuDockLayout.ToggleSize in native DIPs before reserving scaled space.
-        double nativeWidth = PluginOverlayHost.ActualWidth, nativeHeight = PluginOverlayHost.ActualHeight;
-        double toggleHeight = danmaku ? Math.Clamp(Math.Round(24 + nativeWidth / 125 + nativeHeight / 70), 34, 40) : 0;
-        double toggleWidth = nativeWidth < 700 || nativeHeight < 350 ? toggleHeight : 80;
-        double inset = danmaku ? Math.Ceiling((toggleWidth + 10) / uiScale) : 0;
-        DanmakuSeparator.Visibility = danmaku ? Visibility.Visible : Visibility.Collapsed;
-        HomeProfile.Padding = new Thickness(inset, 0, 2, 0);
-        // The avatar grows with both dimensions of the home canvas. Unlike the
-        // native overlay it already participates in the user's UI scale.
+        bool danmaku = DanmakuButtonHost.Content is Button &&
+            _overlayMounts.Any(mount => mount.Plugin.IsDanmakuWidget && !mount.HiddenByPlugin);
+        var toggle = LauncherV.Danmaku.DanmakuDockLayout.ToggleSize(width, height);
+        double inset = danmaku ? toggle.Width + 10 : 0;
+        DanmakuButtonHost.Width = inset;
+        DanmakuButtonHost.Visibility = DanmakuSeparator.Visibility = danmaku ? Visibility.Visible : Visibility.Collapsed;
+        HomeProfile.Padding = new Thickness(0, 0, 2, 0);
         double avatar = Math.Clamp(Math.Round(24 + width / 125 + height / 70), 34, 46);
         double progress = (avatar - 34) / 12;
         GreetingAvatar.Width = GreetingAvatar.Height = avatar;
         bool small = width < 820 || height < 420;
         double actionHeight = small ? 54 : 60;
-        HomeProfile.MinHeight = Math.Max(actionHeight, (toggleHeight + 6) / uiScale);
+        HomeProfile.MinHeight = actionHeight;
         GreetingAvatarButton.MinHeight = small ? 44 : 48;
         ProfileContents.ColumnSpacing = 7 + Math.Round(3 * progress);
         ProfileWords.Spacing = 1 + Math.Round(2 * progress);
@@ -854,10 +849,9 @@ public sealed partial class MainWindow : Window
         GreetingRankSlot.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void UpdateLayoutWidth(double width, double? uiScaleOverride = null)
+    private void UpdateLayoutWidth(double width)
     {
         if (width <= 0 || _closed) return;
-        double uiScale = uiScaleOverride ?? EffectiveUiScaleFactor();
         double available = Math.Max(0, width);
         double height = AvailableHomeHeight;
         if (_mountedLayout is { Page: "home", Pack.Skin.Appearance.HomeLayout: "centered" } mounted &&
@@ -904,7 +898,7 @@ public sealed partial class MainWindow : Window
         }
         else
         {
-            ArrangeHomeDock(available, height, space, uiScale);
+            ArrangeHomeDock(available, height, space);
         }
         bool compactDock = !OnLaunchPage && (available < 820 || height < 420);
         ControlPanel.ColumnSpacing = OnLaunchPage ? 8 : 6;

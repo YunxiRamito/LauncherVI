@@ -661,7 +661,14 @@
                                Foreground="{StaticResource TextBrush}"/>
                 </StackPanel>
                     <Grid x:Name="HomeProfile" Grid.Row="1" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Bottom">
-                        <Grid x:Name="GreetingProfileRow" VerticalAlignment="Center" HorizontalAlignment="Left">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <ContentControl x:Name="DanmakuButtonHost" IsTabStop="False" Visibility="Collapsed"
+                                        VerticalAlignment="Center" HorizontalContentAlignment="Center"
+                                        VerticalContentAlignment="Center" AutomationProperties.AutomationId="DanmakuButtonHost" />
+                        <Grid Grid.Column="1" x:Name="GreetingProfileRow" VerticalAlignment="Center" HorizontalAlignment="Left">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
@@ -1182,6 +1189,8 @@
               <local:LauncherSavePickerPanel x:Name="SavePickerPanel" Canvas.ZIndex="8"
                                             Foreground="{StaticResource TextBrush}" AutomationProperties.AutomationId="HomeSavePanel" />
               <!-- 画面参数浮层贴在启动按钮一侧，层级高于主页但低于设置/日志。 -->
+              <Canvas x:Name="HomeDanmakuHost" Canvas.ZIndex="5" Visibility="Collapsed" IsTabStop="False"
+                      AutomationProperties.AutomationId="HomeDanmakuHost" />
               <local:LaunchParamsFlyoutPane x:Name="ParamsFlyout" Canvas.ZIndex="7" />
               <!-- 右侧 WinUI 3 亚克力 AI 助手抽屉（保留左侧问候语/头像/PortWatch 可见）。 -->
               <local:AiChatDrawerPane x:Name="AiChatDrawer" Canvas.ZIndex="10" />

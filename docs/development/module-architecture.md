@@ -56,7 +56,7 @@ Core 不引用 WinUI、窗口、引擎或具体业务实现。应用装配层创
 | Update | 启动器更新发现、下载、验签、安装交接与回滚。手动与后台下载在交接前复核网络会话。端口和工坊仍各自决定版本及安装规则。 | [包传输](../../src/Updates/UpdatePackageTransfer.cs)、[更新库与助手](../../Updates/) |
 | AI | 对话、工具参数、权限与输出裁剪。工具操作复用目标模块的同一写入入口和确认规则。 | [Ai](../../src/Ai/)、[MCP](../../src/Mcp/) |
 | Connection | 公共服务器目录可读镜像，受限连接与白名单申请仅走主站。媒体只从受信站点匿名限量读取。网络状态、来源选择、离线切换和网络会话取消。工具写入核验通过后才切换本进程的代理。窗口重载只读配置，不推进备份。 | [联机请求](../../src/Connection/MultiplayerClient.cs)、[媒体下载](../../src/Connection/MultiplayerMediaClient.cs)、[连接设置](../../src/Connection/LauncherConnectionSettings.cs)、[网络会话](../../src/Connection/OnlineOperation.cs) |
-| Widgets | 小组件的实例、布局、显示状态和交互。插件提供的小组件仍由 Plugin 核对加载权限。 | [Widgets](../../src/Widgets/)、[主页绑定](../../src/MainWindow/MainWindow.HomeCanvas.cs) |
+| Widgets | 小组件的实例、布局、显示状态和交互，包括内置弹幕。插件提供的小组件仍由 Plugin 核对加载权限。 | [Widgets](../../src/Widgets/)、[内置弹幕](../../plugins/com.launcher.danmaku/src/)、[主页绑定](../../src/MainWindow/MainWindow.HomeCanvas.cs) |
 
 目录名可沿用现有拼写。新增逻辑优先放进负责的模块。旧实现按实际改动迁移，保留设置格式、路径保护、授权提示和失败补偿。仅拆分 `partial` 文件无法建立独立的状态所有权。
 
@@ -84,8 +84,10 @@ Core 不引用 WinUI、窗口、引擎或具体业务实现。应用装配层创
 
 ## 隔离的限制
 
-默认由宿主渲染声明式组件。已启用的代码插件各用独立工作进程，包括内置原生弹幕。工作进程失联时回收该实例，禁止自动切换至进程内执行。进程隔离用于控制故障影响范围，无法提供完整安全沙箱。
+默认由宿主渲染声明式组件。已启用的代码插件各用独立工作进程。工作进程失联时回收该实例，禁止自动切换至进程内执行。进程隔离用于控制故障影响范围，无法提供完整安全沙箱。
+
+内置弹幕是系统小组件。[主项目](../../LauncherVI.csproj)直接编译弹幕源码并嵌入设置定义。[插件宿主](../../src/Plugins/LauncherPluginHost.cs)在主进程创建组件，复用设置存储和服务接口。弹幕没有独立进程隔离，初始化和卸载应避免阻塞 UI 线程。保留标识 `com.launcher.danmaku`，拒绝从磁盘加载同名插件或旧版 DLL。
 
 设置 `LAUNCHER_VI_DECLARATIVE_ONLY=1` 或插件设置读取失败时，[启动策略](../../src/Plugins/PluginStartupPolicy.cs) 只允许声明式入口。初载、重载和热替换均须执行同一检查。
 
-[插件宿主](../../src/Plugins/LauncherPluginHost.cs) 在用户确认风险、重启并通过身份授权核对后，允许指定插件在自己的工作进程中提前启动 WinUI。此时插件构造、初始化和组件枚举均在子进程 UI 线程执行。内置弹幕沿用默认路径。授权缺失、损坏或撤销时使用默认隔离路径。兼容模式会增加资源开销，无法支持直接修改启动器对象或依赖宿主内存地址的插件。插件仍可访问当前用户有权访问的文件。
+[插件宿主](../../src/Plugins/LauncherPluginHost.cs) 在用户确认风险、重启并通过身份授权核对后，允许指定插件在自己的工作进程中提前启动 WinUI。此时插件构造、初始化和组件枚举均在子进程 UI 线程执行。授权缺失、损坏或撤销时使用默认隔离路径。兼容模式会增加资源开销，无法支持直接修改启动器对象或依赖宿主内存地址的插件。插件仍可访问当前用户有权访问的文件。
