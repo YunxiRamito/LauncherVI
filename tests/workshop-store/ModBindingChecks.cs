@@ -24,7 +24,17 @@ internal static class ModBindingChecks
     {
         string root = Directory.CreateDirectory(Path.Combine(testRoot, "bindings")).FullName;
         using var profiles = JsonDocument.Parse(typeof(ModMenu).Assembly.GetManifestResourceStream("LauncherVI.ModConfigProfiles")!);
-        JsonElement Profile(string id) => profiles.RootElement.EnumerateArray().Single(p => p.GetProperty("id").GetString() == id);
+        JsonElement Profile(string id)
+        {
+            string? baseline = id switch
+            {
+                "community.jf-pc-native-controls" => "1.3.1",
+                "community.leonidasub" => "0.2.1",
+                _ => null,
+            };
+            return profiles.RootElement.EnumerateArray().Single(p => p.GetProperty("id").GetString() == id &&
+                (baseline == null || p.GetProperty("version").GetString() == baseline));
+        }
         void Put(string path, string text)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -128,6 +138,31 @@ internal static class ModBindingChecks
         values["enabled"] = JsonSerializer.SerializeToElement(false);
         menu.Save(values);
         Require(File.ReadAllText(store) == """{"enabled":false}""", "script initialize");
+
+        // The reviewed flat script keeps one Boolean in the VISE script's own storage.
+        var honor111 = Install(honor.Id, "honor-111", "bin/vise/scripts/no_honor.luau");
+        honor111.Version = "1.1.1";
+        Require(ModMenu.Resolve([honor111]) == null, "No Honor accepted the previous digest under a new version");
+        honor111.Sha256 = "5eda8980e60c35a0849c46e3dfd80cb974610393dd7466d3ed2d935858367b93";
+        var currentHonor = ModMenu.ResolveRows([honor111]);
+        Require(currentHonor.ContainsKey(honor111), "No Honor 1.1.1 missing its reviewed menu");
+        var honorMenu = currentHonor[honor111];
+        string honorStore = Path.Combine(honor111.InstalledPath, "bin/vise/scripts/.data/no_honor.json");
+        var toggle = honorMenu.Inputs.Single();
+        Require(toggle is { Key: "enabled", Type: "toggle" } && toggle.Default.GetBoolean() &&
+            !Values(honorMenu)["enabled"].GetBoolean() && !File.Exists(honorStore),
+            "No Honor inherits the 1.1.0 shared preference without creating script storage");
+        Put(honorStore, """{"enabled":false,"other":42}""");
+        var honorValues = Values(honorMenu);
+        Require(!honorValues["enabled"].GetBoolean(), "No Honor prior user preference");
+        honorValues["enabled"] = JsonSerializer.SerializeToElement(true);
+        honorMenu.Save(honorValues);
+        using (var saved = JsonDocument.Parse(File.ReadAllBytes(honorStore)))
+            Require(saved.RootElement.GetProperty("enabled").GetBoolean() &&
+                saved.RootElement.GetProperty("other").GetInt32() == 42, "No Honor JSON write or unrelated key");
+        honor111.Version = "1.1.2";
+        Require(!ModMenu.ResolveRows([honor, honor111]).ContainsKey(honor111),
+            "No Honor projected a reviewed menu onto an unknown version");
 
         // The six player configs were created after installation and are absent from the package manifests.
         honor.InstallLayout = LauncherWorkshopCatalogParser.LayoutVisePlugins;
@@ -295,7 +330,61 @@ internal static class ModBindingChecks
             ModMenu.ModifiedConfigs(panda).Contains(panda.Files[0]), "Panda config protection");
         var world = Install("community.worldsmith", "world", "mods/worldsmith.dll");
         Require(Resolve(world).Inputs.Single().Config?.Key == "menu_corner", "WorldSmith profile");
-        // Never access a player's actual LocalAppData.
+        // Check the catalog digests independently of the embedded list. For WorldSmith, only
+        // resolve the field metadata, never read or write a player's actual LocalAppData.
+        foreach (var (id, version, anchor, configFile, count, digest) in new[] {
+            ("community.modmee-character-editor", "0.43.8", "bin/vise/plugins/modmee.asi", "modmee.ini", 1,
+                "9f8fe3320ede91b59f802ab1aa8c74aa45be1503f36392efe24f2ea19fd1e6b2"),
+            ("pandamart", "8", "plugins/pandamart.ini", "pandamart.ini", 2,
+                "2d94928f734d1322f9f81bba1fbfa65606c979722c25d1f4d044420919123a99"),
+            ("community.worldsmith", "2026.12.30", "mods/worldsmith.dll", "settings.txt", 1,
+                "8fd94a55e9cce76b04d8e82c1aae6f9bf4b12658483bd10c7bc2265e28cc6c05"),
+            ("community.leonidasub", "1.2.3", "bin/vise/plugins/LeonidaSub.asi", "LeonidaSub.toml", 7,
+                "d740ab442b4c53f8e6a50fed8a744184e91d6921ff38b54d2fd5ab705641d5f3"),
+            ("community.palmshift", "2.0.0", "bin/vise/scripts/palmshift_rt.luau", ".data/palmshift_rt.json", 1,
+                "5b8ab23e25a0b87f7bd7830fa27e974a4fed9449c508a3b52292240876b2211c"),
+            ("community.vise", "1.3.0", "bin/vise/vise_core.dll", "vise.ini", 2,
+                "6ccfe692140db20804863ea00f34e36051d4f6ddcc837b55236e2cd2c4de8220") })
+        {
+            var release = Install(id, "reviewed-" + id, anchor);
+            if (id == "pandamart") release.Id = "PandaMart";
+            release.Version = version;
+            Require(ModMenu.Resolve([release]) == null, id + " accepted old digest under a new version");
+            release.Sha256 = digest;
+            var reviewed = ModMenu.ResolveRows([release]);
+            Require(reviewed.TryGetValue(release, out var current) && current.Inputs.Count() == count &&
+                current.Inputs.All(f => f.Config?.File == configFile), id + " missing reviewed bindings");
+            if (id == "community.modmee-character-editor")
+            {
+                var pluginConfig = Path.Combine(release.InstalledPath, "bin/vise/plugins", configFile);
+                Put(pluginConfig, "editor_key=INSERT\n");
+                var shortcuts = current!.Read();
+                Require(shortcuts["editor_key"].GetString() == "F12", "Modmee lost the earlier saved preference");
+                shortcuts["editor_key"] = JsonSerializer.SerializeToElement("HOME");
+                current.Save(shortcuts);
+                Require(File.ReadAllText(pluginConfig) == "editor_key=HOME\n", "Modmee named shortcut");
+            }
+            if (id == "community.leonidasub")
+            {
+                var pluginConfig = Path.Combine(release.InstalledPath, "bin/vise/plugins", configFile);
+                Put(pluginConfig, "[general]\nui_language=\"ja\"\nlanguage=\"en\"\n");
+                var language = current!.Read();
+                Require(language["ui_language"].GetString() == "ja" && language["language"].GetString() == "en",
+                    "LeonidaSub 1.2.3 language options");
+            }
+            if (id == "community.palmshift")
+            {
+                var storage = Path.Combine(release.InstalledPath, "bin/vise/scripts", configFile);
+                const string state = """{"pending":{"cost":123.00},"rt_language":6,"favorites":[3,7]}""";
+                Put(storage, state);
+                var settingsToSave = Values(current!);
+                settingsToSave["rt_language"] = JsonSerializer.SerializeToElement("Español");
+                current!.Save(settingsToSave);
+                Require(File.ReadAllText(storage) == state.Replace(":6,", ":4,"), "PalmShift 2.0.0 lost player data");
+            }
+            release.Version = "9.9.9";
+            Require(ModMenu.Resolve([release]) == null, id + " accepted a reviewed digest under an unknown version");
+        }
         var subs = Install("community.leonidasub", "sub", "bin/plugins/LeonidaSub.asi");
         foreach (var (id, version, anchor) in new[] {
             ("community.leonidasub", "0.2.2", "plugins/LeonidaSub.asi"),
@@ -312,6 +401,8 @@ internal static class ModBindingChecks
         string toml = Path.Combine(subs.InstalledPath, "bin/plugins/LeonidaSub.toml");
         Put(toml, "[general]\nlanguage=\"zh-Hans\"\n[render]\nopacity=1.0 # keep\nhdr_white_level = { mode = \"auto\" }\n");
         menu = Resolve(subs);
+        Require(!menu.Inputs.Single(f => f.Key == "ui_language").Choices!.Contains("ja"),
+            "new interface languages offered on legacy LeonidaSub");
         values = Values(menu);
         values["opacity"] = JsonSerializer.SerializeToElement(0.75);
         menu.Save(values);

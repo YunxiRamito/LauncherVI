@@ -498,7 +498,7 @@ public sealed partial class AiChatDrawerPane
         }
     }
 
-    private static IEnumerable<T> VisualDescendants<T>(DependencyObject parent) where T : DependencyObject
+    internal static IEnumerable<T> VisualDescendants<T>(DependencyObject parent) where T : DependencyObject
     {
         for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
         {

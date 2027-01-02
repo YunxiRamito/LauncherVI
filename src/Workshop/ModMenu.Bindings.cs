@@ -49,7 +49,7 @@ internal sealed partial record ModMenu
     {
         CheckProperties(root);
         if (root.GetProperty("schema").GetInt32() != 1) throw new JsonException();
-        var fields = ParseFields(root.GetProperty("fields"), new(StringComparer.OrdinalIgnoreCase));
+        var fields = ParseFields(root.GetProperty("fields"), new FieldLimits());
         ValidateConditions(fields);
         ValidateScripts(fields);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -60,12 +60,13 @@ internal sealed partial record ModMenu
 
     private Target[] Targets { get; init; } = [];
     private string? ConfigRoot { get; init; }
-    private bool BuiltIn { get; init; }
+    // null denotes a package declaration. Compatible releases share their reviewed profile's version.
+    private string? ProfileVersion { get; init; }
     internal string? ExtraSnapshot { get; private init; }
 
     // A declaration or anchor can disappear even if the installation ledger is unchanged.
     // Compare the verified destinations without replacing a form's original file snapshots.
-    internal bool HasSameTargets(ModMenu? other) => other is not null && Id == other.Id && BuiltIn == other.BuiltIn &&
+    internal bool HasSameTargets(ModMenu? other) => other is not null && Id == other.Id && ProfileVersion == other.ProfileVersion &&
         ExtraSnapshot == other.ExtraSnapshot && Targets.Select(t => (t.Root, t.Build))
             .SequenceEqual(other.Targets.Select(t => (t.Root, t.Build)));
 
@@ -74,7 +75,7 @@ internal sealed partial record ModMenu
         var menus = candidates.OfType<ModMenu>().ToList();
         if (menus.FirstOrDefault() is not { } first) return null;
         // Each destination needs its own verified declaration. Never project one build's path onto another.
-        return first with { Targets = menus.Where(m => m.Id == first.Id && m.BuiltIn == first.BuiltIn)
+        return first with { Targets = menus.Where(m => m.Id == first.Id && m.ProfileVersion == first.ProfileVersion)
             .Select(m =>
             {
                 var inst = m.Installation!;
@@ -96,13 +97,13 @@ internal sealed partial record ModMenu
     internal static Dictionary<WorkshopInstalledRecord, ModMenu> ResolveRows(IEnumerable<WorkshopInstalledRecord> records)
     {
         var result = new Dictionary<WorkshopInstalledRecord, ModMenu>();
-        foreach (var group in records.Where(r => r.SourceType == "workshop").GroupBy(r => r.Id, StringComparer.OrdinalIgnoreCase))
+        // An older built-in profile must not hide a package declaration (or vice versa)
+        // on a different build. Only share writable targets within one menu family.
+        var menus = VerifiedMenus(records.Where(r => r.SourceType == "workshop"));
+        foreach (var group in menus.GroupBy(m => (m.Id, m.ProfileVersion)))
         {
-            var menus = VerifiedMenus(group).ToArray();
-            if (Combine(menus) is not { } shared) continue;
-            foreach (var menu in menus)
-                if (menu.Id == shared.Id && menu.BuiltIn == shared.BuiltIn)
-                    result[menu.Installation!] = shared;
+            if (Combine(group) is not { } shared) continue;
+            foreach (var menu in group) result[menu.Installation!] = shared;
         }
         return result;
     }
@@ -165,7 +166,7 @@ internal sealed partial record ModMenu
             if (local.Length == 0) return null;
             root = Path.Combine(local, profile.LocalAppData);
         }
-        var menu = ParseMenu(profile.Id, profile.Menu) with { Installation = record, ConfigRoot = root, BuiltIn = true };
+        var menu = ParseMenu(profile.Id, profile.Menu) with { Installation = record, ConfigRoot = root, ProfileVersion = profile.Version };
         // Flat VISE scripts persist preferences by filename. Only reviewed built-in profiles
         // may initialize that exact store. The public package schema never accepts these flags.
         if (profile.ScriptStorage && profile.Anchor.EndsWith(".luau", StringComparison.Ordinal))
