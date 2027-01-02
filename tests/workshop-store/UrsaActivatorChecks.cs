@@ -214,6 +214,82 @@ internal static class UrsaActivatorChecks
         ExpectStatus("待检查");
     }
 
+    private static async Task VerifyReceiptsAsync(string activator, string root)
+    {
+        const string inactive = """{"mode":"status","ok":false,"activated":false}""";
+        const string cached = """{"mode":"status","ok":false,"activated":false,"cache_activated":true}""";
+        var locations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string? directory = null;
+        byte[]? receipt = null;
+        string stdout = "";
+        int exit = 6;
+        using var stop = new CancellationTokenSource();
+        Task<UrsaActivatorCli.CliProcessResult> Run(string file, IEnumerable<string> args, TimeSpan timeout,
+            string? workdir, CancellationToken cancellation)
+        {
+            string[] list = args.ToArray();
+            if (list[^2] != "--out" || !list.Contains("--json") || !list.Contains("--silent"))
+                throw new InvalidOperationException("Expected a silent JSON receipt");
+            string path = list[^1];
+            directory = Path.GetDirectoryName(path)!;
+            if (!locations.Add(directory) || !Directory.Exists(directory) || Path.Exists(path) ||
+                !LauncherPaths.IsInside(Path.GetTempPath(), directory) || LauncherPaths.IsInside(root, directory))
+                throw new InvalidOperationException("Receipt location is not isolated");
+            if (receipt is not null) File.WriteAllBytes(path, receipt);
+            if (cancellation.CanBeCanceled)
+            {
+                File.WriteAllText(path + ".tmp", "partial");
+                stop.Cancel();
+                cancellation.ThrowIfCancellationRequested();
+            }
+            return Task.FromResult(new UrsaActivatorCli.CliProcessResult(exit, stdout, ""));
+        }
+        void CheckClean()
+        {
+            if (directory is null || Path.Exists(directory)) throw new InvalidOperationException("Receipt was retained");
+        }
+        async Task Check(string? json, string fallback, UrsaActivatorCli.State expected)
+        {
+            receipt = json is null ? null : System.Text.Encoding.UTF8.GetBytes(json);
+            stdout = fallback;
+            var result = await UrsaActivatorCli.CheckStatusAsync(activator, root, runner: Run);
+            if (result.Status != expected) throw new InvalidOperationException("Unexpected receipt status");
+            CheckClean();
+        }
+        await Check(null, inactive, UrsaActivatorCli.State.NotActivated);
+        await Check("\uFEFF" + inactive, "", UrsaActivatorCli.State.NotActivated);
+        await Check(cached, "console noise", UrsaActivatorCli.State.CacheOnly);
+        await Check(inactive, cached, UrsaActivatorCli.State.Failed);
+        await Check("", inactive, UrsaActivatorCli.State.Failed);
+        await Check("{", inactive, UrsaActivatorCli.State.Failed);
+        await Check("""{"ok":false,"activated":true,"activated":false}""", inactive, UrsaActivatorCli.State.Failed);
+        await Check(new string(' ', 16384) + inactive, inactive, UrsaActivatorCli.State.Failed);
+        await Check(null, new string(' ', 16384) + inactive, UrsaActivatorCli.State.Failed);
+        receipt = [0xff, 0xff];
+        stdout = inactive;
+        if ((await UrsaActivatorCli.CheckStatusAsync(activator, root, runner: Run)).Status != UrsaActivatorCli.State.Failed)
+            throw new InvalidOperationException("Malformed UTF-8 receipt was accepted");
+        CheckClean();
+
+        exit = 0;
+        stdout = "";
+        receipt = """{"mode":"print_rescue_code","ok":true,"rescue_code":"URSA-TEST-ABCD"}"""u8.ToArray();
+        if ((await UrsaActivatorCli.PrintRescueCodeAsync(activator, root, runner: Run)).RescueCode != "URSA-TEST-ABCD")
+            throw new InvalidOperationException("Device code receipt was ignored");
+        CheckClean();
+        receipt = """{"mode":"activate","ok":true,"activated":true}"""u8.ToArray();
+        if (!(await UrsaActivatorCli.ActivateAsync(activator, root, "URSATOK-ABCDEFGHIJKLMNOP", runner: Run)).Activated)
+            throw new InvalidOperationException("Activation receipt was ignored");
+        CheckClean();
+        try
+        {
+            await UrsaActivatorCli.CheckStatusAsync(activator, root, stop.Token, Run);
+            throw new InvalidOperationException("Cancellation was swallowed");
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        CheckClean();
+    }
+
     internal static async Task RunAsync()
     {
         string tempRoot = Environment.GetEnvironmentVariable("GTAVI_TMP") is { Length: > 0 } configured
@@ -225,6 +301,7 @@ internal static class UrsaActivatorChecks
         File.WriteAllBytes(activator, [0]);
         try
         {
+            await VerifyReceiptsAsync(activator, temp);
             await UrsaActivationChecks.RunAsync(temp);
             VerifyInstallation(Path.Combine(temp, "root-layout"), "");
             VerifyInstallation(Path.Combine(temp, "bin-layout"), "bin");
