@@ -7,6 +7,7 @@
     <DefaultItemExcludes>$(DefaultItemExcludes);**/.build-state/**;**/UpdateHelper/**;**/test/**</DefaultItemExcludes>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="ObsoleteFiles.json" LogicalName="LauncherVI.Updates.ObsoleteFiles.json" />
     <InternalsVisibleTo Include="UpdateChecks" />
     <InternalsVisibleTo Include="LauncherVI.UpdateHelper" />
   </ItemGroup>

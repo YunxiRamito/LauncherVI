@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <Compile Include="../../Launch/MultiplayerServer.cs;../../Launch/MultiplayerDirectory.cs" />
+    <Compile Include="../../Launch/MultiplayerMedia.cs;../../Launch/MultiplayerNotices.cs" />
+    <Compile Include="../../Launch/MultiplayerEnvironment.cs;../../Launch/MultiplayerComponentHashes.cs" />
+  </ItemGroup>
+</Project>

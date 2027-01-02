@@ -45,6 +45,18 @@ internal sealed class MultiplayerSession(ModuleLifetime lifetime, WindowNetwork 
     internal bool Unavailable { get; private set; }
     internal CancellationToken PageToken => _page?.Token ?? new CancellationToken(true);
 
+    internal MultiplayerPresence Presence(MultiplayerListing? listing)
+    {
+        if (Loading || PageToken.IsCancellationRequested) return new("checking", null);
+        var presence = MultiplayerPresence.From(listing);
+        // A failed directory request is distinct from a successful empty directory.
+        // Preserve an announced maintenance window even when the player goes offline.
+        if (!presence.Busy && (network.ManualOffline ||
+            listing is null && Unavailable && Target == MultiplayerServer.Empty))
+            return new("offline", null);
+        return presence;
+    }
+
     // Navigation to the launch screen ends the page but a pending handoff still
     // belongs to the account and server that requested it.
     private CancellationToken Authorization => (_authorization ??=
@@ -260,6 +272,7 @@ internal sealed class MultiplayerSession(ModuleLifetime lifetime, WindowNetwork 
         var server = Target;
         if (Result is null) return ("checking", "checking");
         if (server == MultiplayerServer.Empty) return ("refresh", Unavailable ? "unavailable" : _official ? "notListed" : "empty");
+        if (network.ManualOffline && !MultiplayerPresence.From(server.Listing).Busy) return ("offline", "offline");
         if (server.Listing is { } listing)
         {
             if (!listing.SupportsAccess) return ("notOpen", "notOpen");
@@ -388,7 +401,7 @@ internal sealed class MultiplayerSession(ModuleLifetime lifetime, WindowNetwork 
     {
         token.ThrowIfCancellationRequested();
         var server = Target;
-        if (token != PageToken || server == MultiplayerServer.Empty ||
+        if (network.ManualOffline || token != PageToken || server == MultiplayerServer.Empty ||
             server.Listing is { SupportsAccess: false } or { Joinable: false } or { Supported: false }) return;
         if (view.Busy()) { view.Error("busy"); return; }
         if (!Selected(server.Key))

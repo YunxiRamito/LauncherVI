@@ -237,6 +237,15 @@ jobs:
           dotnet run --project tests/engine-operations/deploy/DeployChecks.csproj -c Debug -- $env:RUNNER_TEMP
           dotnet run --no-build --project tests/engine-operations/deploy/DeployChecks.csproj -c Debug -- --memory
 
+      - name: Verify legacy upgrade bridge, delta reconstruction and fallback
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet run --project Updates/test/UpdateChecks.csproj -c Debug -- $env:RUNNER_TEMP --bridge-only
+          dotnet run --project tests/delta-archive -c Release -- $env:RUNNER_TEMP
+          & ./tests/delta-archive/Test-Publication.ps1 -Scratch $env:RUNNER_TEMP
+
       - name: Verify pending rollback with the built update helper
         shell: pwsh
         run: |

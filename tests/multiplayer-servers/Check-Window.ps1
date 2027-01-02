@@ -1,4 +1,4 @@
-param([switch]$MultiplayerEnabled, [switch]$Capture)
+param([Alias('MultiplayerEnabled')][switch]$Fixture, [switch]$Capture, [string]$AppDirectory)
 $ErrorActionPreference='Stop'
 if (!$env:GTAVI_TMP -or !$env:GTAVI_ROOT -or
     [IO.Path]::GetDirectoryName($env:GTAVI_TMP) -ne (Join-Path $env:GTAVI_ROOT '.tmp') -or
@@ -7,17 +7,32 @@ if (!$env:GTAVI_TMP -or !$env:GTAVI_ROOT -or
 }
 Set-Location (Resolve-Path "$PSScriptRoot/../..")
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-$exe=Get-ChildItem bin/x64/Debug -Filter LauncherVI.exe -File -Recurse | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-if(!$exe){throw "No debug exe"}
-$dst=New-Item -ItemType Directory "$env:GTAVI_TMP/client"
+$configuration=if($Fixture){'Debug'}else{'Release'}
+$exe=if($AppDirectory){Get-Item -LiteralPath (Join-Path $AppDirectory 'LauncherVI.exe')}else{
+  Get-ChildItem "bin/x64/$configuration" -Filter LauncherVI.exe -File -Recurse | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+}
+if(!$exe){throw "No $configuration exe"}
+$run=New-Item -ItemType Directory (Join-Path $env:GTAVI_TMP ([guid]::NewGuid().ToString('N')))
+$dst=New-Item -ItemType Directory "$run/client"
 Copy-Item -Path "$($exe.DirectoryName)/*" -Destination $dst.FullName -Recurse
-$d=New-Item -ItemType Directory "$env:GTAVI_TMP/fixture"
+$d=New-Item -ItemType Directory "$run/fixture"
 $env:LAUNCHER_VI_DATA=$env:LAUNCHER_APPEARANCE_DIR=$env:LAUNCHER_CONNECTION_DIR=$d.FullName
-$env:WEBVIEW2_USER_DATA_FOLDER=(New-Item -ItemType Directory "$env:GTAVI_TMP/webview").FullName
+$env:WEBVIEW2_USER_DATA_FOLDER=(New-Item -ItemType Directory "$run/webview").FullName
 $env:LAUNCHER_VI_PROBE="notifications"
-$env:LAUNCHER_VI_STATUS_PROBE=if($MultiplayerEnabled){"lobby"}else{"companion"}
+$env:LAUNCHER_VI_STATUS_PROBE=if($Fixture){"lobby"}else{$null}
 $env:LOCALAPPDATA=$env:APPDATA=$d.FullName
-$env:LAUNCHER_VI_MP_PREVIEW=if($MultiplayerEnabled){'1'}else{$null}
+$env:LAUNCHER_VI_MP_PREVIEW=$null
+if($Fixture){
+  # Debug publishes omit this test-only icon and announcement image.
+  $media=New-Item -ItemType Directory -Path "$dst/Resources/Multiplayer" -Force
+  Copy-Item -LiteralPath "$PSScriptRoot/../../Resources/Multiplayer/garage.webp" -Destination $media.FullName -Force
+  # Seed a real image in this run's private cache. Debug fixtures never fetch the URL.
+  $cover=Join-Path $dst.FullName 'Resources/Horizon/ChartDawn.png'
+  $cache=New-Item -ItemType Directory -Path "$d/cache/multiplayer-media" -Force
+  $env:LAUNCHER_VI_MP_FIXTURE_COVER='/preview/verified-cover.png'
+  $env:LAUNCHER_VI_MP_FIXTURE_SHA256=(Get-FileHash -LiteralPath $cover -Algorithm SHA256).Hash.ToLowerInvariant()
+  Copy-Item -LiteralPath $cover -Destination "$cache/$env:LAUNCHER_VI_MP_FIXTURE_SHA256.img"
+}
 function Get-MpAutomationControl([string]$controlId, [switch]$IncludeDisabled){
   $byId=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty,$controlId)
   $deadline=[datetime]::Now.AddSeconds(14)
@@ -42,10 +57,13 @@ function Test-MpNotices([string]$label) {
   $scroll = $viewer.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
   if ($scroll.Current.VerticallyScrollable) {
     $scroll.SetScrollPercent([System.Windows.Automation.ScrollPattern]::NoScroll, 100)
-    Start-Sleep -Milliseconds 500
+    $deadline=[datetime]::Now.AddSeconds(3)
+    do {Start-Sleep -Milliseconds 125} while ($scroll.Current.VerticalScrollPercent -lt 99 -and [datetime]::Now -lt $deadline)
+    if ($scroll.Current.VerticalScrollPercent -lt 99){throw 'Announcement scroll did not reach the last entry'}
   }
   $last = Get-MpAutomationControl E5Notice1
-  if ($last.Current.IsOffscreen -or $last.Current.BoundingRectangle.Bottom -gt (Get-MpAutomationControl CloseButton).Current.BoundingRectangle.Top) {
+  if ($last.Current.IsOffscreen -or $last.Current.BoundingRectangle.Height -lt 12 -or
+      $last.Current.BoundingRectangle.Bottom -gt (Get-MpAutomationControl CloseButton).Current.BoundingRectangle.Top) {
     throw 'Second announcement must be readable above the footer'
   }
   Save-LobbyCapture "$label-end"
@@ -59,22 +77,18 @@ function Invoke-MpButton([string]$controlId){
 }
 $p=Start-Process -FilePath "$dst/LauncherVI.exe" -WorkingDirectory $dst.FullName -WindowStyle Hidden -PassThru
 try{
-  if(!$MultiplayerEnabled){
-    foreach($id in 'NavHome','NavLaunch','NavWorkshop','NavSettings'){
+  function Test-MpNavigation {
+    $right=[double]::NegativeInfinity
+    foreach($id in 'NavHome','NavMultiplayer','NavLaunch','NavWorkshop','NavSettings'){
       $link=Get-MpAutomationControl $id
-      if(!$link.Current.Name -or $link.Current.IsOffscreen){throw "missing public page $id"}
+      $bounds=$link.Current.BoundingRectangle
+      if(!$link.Current.Name -or $link.Current.IsOffscreen -or $bounds.Left -lt $right-1){throw "missing or overlapping public page $id"}
+      $right=$bounds.Right
     }
-    $window=[System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
-    foreach($id in 'NavMultiplayer','MultiplayerPane','E5Server','E5Join','E5Picker'){
-      $byId=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty,$id)
-      if($window.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$byId)){
-        throw "disabled page exposed in automation tree: $id"
-      }
-    }
-    if(Test-Path -LiteralPath "$d/multiplayer-servers.json"){throw 'unexpected multiplayer history'}
-    Write-Output 'PASS four public pages, no multiplayer controls'
-    return
   }
+  Test-MpNavigation
+  Write-Output 'PASS five public pages without the preview switch'
+  if(!$Fixture){Invoke-MpButton NavHome}
   Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
@@ -97,27 +111,40 @@ public static class LobbyWindow {
     } finally {$graphics.Dispose();$bmp.Dispose()}
   }
   foreach($attempt in 1,2){
-    if($attempt -eq 1){$null=Get-MpAutomationControl E5Server}else{Invoke-MpButton NavMultiplayer}
+    if($Fixture -and $attempt -eq 1){$null=Get-MpAutomationControl E5Server}else{Invoke-MpButton NavMultiplayer}
     $window=[System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
     if($window.Current.ProcessId -ne $p.Id){throw 'wrong preview process'}
     $size=if($attempt -eq 1){@(1280,720)}else{@(810,500)}
     if(![LobbyWindow]::SetWindowPos($p.MainWindowHandle,[IntPtr]::Zero,0,0,$size[0],$size[1],22)){throw 'resize failed'}
     Start-Sleep -Milliseconds 800
+    Test-MpNavigation
+    $null=Get-MpAutomationControl E5Server
     $controls=@{}
     foreach($id in 'E5Server','E5Join','E5News','E5Details','E5Profile'){
-      $button=Get-MpAutomationControl $id
+      $button=Get-MpAutomationControl $id -IncludeDisabled:(!$Fixture)
       if(!$button.Current.Name -or $button.Current.IsOffscreen){throw "missing accessible control $id"}
       $controls[$id]=$button.Current.BoundingRectangle
-      if($id -eq 'E5Server' -and $button.Current.Name -notmatch 'Ursa'){throw 'wrong selected server'}
-      if($id -eq 'E5Profile' -and ($button.Current.Name -notmatch '8/24' -or $button.Current.Name -match '本服在线|本服上線')){throw 'wrong population'}
+      if($Fixture -and $id -eq 'E5Server' -and $button.Current.Name -notmatch 'Ursa'){throw 'wrong selected server'}
+      if($Fixture -and $id -eq 'E5Profile' -and ($button.Current.Name -notmatch '8/24' -or $button.Current.Name -match '本服在线|本服上線')){throw 'wrong population'}
     }
     if($controls.E5Server.Bottom -gt $controls.E5Join.Top+1 -or $controls.E5Details.Left -lt $controls.E5Join.Right-1 -or
        $controls.E5Profile.Left -lt $controls.E5Details.Right-1 -or $controls.E5News.Bottom -ge $controls.E5Profile.Top){
        throw 'lobby controls overlap'
     }
-    if ((Get-MpAutomationControl LobbyWordmark).Current.Name -notmatch 'URSA') {throw 'expected artistic title'}
+    if ($Fixture -and (Get-MpAutomationControl LobbyWordmark).Current.Name -notmatch 'URSA') {throw 'expected artistic title'}
     Save-LobbyCapture @('wide','small')[$attempt-1]
-    if($attempt -eq 1){
+    if(!$Fixture){
+      $action=(Get-MpAutomationControl E5Join -IncludeDisabled).Current
+      if($action.IsEnabled -and $action.Name -match '进入在线模式|進入線上模式|Enter online mode|オンラインモードに入る'){throw 'anonymous join enabled'}
+      Write-Output "Public lobby $attempt, action $($action.Name), enabled $($action.IsEnabled)"
+      Invoke-MpButton E5Server
+      $null=Get-MpAutomationControl E5MenuRefresh
+      $null=Get-MpAutomationControl E5MenuSearch
+      Save-LobbyCapture "picker-$attempt"
+      Invoke-MpButton E5MenuRefresh
+      $null=Get-MpAutomationControl E5Server
+      if(Test-Path -LiteralPath "$d/multiplayer-servers.json"){throw 'browsing changed the server history'}
+    }elseif($attempt -eq 1){
       Test-MpNotices 'notices'
       Invoke-MpButton E5Details
       Invoke-MpButton CloseButton
@@ -188,7 +215,8 @@ public static class LobbyWindow {
       throw 'lobby remained visible on the home page'
     }
   }
-  Write-Output 'PASS lobby layout, announcements, details, refresh, search, return home and switch servers'
+  Write-Output 'PASS public lobby, picker, refresh and return home at both widths'
+  if($Fixture){Write-Output 'PASS fixture announcements, details, search, switch servers and unavailable states'}
 }finally{
  if(!$p.HasExited){[void]$p.CloseMainWindow();if(!$p.WaitForExit(5000) -and $p.Path -eq (Join-Path $dst.FullName "LauncherVI.exe")){Stop-Process -InputObject $p; $p.WaitForExit()}}
 }

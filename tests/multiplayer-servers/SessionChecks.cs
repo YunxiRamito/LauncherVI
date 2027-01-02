@@ -29,6 +29,7 @@ internal static class SessionChecks
             Action? accountChanged = null;
             int connects = 0, submitted = 0, notices = 0, handoffs = 0, prompts = 0;
             MultiplayerListing[] directory = [listing];
+            bool directoryUnavailable = false;
             int generation = 0, accessRequests = 0, signIns = 0;
             bool authenticated = true;
             bool busy = false, changeDuringConnect = false, changeDuringSave = false;
@@ -44,6 +45,7 @@ internal static class SessionChecks
             {
                 switch (request.RequestUri!.Segments.Last())
                 {
+                    case "servers" when directoryUnavailable: throw new HttpRequestException("fixture unavailable");
                     case "servers": return Json(new { schemaVersion = 1, servers = directory });
                     case "access":
                         accessRequests++;
@@ -84,6 +86,29 @@ internal static class SessionChecks
             await lifetime.Latest;
             check(page.Labels().Action == "join" && page.ClientRepository == repo && page.PrimaryLabel == "join" &&
                 page.PrimaryEnabled, "The server repo overrides the single-player selection");
+            network.ManualOffline = true;
+            check(page.PrimaryLabel == "serverOffline" && !page.PrimaryEnabled &&
+                page.Presence(page.Target.Listing) is { State: "offline", Count: null },
+                "Manual offline suppresses stale player counts and disables the public join button");
+            foreach (var maintenance in new[] { "maintenance", "scheduled", "paused" })
+                check(page.Presence(listing with { State = maintenance }) is { Busy: true, Count: null },
+                    "Manual offline preserves known maintenance: " + maintenance);
+            network.ManualOffline = false;
+            check(page.PrimaryEnabled && page.PrimaryLabel == "join" && page.Presence(page.Target.Listing).State == "online",
+                "Leaving manual offline restores the active server state");
+            page.Leave();
+            check(page.Presence(null).State == "checking", "A closed session must not publish stale status");
+            directory = [];
+            page.Enter();
+            await lifetime.Latest;
+            check(!page.Unavailable && page.Target == MultiplayerServer.Empty && page.Presence(null).State == "unknown" &&
+                !page.PrimaryEnabled, "An empty directory is distinct from a network failure");
+            directoryUnavailable = true;
+            page.Enter();
+            await lifetime.Latest;
+            check(page.Unavailable && page.Presence(null).State == "offline" && !page.PrimaryEnabled,
+                "An unreachable directory with no available server must show offline");
+            directoryUnavailable = false;
 
             async Task ShowAsync(MultiplayerListing item)
             {

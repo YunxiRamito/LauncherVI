@@ -42,6 +42,12 @@ internal static class PackageCleanupChecks
 
         string expired = Write(staging, Download());
         string partial = Write(staging, Download() + $".{Guid.NewGuid():N}.partial");
+        string delta = Write(staging, Download() + ".delta");
+        string deltaPartial = Write(staging, Download() + $".delta.{Guid.NewGuid():N}.partial");
+        string rebuild = Write(staging, Download() + ".rebuild");
+        UpdatePackageCleanup.Release(staging, delta);
+        UpdatePackageCleanup.Release(staging, rebuild);
+        Check(File.Exists(delta) && File.Exists(rebuild), "direct release accepted a delta work file");
         string legacy = Write(staging, Download("0.2.0-rc.1"));
         string active = Write(staging, Download());
         string busy = Write(staging, Download());
@@ -52,6 +58,9 @@ internal static class PackageCleanupChecks
             Write(staging, "LauncherVI-0.3.6.2.zip"), Write(staging, "manual-" + Download()),
             Write(staging, Download("01.2.3.4")), Write(staging, Download("9999999999.2.3.4")),
             Write(staging, Download("1.2.3.4-preview")), Write(staging, Download() + ".partial"),
+            Write(staging, Download() + ".delta", old: false), Write(staging, Download() + ".rebuild", old: false),
+            Write(staging, Download() + ".delta.rebuild"), Write(staging, Download() + ".delta.partial"),
+            Write(staging, Download() + $".rebuild.{Guid.NewGuid():N}.partial"), Write(staging, "manual.zip.delta"),
             Write(staging, $"{Guid.Empty:N}-LauncherVI-0.3.6.2.zip")
         ];
         UpdatePackageCleanup.CleanupExpired(staging, null, new CancellationToken(true));
@@ -62,6 +71,7 @@ internal static class PackageCleanupChecks
             UpdatePackageCleanup.CleanupExpired(staging, active);
         }
         Check(!File.Exists(expired) && !File.Exists(legacy) && !File.Exists(partial), "expired downloads were not reclaimed");
+        Check(!File.Exists(delta) && !File.Exists(deltaPartial) && !File.Exists(rebuild), "expired delta files were not reclaimed");
         Check(keep.All(File.Exists), "active, locked, fresh, nested or unowned file removed");
         UpdatePackageCleanup.Release(staging, keep[3]);
         UpdatePackageCleanup.Release(staging, keep[4]);

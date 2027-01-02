@@ -1,0 +1,172 @@
+using System.IO.Compression;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text.Json;
+using LauncherVI.Updates;
+
+internal static class DeltaChecks
+{
+    private const string From = "2.0.3.0", To = "2.0.4.0";
+    private const string Stem = "LauncherVI-" + To + "-from-" + From;
+    private static readonly Uri R2 = new("https://dl.ramirinko.top/launcher/manifest.json");
+    private static readonly Uri Git = new("https://github.com/YunxiRamito/LauncherVI/releases/latest/download/manifest.json");
+
+    internal static async Task RunAsync(string root)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var dir = Directory.CreateDirectory(Path.Combine(root, "delta")).FullName;
+        string install = Directory.CreateDirectory(Path.Combine(dir, "installed")).FullName;
+        foreach (string name in new[] { "coreclr.dll", "Microsoft.UI.Xaml.dll", "Microsoft.Windows.SDK.NET.dll" })
+            File.Copy(typeof(DeltaChecks).Assembly.Location, Path.Combine(install, name));
+        foreach (string name in new[] { "hostfxr.dll", "hostpolicy.dll", "System.Private.CoreLib.dll",
+            "Microsoft.WindowsAppRuntime.dll", "Microsoft.WindowsAppRuntime.pri", "WinRT.Runtime.dll" })
+            File.WriteAllText(Path.Combine(install, name), "runtime");
+        string runtime = UpdateRuntimeIdentity.Capture(install);
+        Require(runtime.Length > 0, "runtime fixture");
+        using RSA rsa = RSA.Create(2048);
+        var random = new Random(101);
+        byte[] app = new byte[65536], font = new byte[131072];
+        random.NextBytes(app);
+        random.NextBytes(font);
+        string exe = Path.Combine(install, "LauncherVI.exe"), resource = Path.Combine(install, "font.ttf");
+        File.WriteAllBytes(exe, app);
+        File.WriteAllBytes(resource, font);
+        string old = Path.Combine(dir, "old.zip"), target = Path.Combine(dir, "target.zip");
+        WriteZip(old);
+        app[45000]++;
+        WriteZip(Path.Combine(dir, "raw.zip"));
+        DeltaBuilder.Canonicalize(Path.Combine(dir, "raw.zip"), target);
+        app[45000]--;
+        byte[] full = File.ReadAllBytes(target);
+        byte[] binary = Build(false), files = Build(true);
+        Require(binary.Length < files.Length && files.Length < full.Length, "delta sizes");
+        var manifest = Sign(new {
+            schema = 1, version = To, channel = "alpha", packageFile = $"LauncherVI-{To}.zip", runtime,
+            sizeBytes = full.Length, sha256 = Hash(full), publishedAt = DateTime.UtcNow.ToString(
+                "yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture)
+        });
+        byte[] Index(string from = From, string? digest = null, byte[]? changed = null) => Sign(new {
+            schema = 1, kind = "launcher-delta-v1", channel = "alpha", from, to = To, runtime,
+            targetSha256 = digest ?? Hash(full), targetSize = full.Length,
+            binary = Spec(changed ?? binary), files = Spec(files)
+        });
+        byte[] index = Index();
+        await Check("binary", index, binary, "binary");
+        await Check("no-index", null, binary, "full");
+        await Check("wrong-from", Index("2.0.2.0"), binary, "full");
+        await Check("wrong-target", Index(digest: Hash(files)), binary, "full");
+        using (var parsed = JsonDocument.Parse(index))
+        {
+            var tampered = JsonSerializer.SerializeToUtf8Bytes(new {
+                payload = parsed.RootElement.GetProperty("payload").GetString(),
+                signature = Convert.ToBase64String(new byte[256])
+            });
+            await Check("invalid-signature", tampered, binary, "full");
+        }
+        await Check("corrupt-binary", index, new byte[binary.Length], "binary,binary,files");
+        // The index can be correctly signed while the encoder uses a different target.
+        // Only a match against the independent full manifest permits handoff.
+        app[100]++;
+        WriteZip(Path.Combine(dir, "unrelated-raw.zip"));
+        app[100]--;
+        string otherZip = Path.Combine(dir, "unrelated.zip"), otherPatch = Path.Combine(dir, "unrelated.delta");
+        DeltaBuilder.Canonicalize(Path.Combine(dir, "unrelated-raw.zip"), otherZip);
+        DeltaBuilder.Build(old, otherZip, otherPatch);
+        var unrelated = File.ReadAllBytes(otherPatch);
+        await Check("wrong-reconstruction", Index(changed: unrelated), unrelated, "binary,files");
+        await Check("bad-recipe", Index(changed: [1, 2, 3]), [1, 2, 3], "binary,files");
+        File.WriteAllText(exe, "modified");
+        await Check("binary-base-changed", index, binary, "binary,files");
+        File.WriteAllBytes(exe, app);
+        File.Delete(resource);
+        await Check("missing-shared", index, binary, "binary,full");
+        File.WriteAllBytes(resource, font);
+        await Check("cancel", index, binary, "binary", cancel: true);
+        await Check("bridge", index, binary, "full", from: "1.2.1.0");
+        await Check("github-fallback", index, binary, "binary");
+        await Check("no-opt-in", index, binary, "full", from: null);
+        File.Delete(Path.Combine(install, "hostfxr.dll"));
+        await Check("runtime-missing", index, binary, "full");
+        Console.WriteLine("PASS: signed delta, binary/files/full fallback, corruption, cancellation, runtime and legacy routing");
+
+        async Task Check(string name, byte[]? plan, byte[] diff, string expected, bool cancel = false, string? from = From)
+        {
+            using var stop = new CancellationTokenSource();
+            List<string> requests = [];
+            int probes = 0;
+            using var handler = new AsyncFakeHandler();
+            handler.ReplyAsync = (request, _) =>
+            {
+                var uri = request.RequestUri!;
+                bool github = uri.Host == Git.Host;
+                string file = uri.Segments[^1];
+                Require(uri == UpdateFeedClient.ResolvePackageUri(github ? Git : R2, file), name + " origin");
+                byte[]? bytes;
+                if (file == Stem + ".delta.json")
+                {
+                    probes++;
+                    bytes = name == "github-fallback" && !github ? null : plan;
+                }
+                else if (file == Stem + ".binary.delta")
+                {
+                    Require(name != "github-fallback" || github, "use working source");
+                    requests.Add("binary");
+                    if (cancel) stop.Cancel();
+                    bytes = diff;
+                }
+                else if (file == Stem + ".files.delta") { requests.Add("files"); bytes = files; }
+                else
+                {
+                    Require(file == $"LauncherVI-{To}.zip", "unexpected update asset");
+                    requests.Add("full");
+                    bytes = full;
+                }
+                return Task.FromResult(bytes is null ? new HttpResponseMessage(HttpStatusCode.NotFound)
+                    : new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) });
+            };
+            using var client = new UpdateFeedClient(handler, rsa.ExportSubjectPublicKeyInfoPem(), "alpha", [R2, Git])
+                { DeltaInstallDirectory = install, DeltaBaseVersion = from };
+            var release = client.VerifyConfiguredEnvelope(manifest, R2);
+            string stage = Path.Combine(dir, "stage-" + name);
+            try
+            {
+                string result = await client.DownloadVerifiedAsync(release, stage, stop.Token);
+                Require(!cancel && File.ReadAllBytes(result).SequenceEqual(full), name + " full bytes");
+                Require(client.LastDownloadFeedUri == (name == "github-fallback" ? Git : R2), name + " source");
+                File.Delete(result);
+            }
+            catch (OperationCanceledException) when (cancel && stop.IsCancellationRequested) { }
+            Require(string.Join(",", requests) == expected, name + " got " + string.Join(",", requests));
+            if (name is "bridge" or "no-opt-in" or "runtime-missing") Require(probes == 0, name + " probe");
+            Require(!Directory.EnumerateFileSystemEntries(stage).Any(), name + " staging cleanup");
+        }
+
+        byte[] Build(bool filesOnly)
+        {
+            string path = Path.Combine(dir, filesOnly ? "files" : "binary");
+            DeltaBuilder.Build(old, target, path, filesOnly);
+            return File.ReadAllBytes(path);
+        }
+
+        void WriteZip(string path)
+        {
+            using var zip = ZipFile.Open(path, ZipArchiveMode.Create);
+            using (var stream = zip.CreateEntry("LauncherVI.exe").Open()) stream.Write(app);
+            using (var stream = zip.CreateEntry("font.ttf").Open()) stream.Write(font);
+        }
+
+        byte[] Sign(object obj)
+        {
+            byte[] payload = JsonSerializer.SerializeToUtf8Bytes(obj);
+            byte[] signature = rsa.SignData(payload, HashAlgorithmName.SHA256, RSASignaturePadding.Pss);
+            return JsonSerializer.SerializeToUtf8Bytes(new { payload, signature });
+        }
+    }
+
+    private static object Spec(byte[] bytes) => new { sizeBytes = bytes.Length, sha256 = Hash(bytes) };
+    private static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+    private static void Require(bool value, string reason)
+    {
+        if (!value) throw new Exception("Delta failure: " + reason);
+    }
+}

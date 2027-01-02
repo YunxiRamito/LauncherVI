@@ -103,7 +103,7 @@ public sealed partial class MainWindow
         foreach (var server in snapshot.Servers)
         {
             var listing = server.Listing;
-            var presence = MultiplayerPresence.From(listing);
+            var presence = _multiplayer.Presence(listing);
             rows.Add(new MultiplayerPickerEntry
             {
                 Index = rows.Count,
@@ -176,7 +176,7 @@ public sealed partial class MainWindow
                 "third_party" => "thirdParty",
                 _ => "notOpen"
             };
-            parts.Add(MultiplayerPresence.From(entry).Accessible(MpText) + " · " + MpText(access));
+            parts.Add(_multiplayer.Presence(entry).Accessible(MpText) + " · " + MpText(access));
             parts.Add(MpLocal(entry.Summary));
             parts.Add(MpLocal(entry.Description));
             parts.Add("FasterMP · P" + entry.Protocol + " · Build " + string.Join(" / ", entry.Builds));

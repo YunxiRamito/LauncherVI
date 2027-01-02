@@ -1,4 +1,4 @@
-﻿# 一条命令产出 alpha 安装包：发布应用 → 构建运行时助手 → Inno 编译 → 打更新包 → 生成签名清单。
+# 一条命令产出 alpha 安装包：发布应用 → 构建运行时助手 → Inno 编译 → 打更新包 → 生成签名清单。
 # 用法：pwsh -NoProfile -File tools\build-installer.ps1 -Version <四段 FileVersion>
 param(
     [string]$Version = '',
@@ -6,6 +6,7 @@ param(
     [string]$TrustFile = 'Updates\trust.preview.json',
     # Optional local rehearsal only. This never changes the signed update payload.
     [string]$FontBaseline = '',
+    [string]$DeltaBaselineManifest = '',
     [switch]$BuildFontPatch,
     [switch]$LegacyUpgrade,
     # 仅在确认再分发许可后传入仓库外的五音目录，源码构建不含媒体。
@@ -81,6 +82,7 @@ if (-not $runtimeConfig.runtimeOptions.includedFrameworks) {
     throw "LauncherVI.runtimeconfig.json 没有 includedFrameworks：这次发布是框架依赖的，不能当自包含包发。"
 }
 . (Join-Path $PSScriptRoot 'LauncherPayload.ps1')
+& "$PSScriptRoot/Export-LauncherSymbols.ps1" -AppDirectory $appDir -ArchiveRoot (Join-Path (Split-Path $publish -Parent) 'private-symbols')
 if (-not (Test-Path -LiteralPath (Join-Path $appDir $script:LauncherWhaleSprite) -PathType Leaf)) {
     throw "发布产物缺少 AI 思考动画资源 $script:LauncherWhaleSprite"
 }
@@ -162,7 +164,7 @@ Write-Host ("   载荷分类：启动器自有 {0} 个 / 运行时与 SDK {1} �
 
 New-Item -ItemType Directory -Force -Path $feedDir | Out-Null
 $zip = Join-Path $feedDir "LauncherVI-$Version.zip"
-$zipInfo = Write-LauncherAppOnlyZip -Payload $payloadSplit -Destination $zip
+$zipInfo = Write-LauncherAppOnlyZip -Payload $payloadSplit -Destination $zip -CanonicalizeWithDotnet $dotnet
 Write-Host ("   更新包：{0} 个文件 / 未压缩 {1:N1} MB -> {2:N1} MB" -f
     $zipInfo.Count, ($zipInfo.Bytes / 1MB), ((Get-Item $zip).Length / 1MB))
 
@@ -197,6 +199,10 @@ $rsa.ImportFromPem((Get-Content -Raw -Encoding UTF8 $keyPath))
 $signature = $rsa.SignData($payloadBytes, [System.Security.Cryptography.HashAlgorithmName]::SHA256,
     [System.Security.Cryptography.RSASignaturePadding]::Pss)
 try {
+    if ($DeltaBaselineManifest) {
+        & "$PSScriptRoot/New-LauncherDelta.ps1" -BaselineManifest $DeltaBaselineManifest -TargetZip $zip `
+            -TargetPayload $payload -Signer $rsa -OutputDirectory (Join-Path $publish "delta-$Version") -Dotnet $dotnet
+    }
     # Keep the complete signed upgrade for the 1.2.1 bridge. The optional
     # schema-2 patch belongs to a separate endpoint for later 2.x clients.
     if ($BuildFontPatch -and $requiredFonts.Count -eq 6 -and

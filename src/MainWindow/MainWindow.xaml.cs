@@ -405,25 +405,22 @@ public sealed partial class MainWindow : Window
             ParamsFlyout.Dismissed += OnOverlayDismissed;
             AiChatDrawer.Dismissed += OnOverlayDismissed;
             RepositoryPickerPanel.Dismissed += OnOverlayDismissed;
-            if (MultiplayerPageEnabled)
+            void OnServerDismissed(object? sender, EventArgs args)
             {
-                void OnServerDismissed(object? sender, EventArgs args)
-                {
-                    if (_closed) return;
-                    OnOverlayDismissed(sender, args);
-                    if (MpVisible && !MainInteractionBlocked && E5Server.IsEnabled) E5Server.Focus(FocusState.Programmatic);
-                }
-                ServerPickerPanel.Dismissed += OnServerDismissed;
-                long visibility = ServerPickerPanel.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) =>
-                {
-                    if (ServerPickerPanel.IsOpen) SetMainInteractive(false);
-                });
-                _modules.GameLaunch.OnClose("lobby.picker", () =>
-                {
-                    ServerPickerPanel.Dismissed -= OnServerDismissed;
-                    ServerPickerPanel.UnregisterPropertyChangedCallback(UIElement.VisibilityProperty, visibility);
-                });
+                if (_closed) return;
+                OnOverlayDismissed(sender, args);
+                if (MpVisible && !MainInteractionBlocked && E5Server.IsEnabled) E5Server.Focus(FocusState.Programmatic);
             }
+            ServerPickerPanel.Dismissed += OnServerDismissed;
+            long serverPickerVisibility = ServerPickerPanel.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) =>
+            {
+                if (ServerPickerPanel.IsOpen) SetMainInteractive(false);
+            });
+            _modules.GameLaunch.OnClose("lobby.picker", () =>
+            {
+                ServerPickerPanel.Dismissed -= OnServerDismissed;
+                ServerPickerPanel.UnregisterPropertyChangedCallback(UIElement.VisibilityProperty, serverPickerVisibility);
+            });
             void OnSaveDismissed(object? sender, EventArgs args)
             {
                 if (_closed) return;
@@ -1033,7 +1030,7 @@ public sealed partial class MainWindow : Window
                 ShowGreetingPresence(null);
                 RefreshRepositoryList();
                 InitializeHomeCanvas();
-                if (companionProbe == "lobby" && MultiplayerPageEnabled)
+                if (companionProbe == "lobby")
                     DispatcherQueue.TryEnqueue(() => _ = _modules.Core.RunAsync("lobby.demo", () => NavigateToAsync(ShellPage.Multiplayer)));
                 if (companionProbe == "companion-mod")
                     _ = _modules.Mod.RunAsync("RunModsProbe", () => RunModsProbeAsync());
@@ -1384,11 +1381,8 @@ public sealed partial class MainWindow : Window
         });
         foreach (var item in HomeMenu.Children.OfType<Button>())
             _mainFocusFrost.Attach(item);
-        if (MultiplayerPageEnabled)
-        {
-            _mainFocusFrost.Attach(E5Join, isPrimaryAccent: true);
-            foreach (var control in new[] { E5Server, E5Details, E5News, E5Profile }) _mainFocusFrost.Attach(control);
-        }
+        _mainFocusFrost.Attach(E5Join, isPrimaryAccent: true);
+        foreach (var control in new[] { E5Server, E5Details, E5News, E5Profile }) _mainFocusFrost.Attach(control);
         _mainFocusFrost.Attach(GreetingAvatarButton);
         _mainFocusFrost.Attach(LauncherAnnouncementDetails);
         LauncherAnnouncementDetails.Loaded += (_, _) => UpdateFocusTargets();

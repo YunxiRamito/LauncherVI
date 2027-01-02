@@ -7,11 +7,11 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using LauncherVI.Engine;
 
 namespace LauncherVI;
 
-internal sealed class WorkshopCompatibilityStore(string file, string publicKey, TimeProvider clock)
+internal sealed class WorkshopCompatibilityStore(string file, string publicKey, TimeProvider clock,
+    Action<string>? log = null)
 {
     private static readonly Uri Endpoint = new("https://dl.ramirinko.top/workshop/compatibility/v1.json");
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(4);
@@ -104,7 +104,7 @@ internal sealed class WorkshopCompatibilityStore(string file, string publicKey, 
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             _nextRefresh = clock.GetUtcNow().AddMinutes(1);
-            try { LauncherLog.Write("workshop", $"Compatibility refresh unavailable ({ex.GetType().Name})."); }
+            try { log?.Invoke($"Compatibility refresh unavailable ({ex.GetType().Name})."); }
             catch (Exception) { /* Logging cannot invalidate a successful catalog fetch. */ }
         }
     }

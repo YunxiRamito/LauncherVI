@@ -12,6 +12,7 @@
     <IntermediateOutputPath>$(BaseIntermediateOutputPath)$(Configuration)/preview/</IntermediateOutputPath>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../ObsoleteFiles.json" LogicalName="LauncherVI.Updates.ObsoleteFiles.json" />
     <EmbeddedResource Include="../trust.alpha.json" Condition="'$(ManualPreviewChecks)' != 'true'" LogicalName="LauncherVI.Updates.Trust.json" />
     <EmbeddedResource Include="../trust.preview.json" Condition="'$(ManualPreviewChecks)' == 'true'" LogicalName="LauncherVI.Updates.Trust.json" />
     <Compile Include="../../src/MainWindow/MainWindow.UpdateCoordinator.cs;UpdateCoordinatorChecks.cs.in" />
@@ -23,6 +24,8 @@
     <Compile Include="../UpdateHelperLauncher.cs" />
     <Compile Include="../UpdateRuntimeIdentity.cs" />
     <Compile Include="../UpdateReclamation.cs;../UpdatePackageCleanup.cs;../StagedUpdateStore.cs;PackageCleanupChecks.cs.in" />
+    <Compile Include="../Delta/*.cs;../UpdateObsolete*.cs;DeltaChecks.cs.in;ObsoleteChecks.cs.in" />
+    <Compile Include="../../tools/DeltaBuilder/DeltaBuilder.cs;../../tools/DeltaBuilder/DeltaEncoder.cs" />
     <Compile Include="Checks.cs.in;../UpdateFeedClient.cs;../UpdateHealthReporter.cs;../UpdateVersion.cs;../UpdateTrustConfiguration.cs;../UpdateUiSnapshot.cs;../UpdateHelperProtocol.cs;../UpdateHelperStaging.cs;../UpdateWatchdog.cs" />
   </ItemGroup>
 </Project>

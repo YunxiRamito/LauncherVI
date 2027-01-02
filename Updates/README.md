@@ -4,6 +4,27 @@
 
 正式版沿用 1.2.1 的正式更新通道，构建时显式指定 `-Channel alpha -TrustFile Updates\trust.alpha.json`。1.2.1 从 `manifest-v2.json` 获取 2.0 的签名清单。旧入口 `manifest.json` 和对应的镜像清单继续提供 1.2.1 及其原版更新包，供更早的客户端分两步升级。正式发布前用原版 1.2.1 核对签名、下载、应用和重启。
 
+## 差分下载和旧版兼容
+
+| 本机客户端 | 更新路径 |
+|---|---|
+| 1.2.0 | 由原清单和完整包先更新至 1.2.1。重启后再检查下一版 |
+| 1.2.1、2.0.0 至 2.0.2 | 继续读取原有 schema 1 的 `manifest-v2.json`，下载含完整字体的应用 ZIP |
+| 带差分下载器的正式版 | 先验同一份完整包清单，再按本机四段版本和目标版本找独立签名索引 |
+| 运行时不匹配或缺失 | 使用完整安装器。首次获得差分能力也要先完成一次完整应用更新 |
+
+旧入口只投放 1.2.1，保持清单签名在 90 天有效期内。禁止将差分附件上传到旧清单、完整应用包或固定安装器的路径。旧版无法识别差分索引，也无需执行新的安装协议。
+
+### 生成、选择与回退
+
+1. 发布构建给 `tools/build-installer.ps1` 传入 `-DeltaBaselineManifest`，指向上一版签名完整清单。基线 ZIP 与清单位于同一目录。构建器在生成新完整包摘要前按固定的 .NET 8 写法规范化 ZIP。请勿重新压缩历史包。[差分构建器](../tools/DeltaBuilder/README.md)逐个还原并对比目标 ZIP。只保留比完整包小的差分。
+2. 附件输出至 `delta-<目标版本>/`。以 `LauncherVI-<目标版本>-from-<本机版本>` 为前缀，先上传 `.binary.delta` 和/或 `.files.delta`，再上传 `.delta.json`。R2 使用 `launcher/packages/`，GitHub Release 使用扁平附件。使用原有受信任域名和固定的文件名，不接受索引里的外部下载地址。保留原有各节点的完整包。
+3. [客户端](Delta/UpdateFeedClient.Delta.cs)按原有来源顺序探测支持附件的静态站点。总探测预算 4 秒。索引由相同发布公钥验签，必须匹配通道、起止版本、运行时、当前有效的完整包长度及 SHA-256。按体积从小到大下载，复用原来的断点续传、切源、取消和下载校验。若两类补丁共同依赖的文件缺失或有变，直接取完整包。
+4. 在安装目录外组装 ZIP。只有长度和 SHA-256 与已签名的完整包完全相同时才能暂存并交给助手。失败时继续原始完整包路径。用户取消或切网时停止，不再发起回退下载。助手仍需独立验签、校验本机运行时、执行安装和启动健康检查。
+5. [废弃文件表](ObsoleteFiles.json)随客户端编译，只在健康观察通过、回滚窗口关闭后清理历史版本的已知文件。路径、长度、摘要均要匹配，遇到文件被修改、占用或目录重解析点时保留。此规则也覆盖旧助手向新版的首次升级。回退版本指针时保留版本化附件，索引与目标完整包不符时不会被使用。
+
+在独立临时目录执行 `dotnet run --project Updates/test -c Release -- <目录> --bridge-only`、`dotnet run --project tests/delta-archive -c Release -- <目录>` 及 `pwsh -NoProfile -File tests/delta-archive/Test-Publication.ps1 -Scratch <目录>`。测试仅使用临时密钥与模拟响应。
+
 ## 历史预览版
 
 当前预览版仅允许手动下载安装器。构建时使用 `-Channel preview -TrustFile Updates\trust.preview.json`，发布标签为 `v2.0.0-alpha.2`，内部数字版本为 `1.9.1.0`。预览配置不包含公钥或更新源，无法接收历史 `alpha` 正式通道的包。请从 [GitHub Releases](https://github.com/YunxiRamito/LauncherVI/releases) 选择预览版安装器。退出预览时卸载独立的 Preview，保留正式版与其数据。不要向正式版更新源推送预览包。

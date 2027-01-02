@@ -1,0 +1,57 @@
+using System.Security.Cryptography;
+using LauncherVI.Updates;
+
+internal static class ObsoleteChecks
+{
+    internal static async Task RunAsync(string root)
+    {
+        static void Check(bool pass, string reason)
+        {
+            if (!pass) throw new InvalidOperationException("Obsolete file cleanup: " + reason);
+        }
+
+        var catalog = UpdateObsolete.ReadCatalog();
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in catalog)
+        {
+            string path = UpdateInstallTransaction.OverlayJournal.ValidateSafeRelativePath(entry.Path);
+            Check(names.Add(path), "duplicate path");
+            Check(entry.Path is "LauncherVI.pdb" or "LauncherVI.Updates.pdb" or "LauncherVI.InfoHost.pdb"
+                or "LauncherVI.PluginApi.pdb" || entry.Path == "Resources/Multiplayer/" + Path.GetFileName(path)
+                && path.EndsWith(".png", StringComparison.Ordinal), "unexpected ownership boundary");
+            Check(entry.Artifacts.Length > 0 && entry.Artifacts.All(a => a.Size > 0 &&
+                UpdateVersion.IsValid(a.Version) && Convert.FromHexString(a.Sha256).Length == 32), "invalid file identity");
+        }
+        Check(names.Count == 13 && catalog.Sum(e => e.Artifacts.Length) == 33, "review changes to the historical catalog");
+        if (!OperatingSystem.IsWindows()) return;
+
+        string install = Directory.CreateDirectory(Path.Combine(root, "obsolete", "app")).FullName;
+        string file = Path.Combine(install, "LauncherVI.pdb");
+        string plugin = Path.Combine(install, "user.plugin.dll");
+        byte[] contents = "old symbol bytes"u8.ToArray();
+        var owned = new UpdateObsolete.Entry("LauncherVI.pdb",
+            [new("2.0.2.0", contents.Length, Convert.ToHexString(SHA256.HashData(contents)))]);
+        await File.WriteAllBytesAsync(file, contents);
+        await File.WriteAllBytesAsync(plugin, contents);
+        UpdateObsolete.AfterPromotion(install, "2.0.3.0", null);
+        Check(File.Exists(file) && File.Exists(plugin), "unrecognized files must survive promotion");
+        using (File.OpenRead(file))
+        {
+            UpdateObsolete.Retire(install, owned);
+            Check(File.Exists(file), "locked file");
+        }
+        await File.WriteAllBytesAsync(file, "new symbol bytes"u8.ToArray());
+        UpdateObsolete.Retire(install, owned);
+        Check(File.Exists(file), "same size with modified contents");
+        await File.WriteAllBytesAsync(file, contents);
+        UpdateObsolete.Retire(install, owned);
+        Check(!File.Exists(file) && File.Exists(plugin), "retire only the approved path and digest");
+        try { UpdateObsolete.Retire(install, owned with { Path = "../user.plugin.dll" }); }
+        catch (InvalidDataException)
+        {
+            Console.WriteLine("PASS: embedded retirement catalog, ownership, sharing, digest and traversal guards");
+            return;
+        }
+        throw new InvalidOperationException("Retired file escaped installation.");
+    }
+}
