@@ -5,7 +5,7 @@ namespace LauncherVI;
 
 internal static class UrsaActivation
 {
-    internal enum Outcome { Activated, Unsupported, Changed, Failed, WriteFailed, IssueFailed, InvalidFiles }
+    internal enum Outcome { Activated, Unsupported, Changed, Failed, WriteFailed, IssueFailed, InvalidFiles, Busy }
     internal readonly record struct Result(Outcome State, Issue.Status? IssueStatus = null);
 
     // Only closed enums can cross this boundary. Never accept provider text, identifiers or arguments.

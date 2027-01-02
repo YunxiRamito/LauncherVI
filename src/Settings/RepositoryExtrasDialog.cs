@@ -22,6 +22,7 @@ internal sealed record PendingRepositoryExtra(
     WorkshopItem? Workshop = null)
 {
     internal string[]? PackComponents { get; set; }
+    internal bool InitiallyChecked { get; init; } = true;
 }
 
 internal sealed record RepositoryExtrasSelection(
@@ -153,7 +154,7 @@ internal static class RepositoryExtrasDialog
             if (!string.IsNullOrWhiteSpace(item.Description)) detail.Children.Add(Label(item.Description));
             var box = new CheckBox
             {
-                Content = detail, IsChecked = true, MinWidth = 0, Padding = new Thickness(8, 3, 0, 3),
+                Content = detail, IsChecked = item.InitiallyChecked, MinWidth = 0, Padding = new Thickness(8, 3, 0, 3),
                 HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
             };
             AutomationProperties.SetAutomationId(box, "ExtraItem_" + item.Extra.Id);

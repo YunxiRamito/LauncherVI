@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO;
+using System.Text.Json;
 using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -103,6 +104,7 @@ public sealed partial class ModsPane
         await AiChatDrawerPane.Until(() => !pane._modActionBusy && Dialog() is null, "pack menu released its action");
         if (File.ReadAllText(Path.Combine(root, config)) != "flag=on")
             throw new InvalidOperationException("Cancel changed the configuration.");
+        await pane.CheckOrdinaryMenuAsync((StackPanel)window.Content, build, mod, text, Dialog);
         foreach (string language in new[] { "zh-CN", "zh-Hant", "en", "ja" })
         {
             var locale = new LauncherText(CultureInfo.GetCultureInfo(language), language);
@@ -121,6 +123,77 @@ public sealed partial class ModsPane
             Program.Record($"PASS {language} rollback failure, skipped version and rejected preference");
         }
         await WorkshopPane.CheckUrsaUpgradeReviewAsync(window, pane.DialogTheme, text, root);
+    }
+
+    private async Task CheckOrdinaryMenuAsync(StackPanel host, InstalledBuild build,
+        WorkshopInstalledRecord pack, LauncherText text, Func<ContentDialog?> dialog)
+    {
+        // Match the five groups and twenty inputs of Police Ecology Optimize 1.57.
+        const string id = "fixture.grouped";
+        string declaration = $"mods/{id}.vi-menu.json";
+        var groups = Enumerable.Range(0, 5).Select(g => new
+        {
+            key = $"group{g}", type = "group", label = new { en = $"Group {g}" }, expanded = true,
+            fields = Enumerable.Range(g * 4, 4).Select(i => new
+            {
+                key = $"option{i}", type = "toggle", label = new { en = $"Option {i}" }, @default = false
+            })
+        });
+        WorkshopInstalledRecord Install(string name, string file, string content)
+        {
+            string path = Path.Combine(build.Directory, file);
+            File.WriteAllText(path, content);
+            return new()
+            {
+                Id = name, Kind = "mod", SourceType = "workshop", Enabled = true, Version = "1.57",
+                InstalledPath = build.Directory, TargetRepo = build.Repo, TargetVersion = build.Version,
+                TargetBuildId = build.BuildId, Files = [file],
+                FileHashes = new() { [file] = LauncherWorkshopStore.ComputeFileSha256(path) }
+            };
+        }
+        var registry = LauncherWorkshopRegistry.Default();
+        registry.Save([pack, Install(id, declaration, JsonSerializer.Serialize(new { schema = 1, fields = groups })),
+            Install("fixture.plain", "mods/plain.txt", "No menu declared")]);
+        var records = registry.ReadInventory();
+        _configurableRows = ModConfigSession.ConfigurableRows(records);
+        var batch = new PackageSelection<WorkshopInstalledRecord>("Fixture", T, _dynamicToggles, () => { });
+        Border Card(string name)
+        {
+            var record = records.Single(r => r.Id == name);
+            if (HealthOf(record) != ModHealth.Ready) throw new InvalidOperationException($"Unhealthy fixture {name}");
+            var card = BuildModCard(batch, record, null);
+            host.Children.Insert(0, card);
+            return card;
+        }
+        var grouped = Card(id);
+        var plain = Card("fixture.plain");
+        await AiChatDrawerPane.Until(() => grouped.IsLoaded && plain.IsLoaded && plain.ActualHeight > 0,
+            "ordinary Mod rows laid out");
+        static IEnumerable<Button> Buttons(Border card, string prefix) =>
+            AiChatDrawerPane.VisualDescendants<Button>(card).Where(button =>
+                AutomationProperties.GetAutomationId(button).StartsWith(prefix, StringComparison.Ordinal));
+        var open = Buttons(grouped, "ModMenu_").Single();
+        var more = Buttons(grouped, "ModMore_").Single();
+        if (!open.IsEnabled || open.Visibility != Visibility.Visible || open.ActualWidth <= 0 || open.ActualHeight <= 0 ||
+            AutomationProperties.GetName(open) != text.Get("modsMenu") ||
+            open.TransformToVisual(grouped).TransformPoint(default).X + open.ActualWidth >
+                more.TransformToVisual(grouped).TransformPoint(default).X ||
+            Buttons(plain, "ModMenu_").Any() || !Buttons(plain, "ModMore_").Single().IsEnabled)
+            throw new InvalidOperationException("Only the declared ordinary Mod should offer Menu beside More.");
+        AiChatDrawerPane.Press(open);
+        await AiChatDrawerPane.Until(() => dialog() is { IsLoaded: true } d &&
+            AutomationProperties.GetAutomationId(d) == "ModSettingsDialog" &&
+            AiChatDrawerPane.VisualDescendants<Expander>(d).Count(e =>
+                AutomationProperties.GetAutomationId(e).StartsWith("ModSetting_group", StringComparison.Ordinal)) == 5 &&
+            AiChatDrawerPane.VisualDescendants<ToggleSwitch>(d).Count(t =>
+                AutomationProperties.GetAutomationId(t).StartsWith("ModSetting_option", StringComparison.Ordinal)) == 20,
+            "ordinary Mod Menu opens five groups with twenty inputs");
+        await AiChatDrawerPane.ClickDialogAsync(dialog()!, false);
+        await AiChatDrawerPane.Until(() => !_modActionBusy && dialog() is null, "ordinary Mod menu cancelled");
+        if (File.Exists(Path.Combine(LauncherPaths.DataDir, "mod-menus", $"mod-{id}.json")))
+            throw new InvalidOperationException("Cancel persisted ordinary Mod settings.");
+        host.Children.Remove(grouped);
+        host.Children.Remove(plain);
     }
 }
 
@@ -169,6 +242,14 @@ public sealed partial class WorkshopPane
         if (await choice is not null) throw new InvalidOperationException("Cancel accepted the upgrade.");
         Program.Record("PASS Ursa X2 removal named and upgrade cancelled");
 
+        var installed = new WorkshopInstalledRecord
+        {
+            Id = item.Id, Kind = item.Kind, SourceType = "workshop", Enabled = true,
+            Version = core.Version, PackLayout = "ursa-v1", InstalledPath = root,
+            PackComponents = [new("core", core.Version, core.Sha256, false, ["mods/UrsaBootstrap.dll"], "", [], Required: true)]
+        };
+        await pane.CheckInlineLicenseAsync(item, build, installed, () => Dialog("WorkshopPackComponents"));
+
         pane._deployment = Program.Runtime.PortOperation;
         var row = new RowState();
         var messages = new List<string>();
@@ -201,6 +282,80 @@ public sealed partial class WorkshopPane
             for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
                 if (ContainsText(VisualTreeHelper.GetChild(parent, i), value)) return true;
             return false;
+        }
+    }
+
+    // Exercise the actual ContentDialog buttons without running a helper or contacting a provider.
+    private async Task CheckInlineLicenseAsync(WorkshopItem item, ModTargetBuild build,
+        WorkshopInstalledRecord installed, Func<ContentDialog?> visibleDialog)
+    {
+        int calls = 0;
+        CancellationToken request = default;
+        var reply = new TaskCompletionSource<UrsaActivation.Result>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<UrsaActivation.Result> Check(CancellationToken token)
+        {
+            calls++;
+            request = token;
+            return reply.Task.WaitAsync(token);
+        }
+        var choice = ChoosePackComponentsAsync(item, build, installed, null, () => IsLoaded,
+            PackManageAction.Configure, localOnly: false, keepInstalled: true, checkLicense: Check);
+        await AiChatDrawerPane.Until(() => visibleDialog() is { IsSecondaryButtonEnabled: true } d &&
+            d.SecondaryButtonText == PackActivationLabel(item) &&
+            AiChatDrawerPane.FindButton(d, "SecondaryButton") is { IsEnabled: true }, "Ursa inline check available");
+        var dialog = visibleDialog()!;
+        bool SameDialog() => !choice.IsCompleted && ReferenceEquals(visibleDialog(), dialog);
+        bool Shows(string message, InfoBarSeverity? severity = null) =>
+            SameDialog() && Find<InfoBar>(dialog, "WorkshopPackActivation") is
+                { IsOpen: true, IsLoaded: true, Visibility: Visibility.Visible, ActualHeight: > 0 } bar &&
+            bar.Message == message && (severity is null || bar.Severity == severity);
+        async Task StartAsync(int expected)
+        {
+            reply = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            AiChatDrawerPane.Press(AiChatDrawerPane.FindButton(dialog, "SecondaryButton")!);
+            await AiChatDrawerPane.Until(() => calls == expected && request.CanBeCanceled && !request.IsCancellationRequested &&
+                !dialog.IsPrimaryButtonEnabled && !dialog.IsSecondaryButtonEnabled &&
+                Shows(WorkshopPackActivation.Checking(_language)), $"Ursa check {expected} stays in the disabled picker");
+        }
+        async Task FinishAsync(UrsaActivation.Outcome outcome, InfoBarSeverity severity)
+        {
+            var result = new UrsaActivation.Result(outcome);
+            reply.SetResult(result);
+            await AiChatDrawerPane.Until(() => Shows(WorkshopPackActivation.Message(result, _language), severity) &&
+                dialog.IsSecondaryButtonEnabled && AiChatDrawerPane.FindButton(dialog, "SecondaryButton") is { IsEnabled: true },
+                $"Ursa {outcome} visible in the same picker with retry enabled");
+        }
+        await StartAsync(1);
+        await FinishAsync(UrsaActivation.Outcome.WriteFailed, InfoBarSeverity.Error);
+        await StartAsync(2);
+        await FinishAsync(UrsaActivation.Outcome.Activated, InfoBarSeverity.Success);
+        var policy = Find<LauncherComboBox>(dialog, "WorkshopPackUpdate_core");
+        if (policy is not { IsEnabled: true, SelectedIndex: 0 }) throw new InvalidOperationException("Core policy unavailable.");
+        policy.SelectedIndex = 1;
+        await AiChatDrawerPane.Until(() => SameDialog() && dialog.IsPrimaryButtonEnabled && !dialog.IsSecondaryButtonEnabled,
+            "Ursa picker remains editable and pending changes disable activation");
+        policy.SelectedIndex = 0;
+        await AiChatDrawerPane.Until(() => SameDialog() && !dialog.IsPrimaryButtonEnabled && dialog.IsSecondaryButtonEnabled,
+            "Restoring the original selection permits a fresh license check");
+        await StartAsync(3);
+        // The InfoBar template also contains a hidden CloseButton. Invoke the dialog footer.
+        var footer = VisualTreeHelper.GetParent(AiChatDrawerPane.FindButton(dialog, "SecondaryButton")!);
+        if (AiChatDrawerPane.FindButton(footer, "CloseButton") is not
+            { IsEnabled: true, Visibility: Visibility.Visible, ActualHeight: > 0 } close)
+            throw new InvalidOperationException("Ursa dialog close button unavailable.");
+        AiChatDrawerPane.Press(close);
+        await AiChatDrawerPane.Until(() => request.IsCancellationRequested, "Ursa close cancels the active request");
+        await AiChatDrawerPane.Until(() => choice.IsCompleted, "Ursa picker waits for the request to finish");
+        await AiChatDrawerPane.Until(() => visibleDialog() is null, "Ursa picker closed without a second dialog");
+        if (await choice is not null || calls != 3 || installed.PackComponents![0].Pinned)
+            throw new InvalidOperationException("Closing the Ursa picker submitted an operation or changed the installation.");
+
+        static T? Find<T>(DependencyObject parent, string id) where T : FrameworkElement
+        {
+            if (parent is T control && AutomationProperties.GetAutomationId(control) == id) return control;
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+                if (Find<T>(VisualTreeHelper.GetChild(parent, i), id) is { } child) return child;
+            return null;
         }
     }
 }

@@ -169,11 +169,37 @@ internal sealed class GameRunCoordinator(ModuleLifetime lifetime, LaunchSettings
                     ("game.log", job.LogGameOutput),
                     ("game.progress", view.Progress)), showConsole);
         }
-        Task<Process?> ObserveChildAsync(Process wrapper, CancellationToken cancellation)
+        async Task<Process?> ObserveChildAsync(Process wrapper, CancellationToken cancellation)
         {
             lifetime.TryRun("launch.wrapper-stop", view.RefreshStop);
-            if (darner is not null) return darner.ObserveAsync(wrapper, cancellation);
-            return GameWindowObserver.ObserveNerrGameAsync(wrapper, runPortDir, cancellation);
+            if (darner is null) return await GameWindowObserver.ObserveNerrGameAsync(wrapper, runPortDir, cancellation);
+            if (plan.Env.GetValueOrDefault("DARNER_LAUNCHER") != "0" ||
+                !LauncherDarnerLaunch.NativeOnly(repo, runVersion))
+                return await darner.ObserveAsync(wrapper, cancellation);
+
+            // Stay on the launcher's dispatcher for WinEvent delivery and release.
+            using var windows = new DarnerPreloadWindow(wrapper);
+            bool Cancel(Process target) => ReferenceEquals(target, wrapper) && windows.Cancel(target.Id);
+            var game = darner.ObserveAsync(wrapper, cancellation);
+            try
+            {
+                while (!game.IsCompleted)
+                {
+                    bool active = attempt.OwnsVisible(wrapper) && windows.Poll();
+                    if (active != (attempt.PreparationClose is not null))
+                    {
+                        attempt.PreparationClose = active ? Cancel : null;
+                        lifetime.TryRun("launch.darner-stop", view.RefreshStop);
+                    }
+                    await Task.WhenAny(game, Task.Delay(150));
+                }
+                return await game;
+            }
+            finally
+            {
+                attempt.PreparationClose = null;
+                lifetime.TryRun("launch.darner-stop", view.RefreshStop);
+            }
         }
         var started = await GameProcessHandoff.StartAsync(attempt, StartProcess,
             nerrNative || darner is not null ? ObserveChildAsync : null,

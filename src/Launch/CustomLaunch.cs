@@ -6,6 +6,19 @@ namespace LauncherVI;
 
 internal sealed class CustomLaunch
 {
+    internal const string WingVInRepository = "wingvindev/WingVIn";
+    internal const string WingVInProfile = "wingvin";
+
+    // Keep local selection and process tracking under @local. Only profile
+    // settings share the canonical repository key with a catalog installation.
+    internal static string ProfileRepo(UiSettings ui)
+    {
+        if (ui.SelectedRepo != LauncherLocalRepository.Id || !LauncherLocalRepository.IsWingVIn(ui.CustomRepositoryExecutable))
+            return ui.SelectedRepo;
+        return LauncherLocalRepository.NormalizeArguments(ui.CustomRepositoryArguments).FirstOrDefault() is null or "run"
+            ? WingVInRepository : ui.SelectedRepo;
+    }
+
     internal static async Task<bool> HandoffAsync(bool larp, Func<bool> current, Action prepareScript,
         Func<Task> prepareHeap, Func<Task> clean, Func<Task<bool>> begin, CancellationToken token)
     {
@@ -28,9 +41,11 @@ internal sealed class CustomLaunch
     private readonly string[] _arguments;
     private readonly Dictionary<string, string> _environment;
     private readonly LaunchParamsSettings? _parameters;
+    private readonly Dictionary<string, string>? _wingVInValues;
     internal bool Exists { get; private set; }
     internal bool IsLarp { get; private set; }
     internal bool AutoLmb { get; private set; }
+    internal bool AutoWingVIn => _wingVInValues is not null && _arguments.Length == 0;
 
     // Snapshot on the UI thread before even the first file probe. A picker edit
     // can change the live settings in place while a slow drive is responding.
@@ -45,7 +60,9 @@ internal sealed class CustomLaunch
         Executable = ui.CustomRepositoryExecutable;
         _arguments = LauncherLocalRepository.NormalizeArguments(ui.CustomRepositoryArguments);
         _environment = LauncherLocalRepository.NormalizeEnvironment(ui.CustomRepositoryEnvironment);
-        if (ui.CustomRepositoryPassLaunchParams && settings.Params.OverrideGameSettings)
+        if (LauncherLocalRepository.IsWingVIn(Executable))
+            _wingVInValues = new(settings.PortProfileValuesFor(WingVInRepository), StringComparer.OrdinalIgnoreCase);
+        if (ui.CustomRepositoryPassLaunchParams && (_wingVInValues is not null || settings.Params.OverrideGameSettings))
             _parameters = settings.Params.Clone();
     }
 
@@ -80,7 +97,14 @@ internal sealed class CustomLaunch
             env.TryGetValue(pair.Key, out var value) && value == pair.Value)) return false;
 
         var current = settings.Params;
-        if (!ui.CustomRepositoryPassLaunchParams || !current.OverrideGameSettings) return _parameters is null;
+        if (_wingVInValues is not null)
+        {
+            var live = settings.PortProfileValuesFor(WingVInRepository);
+            if (live.Count != _wingVInValues.Count || !_wingVInValues.All(pair =>
+                live.TryGetValue(pair.Key, out var value) && value == pair.Value)) return false;
+        }
+        if (!ui.CustomRepositoryPassLaunchParams || (_wingVInValues is null && !current.OverrideGameSettings))
+            return _parameters is null;
         return _parameters is { } saved &&
             (saved.Res, saved.Dlss, saved.Framegen, saved.FgType, saved.Fps, saved.RayTracing,
                 saved.TextureQuality, saved.VSync, saved.SeriesS) ==
@@ -91,8 +115,10 @@ internal sealed class CustomLaunch
                 current.ExtraSets.Where(e => e != null).Select(e => (e.Name, e.Value, e.Enabled)));
     }
 
-    internal (LaunchPlan Plan, GpuAdapter? Gpu, LaunchParamsSettings? MenuSettings, bool MissingGame)
-        Prepare(string gameDir, string gameExe)
+    internal static LaunchPlan Preview(LauncherSettings settings, string gameExe) =>
+        new CustomLaunch(settings).BuildPlan(settings.GameDir, gameExe);
+
+    private LaunchPlan BuildPlan(string gameDir, string gameExe)
     {
         var passThrough = _parameters is null ? null : LauncherLaunch.BuildLocalPassThrough(_parameters);
         var (effectiveArgs, effectiveEnv) = LauncherLocalRepository.BuildEffectiveLaunch(
@@ -100,14 +126,25 @@ internal sealed class CustomLaunch
         var localPlan = new LaunchPlan
         {
             Exe = Executable,
-            Workdir = Path.GetDirectoryName(Executable)!,
+            Workdir = Path.GetDirectoryName(Executable) ?? string.Empty,
             Args = [.. effectiveArgs],
             Env = effectiveEnv,
         };
+        if (_wingVInValues is not null && localPlan.Args.FirstOrDefault() == "run"
+            && LauncherPortProfiles.FindById(WingVInProfile) is { } profile)
+            return LauncherPortProfiles.ApplyToLaunchPlan(profile, localPlan, _wingVInValues,
+                localPlan.Workdir, LauncherPaths.DataDir, gameDir, applySidecars: false);
+        return localPlan;
+    }
+
+    internal (LaunchPlan Plan, GpuAdapter? Gpu, LaunchParamsSettings? MenuSettings, bool MissingGame)
+        Prepare(string gameDir, string gameExe)
+    {
+        var localPlan = BuildPlan(gameDir, gameExe);
         var gpu = IsLarp ? LauncherLarpLaunch.SelectGpu(LauncherGpuInventory.Detect()) : null;
         localPlan = LauncherLarpLaunch.Prepare(localPlan, gpu, gameExe, LauncherPaths.DataDir);
-        return (localPlan, gpu, _parameters,
-            (IsLarp && localPlan.Args.Count == 0) || (AutoLmb && !File.Exists(gameExe)));
+        return (localPlan, gpu, _wingVInValues is null ? _parameters : null,
+            (IsLarp && localPlan.Args.Count == 0) || ((AutoLmb || AutoWingVIn) && !File.Exists(gameExe)));
     }
 
     // powershell/cmd 按控制台代码页（中文机器 936）写错误，按 UTF-8 解会变乱码；其他端口（Rust 系）是 UTF-8，保持默认。

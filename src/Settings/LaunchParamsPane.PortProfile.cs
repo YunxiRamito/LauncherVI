@@ -80,7 +80,7 @@ public sealed partial class LaunchParamsPane
         if (_activeProfile is not { } profile || XamlRoot is null) return;
         string repo = _activeRepo;
         var result = await _gameControls.ManageAsync(XamlRoot, DialogTheme, repo, profile, CurrentLocale, _loc,
-            () => IsLoaded && _activeProfile == profile && repo == _access.Current.Ui.SelectedRepo);
+            () => IsLoaded && _activeProfile == profile && repo == CustomLaunch.ProfileRepo(_access.Current.Ui));
         if (result is bool saved) PinsChanged(saved);
     }
 
@@ -180,9 +180,13 @@ public sealed partial class LaunchParamsPane
     private PortLaunchProfile? ResolveCurrentProfile(bool forSearch = false)
     {
         var settings = _access.Current;
-        string repo = settings.Ui.SelectedRepo;
+        string repo = CustomLaunch.ProfileRepo(settings.Ui);
         if (string.IsNullOrWhiteSpace(repo) || repo == LauncherLocalRepository.Id)
             return null;
+        if (settings.Ui.SelectedRepo == LauncherLocalRepository.Id)
+            return forSearch
+                ? LauncherPortProfiles.FindById(CustomLaunch.WingVInProfile, LauncherPortProfiles.ProfilesForSearch)
+                : LauncherPortProfiles.FindById(CustomLaunch.WingVInProfile);
 
         if (forSearch && _activeProfile is not null && _activeRepo == repo && _renderedVersion == settings.Ui.SelectedVersion)
             return _activeProfile;
@@ -206,6 +210,9 @@ public sealed partial class LaunchParamsPane
     private void RefreshPortProfileMode(PortLaunchProfile? profile, string repo)
     {
         TriggerCloudProfileRefresh(force: false);
+        bool local = profile is not null && _access.Current.Ui.SelectedRepo == LauncherLocalRepository.Id;
+        PictureCard.Visibility = ProfileRecommendButton.Visibility = ProfileShareButton.Visibility =
+            local ? Visibility.Collapsed : Visibility.Visible;
         if (profile is null)
         {
             CancelPendingProfileRows();
@@ -259,8 +266,10 @@ public sealed partial class LaunchParamsPane
         _controlsIni = LauncherControlsIni.Load(profile, installDir: installDir);
 
         PortProfileHost.Visibility = Visibility.Visible;
-        ClassicHeaderHost.Visibility = Visibility.Collapsed;
-        ProfileExtrasToggleButton.Visibility = Visibility.Visible;
+        // Keep the local argument editor and its pass-through switch reachable.
+        ClassicHeaderHost.Visibility = local ? Visibility.Visible : Visibility.Collapsed;
+        ProfileExtrasToggleButton.Visibility = !local || _access.Current.Ui.CustomRepositoryPassLaunchParams
+            ? Visibility.Visible : Visibility.Collapsed;
         ApplyProfileExtrasVisibility();
 
         if (profile.Pages.Count == 0)
@@ -297,7 +306,7 @@ public sealed partial class LaunchParamsPane
         AutomationProperties.SetHelpText(ProfileRepoMetaText, details);
 
         var settings = _access.Current;
-        var installed = _access.Current.FindInstalled(repo);
+        var installed = settings.Ui.SelectedRepo == LauncherLocalRepository.Id ? null : settings.FindInstalled(repo);
         string version = settings.Ui.SelectedVersion.Length > 0
             ? settings.Ui.SelectedVersion
             : installed?.Version ?? string.Empty;
@@ -547,7 +556,7 @@ public sealed partial class LaunchParamsPane
                     _access.Current.PortProfileValuesFor(repo), _settingsIni, _controlsIni),
                 (Style)Resources["PaneSecondaryButtonStyle"], (Brush)Resources["PaneAccentBrush"],
                 (Brush)Resources["PaneMutedBrush"], _profileMotion,
-                () => profile == _activeProfile && repo == _access.Current.Ui.SelectedRepo,
+                () => profile == _activeProfile && repo == CustomLaunch.ProfileRepo(_access.Current.Ui),
                 PinsChanged, out var pin, CurrentLocale, () => ProfilePins_Click(ProfilePins, new RoutedEventArgs()));
             AutomationProperties.SetAutomationId(pin.Button, "PortOptionPin_" + option.Key);
             _pinButtons[option.Key] = pin;
@@ -1167,7 +1176,7 @@ public sealed partial class LaunchParamsPane
     private void CommitOptionValue(PortLaunchProfile profile, OptionBinding binding, string newValue)
     {
         if (_activeProfile != profile || !_activeOptionBindings.Contains(binding) || _profileLoading
-            || _activeRepo != _access.Current.Ui.SelectedRepo) return;
+            || _activeRepo != CustomLaunch.ProfileRepo(_access.Current.Ui)) return;
         PortProfileOption option = binding.Option;
         string target = option.Target.ToLowerInvariant();
         if (_gameControls.ReadOnly(option) || (_access.Game.IsRunning
@@ -1272,7 +1281,7 @@ public sealed partial class LaunchParamsPane
     private async void ConfirmResetSearchablePageAsync(PortLaunchProfile profile)
     {
         if (_resetPageDialogOpen || _pendingProfileRows is not null) return;
-        if (_access.Game.IsRunning || profile != _activeProfile || _activeRepo != _access.Current.Ui.SelectedRepo) return;
+        if (_access.Game.IsRunning || profile != _activeProfile || _activeRepo != CustomLaunch.ProfileRepo(_access.Current.Ui)) return;
         if (XamlRoot is not { } root) return;
 
         var stored = _access.Current.PortProfileValuesFor(_activeRepo);
@@ -1326,7 +1335,7 @@ public sealed partial class LaunchParamsPane
                 return;
             }
             if (!IsLoaded || _pendingProfileRows is not null || _access.Game.IsRunning
-                || profile != _activeProfile || repo != _activeRepo || repo != _access.Current.Ui.SelectedRepo)
+                || profile != _activeProfile || repo != _activeRepo || repo != CustomLaunch.ProfileRepo(_access.Current.Ui))
                 return;
             ResetSearchablePageToDefaults(profile);
         }
@@ -1339,7 +1348,7 @@ public sealed partial class LaunchParamsPane
     private void ResetSearchablePageToDefaults(PortLaunchProfile profile)
     {
         if (_pendingProfileRows is not null) return;
-        if (_access.Game.IsRunning || profile != _activeProfile || _activeRepo != _access.Current.Ui.SelectedRepo) return;
+        if (_access.Game.IsRunning || profile != _activeProfile || _activeRepo != CustomLaunch.ProfileRepo(_access.Current.Ui)) return;
         SoundRequested?.Invoke(this, "selected");
         var settings = _access.Current;
         bool touchedIni = false;
@@ -1580,7 +1589,9 @@ public sealed partial class LaunchParamsPane
     }
 
     private string? CurrentProfileInstallDir() =>
-        _activeRepo.Length > 0 ? _access.Current.FindInstalled(_activeRepo)?.PortDir : null;
+        _access.Current.Ui.SelectedRepo == LauncherLocalRepository.Id
+            ? System.IO.Path.GetDirectoryName(_access.Current.Ui.CustomRepositoryExecutable)
+            : _activeRepo.Length > 0 ? _access.Current.FindInstalled(_activeRepo)?.PortDir : null;
 
     private static string ResolveSettingsIniFileName(PortLaunchProfile profile, string? installDir)
     {
@@ -1620,6 +1631,12 @@ public sealed partial class LaunchParamsPane
 
         try
         {
+            if (_activeProfile.Id == CustomLaunch.WingVInProfile)
+            {
+                if (!string.IsNullOrEmpty(installDir) && Directory.Exists(installDir))
+                    LauncherPaths.RevealInExplorer(installDir);
+                return;
+            }
             LauncherPaths.EnsureDir(targetDir);
             LauncherPaths.RevealInExplorer(targetDir);
         }
@@ -1641,8 +1658,8 @@ public sealed partial class LaunchParamsPane
         if (_activeProfile is null)
             return;
 
-        ExtraSetsCard.Visibility = _profileExtrasExpanded ? Visibility.Visible : Visibility.Collapsed;
-        ExtraArgsCard.Visibility = _profileExtrasExpanded ? Visibility.Visible : Visibility.Collapsed;
+        bool show = _profileExtrasExpanded && ProfileExtrasToggleButton.Visibility == Visibility.Visible;
+        ExtraSetsCard.Visibility = ExtraArgsCard.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         ProfileExtrasChevron.Glyph = _profileExtrasExpanded ? "\uE70E" : "\uE70D";
     }
 
@@ -1693,6 +1710,7 @@ public sealed partial class LaunchParamsPane
         foreach (var tab in _subPageTabs)
             stops.Add(tab.Button);
         stops.AddRange(_subPageFocusStops);
+        stops.Add(RepositoryOptionsButton);
         stops.Add(ProfileExtrasToggleButton);
         if (_profileExtrasExpanded)
         {

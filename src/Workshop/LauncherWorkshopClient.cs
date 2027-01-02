@@ -61,19 +61,44 @@ internal static class LauncherWorkshopClient
     {
         using var online = new OnlineOperation(OnlineFeature.Workshop, cancellation);
         var primary = PrimaryOrigin;
-        var origins = LauncherSiteRoutes.OrderedWorkshopOrigins(primary, anonymousCatalog: true);
-        var result = await LauncherWorkshopCatalogTransport.FetchExtensionsFromOriginsAsync(
-            origins,
-            LauncherConnectionHttp.GetWorkshopCatalogClient(LauncherConnectionRuntime.Settings),
-            PerOriginCatalogTimeout,
-            ExtensionsCacheFile,
-            (host, ex) => LauncherLog.Write("workshop", $"Extensions catalog attempt failed ({host}): {LauncherWorkshopCatalogTransport.DescribeFailure(ex)}"),
-            cancellation, LauncherBuildInfo.DisplayVersion).ConfigureAwait(false);
-        // The optional compatibility feed must not mark a healthy catalog offline.
-        if (result.Items.Any(LauncherWorkshopStore.NeedsCompatibility))
-            await WorkshopCompatibility.RefreshAsync(CreateWebsiteClient, cancellation).ConfigureAwait(false);
-        online.Complete(true);
-        return result;
+        var publish = DownloadPackageCache.BeginWorkshopCatalog();
+        IEnumerable<string> available = [];
+        try
+        {
+            var origins = LauncherSiteRoutes.OrderedWorkshopOrigins(primary, anonymousCatalog: true);
+            var result = await LauncherWorkshopCatalogTransport.FetchExtensionsFromOriginsAsync(
+                origins,
+                LauncherConnectionHttp.GetWorkshopCatalogClient(LauncherConnectionRuntime.Settings),
+                PerOriginCatalogTimeout,
+                ExtensionsCacheFile,
+                (host, ex) => LauncherLog.Write("workshop", $"Extensions catalog attempt failed ({host}): {LauncherWorkshopCatalogTransport.DescribeFailure(ex)}"),
+                cancellation, LauncherBuildInfo.DisplayVersion).ConfigureAwait(false);
+            // The optional compatibility feed must not mark a healthy catalog offline.
+            if (result.Items.Any(LauncherWorkshopStore.NeedsCompatibility))
+                await WorkshopCompatibility.RefreshAsync(CreateWebsiteClient, cancellation).ConfigureAwait(false);
+            online.Complete(true);
+            // A cached preview, offline fallback or local test origin cannot authorize eviction.
+            if (!primary.IsLoopback && LauncherOnlineStatus.Current.Mode != OnlineMode.Offline)
+                available = DownloadablePackages(result.Items);
+            return result;
+        }
+        finally { publish(cancellation.IsCancellationRequested ? [] : available); }
+    }
+
+    private static IEnumerable<string> DownloadablePackages(IEnumerable<WorkshopItem> items)
+    {
+        foreach (var item in items)
+        {
+            if (item.Kind is not ("mod" or "plugin") || item.PackageMode == "builtin" ||
+                !LauncherVersionRequirement.Allows(item.MinLauncherVersion) ||
+                !LauncherWorkshopStore.IsCompatibleWorkshopPackage(item)) continue;
+            // ReadPack validates each component's URL, length and digest separately.
+            if (item.Pack is { } pack)
+            {
+                foreach (var component in pack.Components) yield return component.Sha256;
+            }
+            else if (item.TryPackage(out _)) yield return item.PackageSha256!;
+        }
     }
 
     internal static async Task<WorkshopCatalogSnapshot> FetchCatalogAsync(CancellationToken cancellation, bool allowPreview = false, bool themesOnly = false)

@@ -101,8 +101,10 @@ internal static partial class LauncherWorkshopStore
                 string file = Path.Combine(stage.Root, $"{archives.Count}.zip");
                 long offset = completed;
                 var meter = new TransferProgress(null, (bytes, _) => report?.Invoke(offset + bytes, total));
+                // All archives coexist until publication. Reserve space for the rest of the plan.
                 var download = await DownloadAndVerifyAsync(uri!, file, component.Sha256, meter,
-                    cancellation, null, language, component.SizeBytes).ConfigureAwait(false);
+                    cancellation, null, language, component.SizeBytes,
+                    remainingArchiveBytes: total - completed - component.SizeBytes).ConfigureAwait(false);
                 if (!download.Ok)
                     return new(false, $"{component.LocalizedTitle(language)} · {download.Error}");
                 archives.Add(component.Id, file);

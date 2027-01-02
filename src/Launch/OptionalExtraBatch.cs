@@ -9,7 +9,7 @@ internal sealed class OptionalExtraBatch(LauncherUpdateCoordinator coordinator, 
     VersionContractContext context)
 {
     internal DeploymentMods? Mods { get; private set; }
-    internal List<string> Installed { get; } = [];
+    internal List<RepositoryExtra> Installed { get; } = [];
 
     internal async Task<List<PendingRepositoryExtra>> ScanAsync(LauncherSettings settings,
         IReadOnlyDictionary<string, string> resolved, InstalledBuild? build, LauncherJob? job, CancellationToken token,
@@ -20,6 +20,14 @@ internal sealed class OptionalExtraBatch(LauncherUpdateCoordinator coordinator, 
         var staleLegacySkips = new List<string>();
         var pending = new List<PendingRepositoryExtra>();
         var gpus = await Task.Run(() => LauncherGpuInventory.Detect(), token);
+        PortIniDocument? darnerSettings = null;
+        if (RepositoryExtras.HasDarnerSdkChoices(repo, version.Name))
+        {
+            darnerSettings = await Task.Run(() =>
+                LauncherPortProfiles.ResolveForRepo(repo, version, portDir: installed.PortDir) is { Id: "darner" } profile
+                    ? LauncherPortIniStore.LoadSettings(profile, context.DataDir, installed.PortDir)
+                    : new PortIniDocument(), token);
+        }
 
         foreach (RepositoryExtra extra in version.Extras)
         {
@@ -30,12 +38,13 @@ internal sealed class OptionalExtraBatch(LauncherUpdateCoordinator coordinator, 
             if (extra.Id.Equals(LauncherWorkshopStore.EmotesExtra, StringComparison.OrdinalIgnoreCase)) continue;
 
             // 契约说这个档位用不着（dlss = off、fgType = off 之类），那就别下。
-            if (extra.SettingKey.Length > 0
+            bool? sdkDefault = RepositoryExtras.DarnerSdkDefault(extra, darnerSettings, gpus);
+            if (sdkDefault is null && extra.SettingKey.Length > 0
                 && resolved.TryGetValue(extra.SettingKey, out string? current)
                 && extra.SkipWhen.Any(skip => string.Equals(skip, current, StringComparison.OrdinalIgnoreCase)))
                 continue;
 
-            if (RepositoryExtras.ShouldSkipForGpu(extra, resolved, gpus, out string gpuSkipReason))
+            if (sdkDefault is null && RepositoryExtras.ShouldSkipForGpu(extra, resolved, gpus, out string gpuSkipReason))
             {
                 job?.Log($"可选文件 {extra.Id}：{gpuSkipReason}", "debug");
                 continue;
@@ -53,7 +62,7 @@ internal sealed class OptionalExtraBatch(LauncherUpdateCoordinator coordinator, 
             if (await RepositoryExtras.IsOptionalInstalledForLaunchAsync(state, target, extra, installed.PortDir, token))
             {
                 job?.Log($"可选文件 {extra.Id}：已就绪（{target}）", "debug");
-                if (!extra.IsMod) Installed.Add(Localized(extra.Titles, extra.Id));
+                if (!extra.IsMod) Installed.Add(extra);
                 if (!isSeedExtra && extra.Source is not { Files.Count: > 0 }
                     && !RepositoryExtras.IsSettledState(state, target, extra.Marker))
                     detectedDone.Add((extra.Id, RepositoryExtras.DoneState));
@@ -83,7 +92,8 @@ internal sealed class OptionalExtraBatch(LauncherUpdateCoordinator coordinator, 
                 extraBody = text.Get("modsFromCache") + " · " + extraBody;
                 extraBytes = 0;
             }
-            pending.Add(new PendingRepositoryExtra(extra, target, isSeedExtra, extraTitle, extraBody, extraBytes));
+            pending.Add(new PendingRepositoryExtra(extra, target, isSeedExtra, extraTitle, extraBody, extraBytes)
+                { InitiallyChecked = sdkDefault ?? true });
         }
 
         token.ThrowIfCancellationRequested();
@@ -125,7 +135,7 @@ internal sealed class OptionalExtraBatch(LauncherUpdateCoordinator coordinator, 
     }
 
     /// <summary>四语文案：按当前语言，退回简中，再退回给定兜底。</summary>
-    private string Localized(IReadOnlyDictionary<string, string> map, string fallback)
+    internal string Localized(IReadOnlyDictionary<string, string> map, string fallback)
     {
         foreach (string key in new[] { text.Language, "zh-CN", "en", "ja", "zh-Hant", "zh-TW" })
         {

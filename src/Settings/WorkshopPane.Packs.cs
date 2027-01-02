@@ -35,6 +35,7 @@ public sealed partial class WorkshopPane
         state.CheckingConflicts = true;
         var login = LauncherAccountClient.CurrentSession;
         bool checkedLicense = false;
+        bool checkedInDialog = false;
         bool activationAttempted = false;
         if (state.IsError) state.Message = string.Empty;
         state.IsError = false;
@@ -153,18 +154,21 @@ public sealed partial class WorkshopPane
                 choice = await ConfirmPackRepairAsync(item, target, previous, Current);
             }
             else
-                choice = await ChoosePackComponentsAsync(item, target, previous, block, Current,
-                    previous is null && online is null ? PackManageAction.Manage : action, localOnly, keepInstalled);
-            if (choice is null || !Current()) return false;
-            if (online is not null && (choice.Activate || choice.Uninstall)) return false;
-            if (choice.Activate && previous is not null)
             {
-                if (block is not null || InstallationBlock(item) is not null) return false;
-                checkedLicense = true;
-                activationAttempted = true;
-                await ActivatePackAsync(item, previous, state, login, Current, reportActivation);
-                return false;
+                Task<UrsaActivation.Result> CheckLicense(CancellationToken token)
+                {
+                    if (!Current() || previous is not { Enabled: true } || block is not null ||
+                        online is not null || InstallationBlock(item) is not null)
+                        return Task.FromResult(new UrsaActivation.Result(UrsaActivation.Outcome.Changed));
+                    checkedInDialog = true;
+                    return CheckPackLicenseAsync(item, previous, login, Current, token);
+                }
+                choice = await ChoosePackComponentsAsync(item, target, previous, block, Current,
+                    previous is null && online is null ? PackManageAction.Manage : action, localOnly, keepInstalled,
+                    CheckLicense);
             }
+            if (choice is null || !Current()) return false;
+            if (online is not null && choice.Uninstall) return false;
             if (choice.Uninstall && previous is not null)
             {
                 var approved = await WorkshopDependencyDialog.ConfirmAsync(XamlRoot, DialogTheme, _language, [previous], true);
@@ -225,9 +229,9 @@ public sealed partial class WorkshopPane
             state.Busy = state.CheckingConflicts = false;
             state.ProgressBar = null;
             state.Activity = null;
-            if (!_lifetime.IsCancellationRequested && (applied || state.IsError || checkedLicense))
+            if (!_lifetime.IsCancellationRequested && (applied || state.IsError || checkedLicense || checkedInDialog))
             {
-                if (applied || checkedLicense)
+                if (applied || checkedLicense || checkedInDialog)
                 {
                     ReloadLocalState();
                     _installNotifications.ModsChanged();
@@ -288,7 +292,7 @@ public sealed partial class WorkshopPane
             picker.SelectedIndex >= 0 ? targets[picker.SelectedIndex] : null;
     }
 
-    private sealed record PackChoice(string[] Selected, string[] Pinned, string[] Skipped, bool Uninstall, bool Activate,
+    private sealed record PackChoice(string[] Selected, string[] Pinned, string[] Skipped, bool Uninstall,
         string[]? Repair = null, bool RepairOnly = false);
 
     private async Task<PackChoice?> ConfirmPackRepairAsync(WorkshopItem item, ModTargetBuild build,
@@ -352,7 +356,7 @@ public sealed partial class WorkshopPane
         var dialog = WorkshopForm("WorkshopPackRepair", PackText("修复缺失组件", "修復遺失元件",
             "Repair missing components", "不足ファイルを修復"), body, $"{T("modsBulkRepair", "修复")} · {size}");
         return await LauncherDialog.TryShowSerializedAsync(dialog, "workshop", current) == ContentDialogResult.Primary
-            ? new([], [], [], false, false, plan.Downloads.Select(c => c.Id).ToArray(), RepairOnly: true) : null;
+            ? new([], [], [], false, plan.Downloads.Select(c => c.Id).ToArray(), RepairOnly: true) : null;
     }
 
     private async Task<WorkshopOperationResult> ApplyPackAsync(WorkshopItem item, ModTargetBuild build, WorkshopInstalledRecord? previous,

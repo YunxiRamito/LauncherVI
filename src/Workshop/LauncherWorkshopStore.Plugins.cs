@@ -240,6 +240,8 @@ internal static partial class LauncherWorkshopStore
             folders = Directory.GetDirectories(root, ".pending-*");
         }
         catch (Exception e) when (InventoryError(e)) { LauncherLog.Write("plugins", e.Message); return; }
+        if (folders.Length == 0) return;
+        using var batch = DownloadPackageCache.BeginBatch();
         foreach (string dir in folders)
         {
             string stage = Path.Combine(root, $".removed-{Guid.NewGuid():N}");

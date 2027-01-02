@@ -15,13 +15,14 @@ bool shadersOnly = args.Length == 2 && args[1] == "--shaders-only";
 bool backupsOnly = args.Length == 2 && args[1] == "--save-backups";
 bool foldersOnly = args.Length == 2 && args[1] == "--save-folders";
 bool routesOnly = args.Length == 2 && args[1] == "--save-routes";
+bool interopOnly = args.Length == 2 && args[1] == "--cnf-interop";
 bool workshopSavesOnly = args.Length == 2 && args[1] == "--workshop-saves";
 bool flyoutOnly = args.Length == 2 && args[1] == "--flyout-ini";
 bool portOnly = args.Length == 2 && args[1] == "--port-operation";
 bool presetsOnly = args.Length == 2 && args[1] == "--presets";
 bool tarOnly = args.Length == 2 && args[1] == "--tar-only";
-if ((args.Length != 1 && !focused && !extrasOnly && !shadersOnly && !backupsOnly && !foldersOnly && !routesOnly && !workshopSavesOnly && !flyoutOnly && !portOnly && !presetsOnly && !tarOnly) || !Path.IsPathFullyQualified(args[0]))
-    throw new ArgumentException("Pass an absolute temporary test directory on the project drive [--downloads-and-saves|--extras|--shaders-only|--save-backups|--save-folders|--save-routes|--workshop-saves|--flyout-ini|--port-operation|--presets|--tar-only].");
+if ((args.Length != 1 && !focused && !extrasOnly && !shadersOnly && !backupsOnly && !foldersOnly && !routesOnly && !interopOnly && !workshopSavesOnly && !flyoutOnly && !portOnly && !presetsOnly && !tarOnly) || !Path.IsPathFullyQualified(args[0]))
+    throw new ArgumentException("Pass an absolute temporary test directory on the project drive [--downloads-and-saves|--extras|--shaders-only|--save-backups|--save-folders|--save-routes|--cnf-interop|--workshop-saves|--flyout-ini|--port-operation|--presets|--tar-only].");
 
 // Never clean the caller's directory. Each run owns only this fresh child.
 string root = Path.Combine(Path.GetFullPath(args[0]), $"engine-checks-{Guid.NewGuid():N}");
@@ -626,6 +627,15 @@ try
         await LauncherVI.PresetClientChecks.RunAsync(Check);
         Console.WriteLine($"PASS: {passed} preset checks");
         return;
+    }
+    if (interopOnly || args.Length == 1)
+    {
+        await CnfInteropChecks.RunAsync(Path.Combine(root, "cnf-interop"), Check, includeExternal: interopOnly);
+        if (interopOnly)
+        {
+            Console.WriteLine($"PASS: {passed} CNF container checks");
+            return;
+        }
     }
     if (workshopSavesOnly)
     {
@@ -1404,6 +1414,35 @@ async Task TestExtrasAsync()
     Check(!RepositoryExtras.ShouldSkipForGpu(dlssExtra, new Dictionary<string, string>(), Array.Empty<GpuAdapter>(), out _),
         "unknown GPU adapters do not skip extras");
 
+    Check(RepositoryExtras.HasDarnerSdkChoices("trustno1/Darner", "20270101_1")
+        && !RepositoryExtras.HasDarnerSdkChoices("TrustNo1/Darner", "20261230_1")
+        && !RepositoryExtras.HasDarnerSdkChoices("other/Darner", "20270101_1"),
+        "Darner SDK choices are confined to the verified repository and build");
+    var xessExtra = new RepositoryExtra { Id = "xess" };
+    var laptop = new[] { new GpuAdapter("Nvidia", "GeForce RTX 30", "Ampere", "RTX 3070 Laptop"),
+        new GpuAdapter("Intel", "", "", "UHD Graphics") };
+    bool?[] SdkTicks(IReadOnlyList<GpuAdapter> cards, string picture) =>
+        new[] { dlssExtra, fsrExtra, xessExtra }.Select(extra => RepositoryExtras.DarnerSdkDefault(
+            extra, PortIniDocument.Parse("[picture]\n" + picture), cards)).ToArray();
+    Check(SdkTicks(laptop, "").SequenceEqual([true, false, false])
+        && SdkTicks(amdOnly, "").SequenceEqual([false, true, false]),
+        "Darner offers all three SDKs, initially selecting the automatic upscaler only");
+    Check(SdkTicks(laptop, "frame_generation = 2x").SequenceEqual([true, true, false])
+        && SdkTicks(nvidiaOnly, "frame_generation = 2x").SequenceEqual([true, false, false]),
+        "Darner automatic frame generation uses FSR on RTX 30 and DLSS on RTX 40");
+    Check(SdkTicks(laptop, "upscaler = xess\nframe_generation = 2x\nframe_generator = fsr")
+            .SequenceEqual([false, true, true])
+        && SdkTicks(laptop, "upscaler = off\nframe_generator = xess").SequenceEqual([false, false, false])
+        && SdkTicks(amdOnly, "upscaler = fsr\nframe_generation = 2x\nframe_generator = xess")
+            .SequenceEqual([false, true, true]),
+        "explicit Darner upscaling and frame generation select independent, optional components");
+    Check(RepositoryExtras.DarnerSdkDefault(fsrExtra, null, laptop) is null
+        && RepositoryExtras.DarnerSdkDefault(new RepositoryExtra { Id = "xess", IsMod = true },
+            new PortIniDocument(), laptop) is null
+        && RepositoryExtras.DarnerSdkDefault(new RepositoryExtra { Id = "runtime" },
+            new PortIniDocument(), laptop) is null,
+        "other repositories, mods and unrelated Darner components keep their original policy");
+
     string readinessDir = Path.Combine(root, "extra-readiness");
     Directory.CreateDirectory(readinessDir);
     var readinessVersion = new RepositoryVersion { Name = "v1", Extras = [dlssExtra] };
@@ -1488,7 +1527,8 @@ async Task TestExtrasAsync()
             && Readiness(item, "") == RepositoryExtras.ExtraReadiness.PendingDownload,
             "hash mismatch preserves previous destination, removes temporary bytes and stays pending");
     }, response);
-    Check(DownloadPackageCache.Clean(all: true), "clear previous fixture with identical bytes before download");
+    DownloadPackageCache.BeginRepositoryCatalog()([sha]);
+    Check(DownloadPackageCache.CleanAll().Completed, "clear previous fixture with identical bytes before download");
     await ServeDownloadAsync(async url =>
     {
         var item = FilesExtra(url, sha);
@@ -1587,7 +1627,8 @@ async Task TestRequiredFilesAsync()
     }, response);
     Check((await Install(runtime)).Ok, "verified required files need no download");
     // The next two fixtures mutate an in-flight *network* transfer and deliberately require a cold cache.
-    Check(DownloadPackageCache.Clean(all: true), "clear isolated package copies before transfer race");
+    DownloadPackageCache.BeginRepositoryCatalog()([sha]);
+    Check(DownloadPackageCache.CleanAll().Completed, "clear isolated package copies before transfer race");
     await ServeDownloadAsync(async url =>
     {
         var item = Item(Entry(), Entry(url, "second.dll"));
@@ -1600,7 +1641,8 @@ async Task TestRequiredFilesAsync()
         Check(!result.Ok && result.IntegrityFailure && File.Exists(Path.Combine(folder, "second.dll")),
             "post-write verification catches a previously valid sibling that changed during download");
     }, response);
-    Check(DownloadPackageCache.Clean(all: true), "clear isolated package copies before staged corruption");
+    DownloadPackageCache.BeginRepositoryCatalog()([sha]);
+    Check(DownloadPackageCache.CleanAll().Completed, "clear isolated package copies before staged corruption");
     await ServeDownloadAsync(async url =>
     {
         var result = await RepositoryExtras.EnsureAsync(Item(Entry(url)), target, "", port,

@@ -728,6 +728,10 @@ internal static class LauncherVersionContract
     private static void ApplyShaderCacheEnvironment(RepositoryVersion version, Dictionary<string, string> env,
         string cacheDir, string portExe, string? contextDataDir = null)
     {
+        // WingVIn keeps saves with the selected portable profile. It has no
+        // *_HOME, *_DATA_DIR or launcher-managed shader cache contract.
+        if (string.Equals(Path.GetFileName(portExe), "WingVIn.exe", StringComparison.OrdinalIgnoreCase))
+            return;
         string variable = version.ShaderCache.EnvironmentVariable;
         if (variable.Length > 0 && cacheDir.Length > 0)
             env[variable] = cacheDir;

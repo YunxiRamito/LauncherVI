@@ -6,6 +6,14 @@
 
 从改动可能造成的用户损失选择检查。只改文档时核对命令、链接和公开范围。改动运行代码时，先复现原问题，再用同一输入验证修复。每项测试说明它能证明什么。
 
+## Darner Native 与本地 WingVIn
+
+- 分别运行 `dotnet run --project tests/repository-builds -- --darner-launch` 和 `dotnet run --project tests/repository-builds -- --wingvin`。检查 Darner 直启、显式开启原生窗口、输入变量和离线回退。WingVIn 默认继承原配置，命令行保留手写值、命名配置和游戏参数分隔符，测试目录里的原始 TOML 应保持不变。
+- 运行 `tests/engine-operations` 的 `--extras` 专项、`tests/launch-progress` 和 `tests/game-exit`。检查三种 SDK 的选择、编译工作量与管线计数、取消和真实游戏进程交接。Darner 的设置窗口不能触发游玩计时。原生版本在 run 内预编译，离线时也不能回退到 Classic 的 preload。
+- 运行 `tests/launch-actions`，再在隔离工作区运行 `tests/ai-native/Run.ps1 -PortProfilesOnly`。在本地 WingVIn 中修改全屏选项，核对预览、保存和重置。切换普通可执行文件再切回，确认参数没有串用。切到 Darner 后应能看到启动窗口选项。
+- Windows 上的 `tests/game-exit` 使用两个独立测试进程创建屏外 Win32 窗口。只应隐藏本次进程的 DarnerPreload 窗口，第二阶段重新创建后仍须接管，取消只发送给本次窗口。停止观察时若仍在准备，恢复窗口。用 `tests/ai-v2-context` 检查 WingVIn 画质发现和继承，配置名及预编译策略不能作为画质项。
+- 实机验收另行记录。用独立缓存首启 Darner，确认首页及主题加载页显示两个阶段的进度，分别验证取消、续编、完成后自动进游戏和热缓存复用。检查原生进度窗有无闪现，磁盘空间确认框应保留。使用支持的 AMD 显卡检查 WingVIn 实际渲染及存档选择。空目录 dry-run 只能证明参数解析。
+
 ## 仓库推荐与显卡筛选
 
 仓库目录维持原有数组结构。每个仓库可选填 `"recommendedFor": ["nvidia", "intel"]`，数组可以包含 `nvidia`、`amd`、`intel`。按当前筛选取各厂商首个兼容且仍可用的推荐，多选时去重。无推荐时沿用原排序。推荐只控制展示，不改变选中仓库、版本、部署资格或启动参数。
@@ -22,6 +30,23 @@
 目录传输使用 `dotnet run --project tests/connection-smoke -- --catalog-transfer`、`tests/repository-builds` 的 `--catalog-routes` 和 `--contracts`、`tests/workshop-store` 的 `--offline-catalog`。核对匿名请求共享、认证隔离、304、离线重连及部署前复验。星探摘要使用 `tests/scout-telemetry`、`tests/ai-v2-context` 和 `tests/version-fps`。弹幕空闲同步使用 `dotnet run --project plugins/com.launcher.danmaku/tests -- --preferences`。
 
 独立版 CNF 存档在 Windows 上运行 `dotnet run --project tests/engine-operations -- $env:GTAVI_TMP --save-routes` 及同入口的 `--save-backups`。验证多个服务目录、清单条目顺序、版本号、畸形清单、单槽和完整备份，以及与其他端口的隔离。另在受管临时目录运行 `dotnet run --project tests/mcp-server/save-folders`，检查指定仓库备份时的源目录、历史分区和当前选择。实机核对需使用独立测试数据。
+
+用 `dotnet run --project tests/engine-operations -- $env:GTAVI_TMP --cnf-interop` 单独验证普通端口与独立版 CNF 的存档容器。默认引擎检查也会运行内置开局自动档和合成手动档。测试在空目录里分别构造头块在前和数据块在前的 CNF 容器，经过启动器备份、还原，再写回普通格式并导出。按清单名称匹配两块，逐字节比较剧情数据和存档头，核对槽号、标题和进度。CNF 显示名为空时，仅在写普通清单时用原槽名补齐。
+
+与其他存档写入、还原和云备份测试串行运行，避免竞争存档互斥锁。专项还会分别调用独立版 CNF 和普通端口（Suspect）的云备份打包与还原预览，在临时目录比较标准槽位 ID、剧情正文的 SHA-256 和标题。两种 ZIP 的结构不同，不能按整个压缩包的摘要判断游戏进度。测试不会登录、联网、上传或确认覆盖。
+
+只有显式运行 `--cnf-interop` 才会读取以下可选输入。使用已获授权的离线副本，勿将玩家档案、路径或存档内容提交到仓库或日志。
+
+- `VI_CNF_TEST_ZIPS` 指向已核验的普通工坊单槽 ZIP 所在目录。每个 ZIP 根目录包含 `manifest`、`0`、`1`，可另有 `blobs`。
+- `VI_CNF_TEST_NATIVE_ZIP` 指向启动器导出的单槽 CNF 备份 ZIP，保留 `GameSave` 目录结构。测试先将副本还原到临时目录，从当前版本取得两块数据，转为普通档再转回 CNF。请单独记录样本是否确由 CNF 游戏保存。
+
+本实验仅覆盖含两个数据块、正文以 `ASAV` 开头、存档头为 296 字节且记录的正文长度相符的剧情档。通过只说明启动器能读回这类样本。另需在隔离的系统用户下分别用两端游戏读档、续玩、保存并重启读回，才能确认对应版本可互用。测试代码不会开启跨仓库同步。
+
+后续验证跨仓库与云端同步时，至少覆盖以下场景。
+
+- 同一档案跨仓库连续游玩，手动槽与自动槽分别保留。一次游戏修改多个槽位时，逐槽核对每一份进度。原生目录中的玩家设置、其他槽位和其他档案保持原状。
+- 同一槽位两端离线后均产生新进度时，保留两份并确认选择。仅修改时间戳或重新打包不会触发重复上传。已有的普通格式和 `cnf-v1` 云备份都能单独找回。
+- 切换账号或本地档案、关闭云备份、目标在确认期间变化、游戏运行中或中途断网时，禁止未授权的覆盖。写入失败能恢复到上一次校验通过的备份。
 
 CNF 还原和云备份还需串行运行下方云存档专项。用合成档覆盖数据块排在头块之后、手动槽与自动槽 15、没有本机档案、最新版本为空、确认期间目标变化、上传后丢失回执及撤销写入。离屏存档页检查四语下的上传、取消覆盖、原槽还原、删除云端副本和从历史备份找回本机进度。账号专项检查缺少格式标记的空列表、混合格式及切换回普通仓库。接口回环和离屏测试不能代替游戏内读档验收。
 

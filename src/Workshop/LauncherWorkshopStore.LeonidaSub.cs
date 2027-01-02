@@ -181,7 +181,8 @@ internal static partial class LauncherWorkshopStore
                         LeonidaProgramShare + LeonidaDataShare * downloaded / total, LeonidaDataShare * library.Bytes / total);
                     var result = await DownloadAndVerifyAsync(uri, asset, library.Digest, meter, cancellation,
                         httpClientOverride, language, library.Bytes).ConfigureAwait(false);
-                    if (!result.Ok || new FileInfo(asset).Length != library.Bytes)
+                    if (!result.Ok) throw new InvalidDataException($"{library.Channel} • {result.Error}");
+                    if (new FileInfo(asset).Length != library.Bytes)
                         throw new InvalidDataException($"{library.Channel} • {invalid}");
                     using (var archive = ZipFile.OpenRead(asset))
                     {

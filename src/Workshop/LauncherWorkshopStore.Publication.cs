@@ -24,6 +24,9 @@ internal static partial class LauncherWorkshopStore
     // one package, including any supplemental downloads, until its last target.
     private sealed class PackageStage : IDisposable
     {
+        // Keep the whole operation active between component downloads and until
+        // publication or compensation has released its last staging file.
+        private readonly IDisposable _batch = DownloadPackageCache.BeginBatch();
         private string? _root;
         internal string Root => _root ??= CreateStage();
         internal string Package => Path.Combine(Root, "package.zip");
@@ -71,8 +74,12 @@ internal static partial class LauncherWorkshopStore
 
         public void Dispose()
         {
-            _reader?.Dispose();
-            if (_root != null) LauncherPaths.DeleteTree(_root);
+            try
+            {
+                _reader?.Dispose();
+                if (_root != null) LauncherPaths.DeleteTree(_root);
+            }
+            finally { _batch.Dispose(); }
         }
     }
 

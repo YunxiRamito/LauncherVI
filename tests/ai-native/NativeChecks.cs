@@ -165,6 +165,17 @@ public partial class App : Application
         try {
             Program.Record(LauncherIntegrity.Describe());
             if (LauncherPaths.DataDir != Path.Combine(Program.Root, "fixture")) throw new Exception("Isolation check");
+            if (Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_PORT_PROFILES_ONLY") == "1")
+            {
+                _host = new Window();
+                using var lifetime = new ModuleManager(fault => Program.Fail(new InvalidOperationException(fault.ToString())));
+                var drawer = CreateDrawer(new(lifetime.Mod, lifetime.Plugin, lifetime.Update, lifetime.Workshop, lifetime.Widgets));
+                try { await drawer.DeepSettingsPane!.AiLaunchParams.CheckPortProfilesAsync(_host); }
+                finally { _host.Close(); }
+                Program.Record("PASS native UI");
+                Exit();
+                return;
+            }
             if (Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_THEME_CATALOG_ONLY") == "1")
             {
                 _host = new Window();
@@ -498,7 +509,7 @@ public sealed partial class AiChatDrawerPane
         }
     }
 
-    private static IEnumerable<T> VisualDescendants<T>(DependencyObject parent) where T : DependencyObject
+    internal static IEnumerable<T> VisualDescendants<T>(DependencyObject parent) where T : DependencyObject
     {
         for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
         {

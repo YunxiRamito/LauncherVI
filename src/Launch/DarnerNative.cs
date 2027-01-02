@@ -16,6 +16,10 @@ internal sealed class DarnerNative
     private readonly Stopwatch _elapsed = Stopwatch.StartNew();
     private volatile bool _classic;
     private volatile bool _renewing;
+    private volatile bool _inLauncher;
+    private volatile bool _cancelled;
+    private long _lastStepTicks;
+    private string? _lastStep;
     private readonly TaskCompletionSource _spawned = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     internal string Directory { get; }
@@ -53,23 +57,47 @@ internal sealed class DarnerNative
         return new(plan.Exe, dual, parents);
     }
 
-    // Output only accelerates the probe. Never use a printed path to open a file
+    // Output describes preparation. Never use a printed path to open a file
     // or attach to a process without independently proving its identity.
     internal void ObserveText(string line)
     {
+        if (DarnerPreparationStep.Parse(line) != null)
+        {
+            if (Interlocked.Exchange(ref _lastStep, line) != line)
+                Interlocked.Exchange(ref _lastStepTicks, _elapsed.Elapsed.Ticks);
+            return;
+        }
         if (!line.StartsWith("native ", StringComparison.Ordinal)) return;
         var message = line.AsSpan(7).Trim();
-        if (_dualMode && message.StartsWith("not used: ") && message.EndsWith("the game starts the classic way"))
+        // Since v2027.01.01.01 the optional settings UI is also a direct child
+        // named native/darner.exe. Darner prints this line before creating it.
+        if (message.StartsWith("the launcher is shown "))
+            _inLauncher = true;
+        else if (message.StartsWith("the launcher: ") || message.StartsWith("the launcher did not start") ||
+            message.StartsWith("the launcher ended without a word"))
+        {
+            _inLauncher = false;
+            _cancelled = message.SequenceEqual("the launcher: Quit");
+        }
+        else if (message.SequenceEqual("the player makes room first"))
+            _cancelled = true;
+        else if (_dualMode && message.StartsWith("not used: ") && message.EndsWith("the game starts the classic way"))
             _classic = true;
         else if (message.SequenceEqual("the new darner.exe begins in this one's place"))
             _renewing = true;
         else if (message.Equals(_game, StringComparison.OrdinalIgnoreCase))
+        {
+            _inLauncher = false;
             _spawned.TrySetResult();
+        }
     }
+
+    internal bool CancelledBeforeGame(int exitCode) => exitCode == 0 && !_spawned.Task.IsCompleted &&
+        (_cancelled || Volatile.Read(ref _lastStep) != null);
 
     internal bool Matches(string? path, int parent, int expectedParent, long created, long start, long? end,
         bool replacement = false) =>
-        parent == expectedParent && parent > 0 && start > 0 && created >= start && !(created > end) &&
+        (replacement || !_inLauncher) && parent == expectedParent && parent > 0 && start > 0 && created >= start && !(created > end) &&
         string.Equals(path, replacement ? _entry : _game, StringComparison.OrdinalIgnoreCase);
 
     // The wrapper may already be gone at the next poll. Its original process handle
@@ -111,7 +139,10 @@ internal sealed class DarnerNative
         {
             ReplacingWrapper = false;
             long start = wrapper.StartTime.ToUniversalTime().Ticks;
-            while (_elapsed.Elapsed < (timeout ?? TimeSpan.FromMinutes(30)))
+            // A slow first conversion can take longer than the usual handoff
+            // timeout. Keep the wrapper cancellable while work is reported.
+            while (_elapsed.Elapsed - TimeSpan.FromTicks(Interlocked.Read(ref _lastStepTicks)) <
+                (timeout ?? TimeSpan.FromMinutes(30)))
             {
                 token.ThrowIfCancellationRequested();
                 if (_classic) return wrapper;
@@ -133,6 +164,7 @@ internal sealed class DarnerNative
                         ReplacingWrapper = true;
                         return renewed;
                     }
+                    if (CancelledBeforeGame(wrapper.ExitCode)) throw new OperationCanceledException(token);
                     return null;
                 }
                 if (_spawned.Task.IsCompleted)

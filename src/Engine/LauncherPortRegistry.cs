@@ -59,6 +59,7 @@ internal static class LauncherPortRegistry
         "clancy",
         "beer",
         "coroq-engine",
+        "wingvin",
         "yukibare",
         "minixs",
         "darner",
@@ -104,6 +105,9 @@ internal static class LauncherPortRegistry
     /// <summary>无窗口运行的候选入口：仓库名命中正则时，用哪个 exe、带什么参数。</summary>
     internal static readonly (Regex Pattern, string Relative, string[] Args, string Note)[] HeadlessCandidates =
     [
+        (new Regex(@"^(?:wingvindev[_-])?wingvin$", RegexOptions.IgnoreCase | RegexOptions.Compiled),
+            "WingVIn.exe", ["run", "--game", "{gameDir}"],
+            "WingVIn.exe run --game <dir>"),
         (new Regex("scarlettport", RegexOptions.IgnoreCase | RegexOptions.Compiled),
             "runtime/ScarlettPort-Runtime.exe", ["run", "{gameExe}", "--execute"],
             "ScarlettPort.exe 只是窗口，runtime/ScarlettPort-Runtime.exe 才能无界面运行"),

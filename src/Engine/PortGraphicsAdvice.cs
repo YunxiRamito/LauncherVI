@@ -73,11 +73,21 @@ internal sealed record PortGraphicsAdvice(double Fps, int Target, IReadOnlyDicti
                     _ => on ? "true" : "false"
                 };
         }
-        if (!Select("resolution", resolution switch
+        string dimensions = resolution switch
         {
             "720p" => "1280x720", "1080p" => "1920x1080", "1440p" => "2560x1440",
             "2160p" or "4k" => "3840x2160", _ => ""
-        }))
+        };
+        if (profile.Id == "wingvin")
+        {
+            Select("display.output", dimensions);
+            if (console is "series-s" or "series-x") Select("title.console", console);
+            if (rayTracing is "on" or "off") Select("display.ray_tracing", rayTracing);
+            // The generic FSR preset does not identify FSR 3 vs 4. Preserve the
+            // selected backend and its associated frame generation settings.
+            return values.Count == 0 ? null : new(average, goal, values);
+        }
+        if (!Select("resolution", dimensions))
         {
             Select("internal_resolution", resolution switch
             {

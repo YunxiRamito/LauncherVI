@@ -87,6 +87,7 @@ internal static class PortSaveRouteChecks
         }
 
         await CheckProfileAsync(check);
+        CheckCloudSeparators(check);
         LauncherSaves.CnfTestRoot.Value = Path.Combine(root, "cnf", "GameSave", "000900002C4E0001");
         try { await CheckCnfAsync(root, check); }
         finally { LauncherSaves.CnfTestRoot.Value = null; }
@@ -334,6 +335,37 @@ internal static class PortSaveRouteChecks
         check(afterDelete.Ok && LauncherSaves.InspectBackup(afterDelete.File).SlotCount == 0 &&
             LauncherSaves.ReadCnfChoices(fresh).Slots.Single().Slot.Version == "v10",
             "CNF backs up an all-deleted profile before restoring a live slot");
+    }
+
+    private static void CheckCloudSeparators(Action<bool, string> check)
+    {
+        foreach (var (repo, key, subdir) in new[]
+        {
+            ("ByBogdy/victory-bogdy", "BOGDY_DATA_DIR", "data"),
+            ("RedLightDOWN/VIvidia", "VICTORY_DATA_DIR", "data"),
+            ("DKSus17/Suspect", "SUSPECT_DATA_DIR", "data"),
+            ("SavageCore/EngineHook", "ENGINEHOOK_HOME", "enginehook"),
+        })
+        {
+            var settings = new LauncherSettings { Ui = { SelectedRepo = repo } };
+            string declared = LauncherPaths.DataDir + "/" + subdir;
+            var plan = new LaunchPlan { Env = { [key] = declared } };
+            string managed = LauncherSaves.ResolveSavesDirFor(settings, repo);
+            check(CloudSaveRun.Capture(settings, repo, plan, default)?.Scope.Root == managed &&
+                plan.Env[key] == declared, $"{repo} accepts catalog separators without changing the launch plan");
+            plan.Env[key] = declared + "-other";
+            check(CloudSaveRun.Capture(settings, repo, plan, default) is null,
+                $"{repo} still rejects a different cloud destination");
+            plan.Env[key] = declared;
+            var previous = LauncherSaves.CnfTestRoot.Value;
+            try
+            {
+                LauncherSaves.CnfTestRoot.Value = managed;
+                check(CloudSaveRun.Capture(settings, repo, plan, default) is null,
+                    $"{repo} cannot treat the native cloud root as ordinary by changing separators");
+            }
+            finally { LauncherSaves.CnfTestRoot.Value = previous; }
+        }
     }
 
     private static async Task CheckProfileAsync(Action<bool, string> check)

@@ -1,4 +1,6 @@
 using System.IO;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -8,7 +10,78 @@ namespace LauncherVI.Engine;
 /// Reads for display do not refresh retention. Only verified staging copies are handed to installers.</summary>
 internal static class DownloadPackageCache
 {
+    private const long Limit = 1L << 30;
+    private const long Target = 768L << 20;
+    private static readonly SemaphoreSlim CleanupSignal = new(0, 1);
     private static int _cleanupStarted;
+    private static FileStream? _exclusive, _shared;
+    private static bool _trimPending;
+    internal static Func<IEnumerable<string>>? ProtectedPackages { get; set; }
+    internal static Func<bool>? AllowCleanup { get; set; }
+
+    // Cached previews cannot establish that a package can still be downloaded.
+    // A late response must not bring back entries removed by a newer catalog.
+    private sealed class Catalog
+    {
+        private long _revision;
+        private DateTime _validUntil;
+        private HashSet<string> _hashes = new(StringComparer.OrdinalIgnoreCase);
+        private static readonly HashSet<string> Empty = new();
+        internal IReadOnlySet<string> Hashes => DateTime.UtcNow <= _validUntil ? _hashes : Empty;
+
+        internal Action<IEnumerable<string>> Begin()
+        {
+            long request;
+            lock (State) request = ++_revision;
+            return hashes =>
+            {
+                var next = hashes.Where(Valid).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                lock (State)
+                {
+                    if (request != _revision) return;
+                    bool changed = DateTime.UtcNow > _validUntil || !_hashes.SetEquals(next);
+                    _validUntil = DateTime.UtcNow.AddHours(1);
+                    if (!changed) return;
+                    _hashes = next;
+                }
+                RequestCleanup();
+            };
+        }
+    }
+
+    private static readonly Catalog Workshop = new(), Repositories = new();
+    internal static Action<IEnumerable<string>> BeginWorkshopCatalog() => Workshop.Begin();
+    internal static Action<IEnumerable<string>> BeginRepositoryCatalog() => Repositories.Begin();
+    internal static void SetWorkshopPackages(IEnumerable<string> hashes) => Workshop.Begin()(hashes);
+
+    // An optional second copy should never consume the last space needed to install.
+    internal static bool HasSpace(string destination, long bytes)
+    {
+        if (bytes <= 0) return true;
+        try
+        {
+            string? parent = Path.GetDirectoryName(Path.GetFullPath(destination));
+            while (parent != null && !Directory.Exists(parent)) parent = Path.GetDirectoryName(parent);
+            if (parent == null) return false;
+            if (OperatingSystem.IsWindows())
+                return GetDiskFreeSpaceExW(NativePath(parent), out ulong available, IntPtr.Zero, IntPtr.Zero) && available >= (ulong)bytes;
+            return new DriveInfo(Path.GetPathRoot(parent)!).AvailableFreeSpace >= bytes;
+        }
+        catch (Exception e) when (Optional(e)) { return false; }
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern bool GetDiskFreeSpaceExW(string path, out ulong available, IntPtr total, IntPtr free);
+
+    // Win32 calls do not inherit System.IO's long-path handling. Both callers
+    // pass fully qualified, normalized paths, including redirected UNC roots.
+    private static string NativePath(string path)
+    {
+        if (path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal))
+            return path;
+        return path.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + path[2..] : @"\\?\" + path;
+    }
+
     private const string Subfolder = "LauncherVI-Downloads";
     private const string Marker = ".launchervi-download-cache";
     private static string Anchor => Path.Combine(LauncherPaths.DataDir, "download-cache-root.txt");
@@ -102,8 +175,29 @@ internal static class DownloadPackageCache
     // including those made by different consumers, without blocking unrelated transfers on network IO.
     internal static IDisposable BeginBatch()
     {
-        lock (State) _users++;
+        lock (State)
+        {
+            _shared ??= OpenGuard(exclusive: false);
+            _users++;
+        }
         return new Scope();
+    }
+
+    // The coordination file lives with the data root, so moving the cache cannot
+    // split a batch between two locks. Handles are released by the OS on exit.
+    private static FileStream? OpenGuard(bool exclusive)
+    {
+        try
+        {
+            string root = LauncherPaths.DataDir;
+            if (!Safe(root)) return null;
+            Directory.CreateDirectory(root);
+            string path = Path.Combine(root, ".download-cache.lock");
+            if (new FileInfo(path).LinkTarget != null) return null;
+            return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite,
+                exclusive ? FileShare.None : FileShare.ReadWrite);
+        }
+        catch (Exception e) when (Optional(e)) { return null; }
     }
 
     private sealed class Scope : IDisposable
@@ -113,8 +207,12 @@ internal static class DownloadPackageCache
         {
             lock (State)
             {
-                if (!_disposed) _users--;
+                if (_disposed) return;
                 _disposed = true;
+                if (--_users != 0) return;
+                _shared?.Dispose();
+                _shared = null;
+                if (_trimPending) RequestCleanup();
             }
         }
     }
@@ -130,20 +228,49 @@ internal static class DownloadPackageCache
             Task? waiting;
             lock (State) waiting = _maintenance?.Task;
             if (waiting != null) await waiting.WaitAsync(token).ConfigureAwait(false);
-            var gate = Gates[Convert.ToByte(digest[..2], 16) % Gates.Length];
+            int stripe = Convert.ToByte(digest[..2], 16) % Gates.Length;
+            var gate = Gates[stripe];
             await gate.WaitAsync(token).ConfigureAwait(false);
-            return new Lease(digest, gate, batch);
+            try
+            {
+                // Same stripe in all processes. Never wait on another transfer on the UI thread.
+                while (true)
+                {
+                    token.ThrowIfCancellationRequested();
+                    lock (State) _shared ??= OpenGuard(exclusive: false);
+                    var guard = OpenGuard(exclusive: false);
+                    if (guard == null)
+                    {
+                        // A cross-process move can be in progress. Fall back to staging
+                        // only if the data directory cannot be locked.
+                        return new Lease(digest, gate, batch, null);
+                    }
+                    try
+                    {
+                        if (!OperatingSystem.IsMacOS()) guard.Lock(stripe, 1);
+                        return new Lease(digest, gate, batch, guard);
+                    }
+                    catch (IOException ex) when ((ex.HResult & 0xffff) is 33 or 11)
+                    {
+                        guard.Dispose();
+                        await Task.Delay(100, token).ConfigureAwait(false);
+                    }
+                    catch { guard.Dispose(); throw; }
+                }
+            }
+            catch { gate.Release(); throw; }
         }
         catch { batch.Dispose(); throw; }
     }
 
-    internal sealed class Lease(string digest, SemaphoreSlim gate, IDisposable batch) : IDisposable
+    internal sealed class Lease(string digest, SemaphoreSlim gate, IDisposable batch, FileStream? guard) : IDisposable
     {
-        public void Dispose() { gate.Release(); batch.Dispose(); }
+        public void Dispose() { guard?.Dispose(); gate.Release(); batch.Dispose(); }
 
         internal async Task<bool> RestoreAsync(string destination, long size, CancellationToken token,
-            Action? validate = null, long maxBytes = 4L << 30)
+            Action? validate = null, long maxBytes = 4L << 30, Action<long>? beforeCopy = null)
         {
+            if (guard == null) return false;
             string temp = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
@@ -151,6 +278,11 @@ internal static class DownloadPackageCache
                 {
                     token.ThrowIfCancellationRequested();
                     validate?.Invoke();
+                    if (beforeCopy != null)
+                    {
+                        long length = new FileInfo(file).Length;
+                        if (length > 0 && length <= maxBytes && (size <= 0 || length == size)) beforeCopy(length);
+                    }
                     Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
                     if (!await CopyVerifiedAsync(file, temp, digest, size, maxBytes, token).ConfigureAwait(false))
                     {
@@ -175,10 +307,13 @@ internal static class DownloadPackageCache
             try
             {
                 string root = Location;
-                if (!Owned(root) || Contains(digest, size)) return;
+                if (guard == null || !Owned(root) || Contains(digest, size)) return;
+                var bytes = new FileInfo(source).Length;
+                if (bytes > Limit || !HasSpace(Path.Combine(root, digest), bytes + (64L << 20))) return;
                 Directory.CreateDirectory(root);
                 if (!Owned(root)) return;
-                await PublishAsync(source, root, digest, size, DateTime.UtcNow, token).ConfigureAwait(false);
+                if (await PublishAsync(source, root, digest, size, DateTime.UtcNow, token).ConfigureAwait(false))
+                    RequestCleanup();
             }
             catch (Exception e) when (Optional(e)) { } // Disk full or read-only cache must not block installation.
         }
@@ -271,35 +406,9 @@ internal static class DownloadPackageCache
     internal static (int Count, long Bytes) RemoveSelected(
         IReadOnlyDictionary<string, (long Bytes, DateTime LastUsed)> selected, CancellationToken token)
     {
-        if (selected.Count == 0 || !TryMaintain()) return default;
-        int count = 0;
-        long bytes = 0;
-        try
-        {
-            foreach (var file in Packages())
-            {
-                token.ThrowIfCancellationRequested();
-                if (!selected.TryGetValue(file.FullName, out var expected)) continue;
-                try
-                {
-                    file.Refresh();
-                    if (!Safe(file.DirectoryName!) ||
-                        !LauncherPaths.TryResolveFileInside(file.DirectoryName!, file.Name, out _) ||
-                        file.Length != expected.Bytes || LastUsed(file) != expected.LastUsed) continue;
-                    lock (State)
-                    {
-                        if (_users != 0) break;
-                        RemovePackage(file.FullName);
-                        count++;
-                        bytes += expected.Bytes;
-                    }
-                }
-                catch (Exception e) when (Optional(e)) { }
-            }
-        }
-        catch (Exception e) when (Optional(e)) { }
-        finally { ReleaseMaintenance(); }
-        return (count, bytes);
+        if (selected.Count == 0) return default;
+        var result = Reclaim(true, Limit, Target, DateTime.UtcNow, selected, token);
+        return (result.Count, result.Bytes);
     }
 
     internal static (int Count, long Bytes, DateTime? EarliestExpiry) Measure()
@@ -307,10 +416,12 @@ internal static class DownloadPackageCache
         int count = 0;
         long bytes = 0;
         DateTime? earliest = null;
+        var available = Recoverable();
         foreach (var file in Packages())
         {
             bytes += file.Length;
             count++;
+            if (!available.Contains(Path.GetFileNameWithoutExtension(file.Name))) continue;
             var stamp = LastUsed(file);
             if (stamp < DateTime.MaxValue.AddDays(-30) && (!earliest.HasValue || stamp.AddDays(30) < earliest))
                 earliest = stamp.AddDays(30);
@@ -323,6 +434,8 @@ internal static class DownloadPackageCache
         lock (State)
         {
             if (_users != 0 || _maintenance != null) return false;
+            _exclusive = OpenGuard(exclusive: true);
+            if (_exclusive == null) return false;
             _maintenance = new(TaskCreationOptions.RunContinuationsAsynchronously);
             return true;
         }
@@ -330,7 +443,23 @@ internal static class DownloadPackageCache
 
     private static void ReleaseMaintenance()
     {
-        lock (State) { _maintenance!.SetResult(); _maintenance = null; }
+        lock (State)
+        {
+            _exclusive!.Dispose();
+            _exclusive = null;
+            _maintenance!.SetResult();
+            _maintenance = null;
+        }
+    }
+
+    private static void RequestCleanup()
+    {
+        if (Volatile.Read(ref _cleanupStarted) == 0) return;
+        lock (State)
+        {
+            _trimPending = _users != 0;
+            if (!_trimPending && CleanupSignal.CurrentCount == 0) CleanupSignal.Release();
+        }
     }
 
     internal static void StartCleanup()
@@ -340,33 +469,130 @@ internal static class DownloadPackageCache
         {
             while (true)
             {
-                bool completed = Clean();
-                await Task.Delay(completed ? TimeSpan.FromDays(1) : TimeSpan.FromMinutes(30)).ConfigureAwait(false);
+                var result = Trim(Limit, Target);
+                await CleanupSignal.WaitAsync(result.Completed ? TimeSpan.FromDays(1) : TimeSpan.FromSeconds(30))
+                    .ConfigureAwait(false);
+                // Coalesce catalog refreshes and a burst of component downloads.
+                await Task.Delay(1000).ConfigureAwait(false);
             }
         });
     }
 
-    internal static bool Clean(bool all = false, DateTime? now = null)
+    internal readonly record struct CleanupResult(bool Completed, int Count, int Skipped, long Bytes);
+
+    internal static CleanupResult CleanAll() => Reclaim(true, Limit, Target, DateTime.UtcNow);
+
+    internal static CleanupResult Trim(long limitBytes, long targetBytes, DateTime? now = null) =>
+        Reclaim(false, limitBytes, targetBytes, now ?? DateTime.UtcNow);
+
+    internal static bool Clean(bool all = false, DateTime? now = null) =>
+        Reclaim(all, Limit, Target, now ?? DateTime.UtcNow).Completed;
+
+    internal static HashSet<string> Recoverable()
     {
-        if (!TryMaintain()) return false;
         try
         {
-            bool success = true;
-            var cutoff = (now ?? DateTime.UtcNow).AddDays(-30);
-            foreach (var file in Packages())
+            if (AllowCleanup?.Invoke() == false) return [];
+            HashSet<string> available;
+            lock (State)
             {
-                lock (State) if (_users != 0) return false;
+                available = new(Workshop.Hashes, StringComparer.OrdinalIgnoreCase);
+                available.UnionWith(Repositories.Hashes);
+            }
+            if (available.Count != 0 && ProtectedPackages is { } protect) available.ExceptWith(protect());
+            return available;
+        }
+        catch (Exception e) when (Optional(e) || e is InvalidDataException) { return []; }
+    }
+
+    private static CleanupResult Reclaim(bool all, long limit, long target, DateTime now,
+        IReadOnlyDictionary<string, (long Bytes, DateTime LastUsed)>? selected = null,
+        CancellationToken token = default)
+    {
+        if (!TryMaintain()) return default;
+        int count = 0, skipped = 0;
+        long bytes = 0;
+        try
+        {
+            var available = Recoverable();
+            var files = Inventory().OrderBy(p => p.LastUsed).ThenBy(p => p.Path, StringComparer.OrdinalIgnoreCase).ToArray();
+            long remaining = files.Sum(p => p.Bytes);
+            bool overBudget = remaining > limit;
+            var cutoff = now.AddDays(-30);
+            foreach (var file in files)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!all && file.LastUsed > cutoff && (!overBudget || remaining <= target)) break;
+                if (selected != null && (!selected.TryGetValue(file.Path, out var expected) ||
+                    expected != (file.Bytes, file.LastUsed))) continue;
+                string digest = Path.GetFileNameWithoutExtension(file.Path);
+                lock (State)
+                {
+                    if (_users != 0) return new(false, count, skipped, bytes);
+                    if (!available.Contains(digest) ||
+                        (!Workshop.Hashes.Contains(digest) && !Repositories.Hashes.Contains(digest)))
+                    {
+                        skipped++;
+                        continue;
+                    }
+                }
                 try
                 {
-                    if (all || LastUsed(file) <= cutoff) RemovePackage(file.FullName);
+                    if (AllowCleanup?.Invoke() == false || !TryDelete(file.Path, file.Bytes, file.LastUsed))
+                    {
+                        skipped++;
+                        continue;
+                    }
+                    count++;
+                    bytes += file.Bytes;
+                    remaining -= file.Bytes;
                 }
-                catch (Exception e) when (Optional(e)) { success = false; }
+                catch (Exception e) when (Optional(e)) { skipped++; }
             }
-            return success;
+            return new(true, count, skipped, bytes);
         }
-        catch (Exception e) when (Optional(e)) { return false; }
+        catch (Exception e) when (Optional(e) || e is InvalidDataException)
+        {
+            return new(false, count, skipped, bytes);
+        }
         finally { ReleaseMaintenance(); }
     }
+
+    // Delete the checked entry by handle. An open reader, a replaced file or a
+    // second hard link must not be reported as space reclaimed. Keep sidecars.
+    private static bool TryDelete(string path, long bytes, DateTime used)
+    {
+        string root = Path.GetDirectoryName(path)!;
+        if (!Safe(root) || !LauncherPaths.TryResolveFileInside(root, path, out _)) return false;
+        var file = new FileInfo(path);
+        if (file.Length != bytes || LastUsed(file) != used) return false;
+        if (!OperatingSystem.IsWindows())
+        {
+            using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None);
+            File.Delete(path);
+            return true;
+        }
+        const uint readAndDelete = 0x80010000, openExisting = 3, openReparsePoint = 0x00200000;
+        using var handle = CreateFileW(NativePath(path), readAndDelete, FileShare.None, IntPtr.Zero, openExisting, openReparsePoint, IntPtr.Zero);
+        if (handle.IsInvalid || !GetFileInformationByHandle(handle, out var info) || info.Links != 1 ||
+            (File.GetAttributes(handle) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0 ||
+            RandomAccess.GetLength(handle) != bytes || File.GetLastWriteTimeUtc(handle) != file.LastWriteTimeUtc) return false;
+        byte delete = 1;
+        return SetFileInformationByHandle(handle, 4, ref delete, sizeof(byte));
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 52)]
+    private struct FileLinks { [FieldOffset(40)] public uint Links; }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern SafeFileHandle CreateFileW(string path, uint access, FileShare share, IntPtr security,
+        uint disposition, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern bool GetFileInformationByHandle(SafeFileHandle handle, out FileLinks info);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern bool SetFileInformationByHandle(SafeFileHandle handle, int kind, ref byte delete, uint size);
 
     internal static async Task<bool> MoveAsync(string? parent)
     {

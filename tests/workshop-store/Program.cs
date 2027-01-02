@@ -9,6 +9,9 @@ using LauncherVI;
 using LauncherVI.Engine;
 using LauncherVI.Mcp;
 
+if (args is ["--hold-package-cache", var cacheScope, var cacheLeaseDigest])
+    return await WorkshopCacheChecks.HoldAsync(cacheScope, cacheLeaseDigest);
+
 string testRoot = Path.Combine(Path.GetTempPath(), $"launchervi-workshop-checks-{Guid.NewGuid():N}");
 Directory.CreateDirectory(testRoot);
 Environment.SetEnvironmentVariable("LAUNCHER_VI_DATA", Path.Combine(testRoot, "data"));
@@ -454,6 +457,58 @@ try
     if (args.Length == 0 || args is ["--mod-menu"])
     {
         Check("Mod menu native configuration profiles, conflict detection and lifecycle", () => ModBindingChecks.Run(testRoot));
+        Check("Mod menu keeps reviewed releases and packaged declarations visible on separate builds", () =>
+        {
+            const string id = "community.jf-pc-native-controls";
+            const string dll = "mods/native_input.dll", declaration = "mods/" + id + ".vi-menu.json";
+            const string config = "mods/native-input/native-input.ini";
+            const string digest = "6a787a9edae77730aaa9171e72025d92412f0c1dc2e7607bcc5ae86bc786ecaa";
+            WorkshopInstalledRecord Install(string version, string sha, string time, string? json = null)
+            {
+                var root = Path.Combine(testRoot, "mixed-menus", version);
+                Directory.CreateDirectory(Path.Combine(root, "mods"));
+                File.WriteAllText(Path.Combine(root, dll), "fixture");
+                var record = new WorkshopInstalledRecord { Kind = "mod", Id = id, Version = version, Sha256 = sha,
+                    InstalledAt = time, SourceType = "workshop", InstalledPath = root, Files = [dll] };
+                if (json != null)
+                {
+                    File.WriteAllText(Path.Combine(root, declaration), json);
+                    record.Files.Add(declaration);
+                    record.FileHashes[declaration] = Sha256Hex(Encoding.UTF8.GetBytes(json));
+                }
+                return record;
+            }
+
+            var old = Install("1.3.1", "730fca105a4c375c8a686dbdb078503b06b57169cf756cc7c8b33de8dad95492", "03");
+            var current = Install("1.7.0-rc.4", digest, "02", """
+                {"schema":1,"fields":[{"key":"Language","type":"choice","choices":["auto","en"],
+                 "default":"auto","label":{"en":"Language"},"binding":{"file":"mods/native-input.ini","format":"ini","key":"Language"}}]}
+                """);
+            var packaged = Install("fixture", new string('b', 64), "01", """
+                {"schema":1,"fields":[{"key":"example","type":"toggle","default":true,"label":{"en":"Example"}}]}
+                """);
+            var other = Install("unknown", digest, "04");
+            var rows = ModMenu.ResolveRows([old, current, packaged, other]);
+            Assert(rows.Count == 3 && !rows.ContainsKey(other) && rows[packaged].Inputs.Single().Key == "example" &&
+                rows[old].Inputs.Count() == 2 && rows[current].Inputs.Count() == 3, "another release hid a verified menu");
+            var menu = rows[current];
+            var path = Path.Combine(current.InstalledPath, config);
+            menu.Read();
+            Assert(menu.MissingConfig && !File.Exists(path), "first run must not create the mod's INI");
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, "Language=auto\nMenuKey=F21\nPhoneOnly=0\nUnrelated=keep");
+            var values = menu.Read();
+            Assert(!menu.MissingConfig && values["Language"].GetString() == "auto", "read JF runtime options");
+            values["Language"] = JsonSerializer.SerializeToElement("zh-Hans");
+            values["MenuKey"] = JsonSerializer.SerializeToElement("F24");
+            values["PhoneOnly"] = JsonSerializer.SerializeToElement(true);
+            menu.Save(values);
+            Assert(File.ReadAllText(path) == "Language=zh-Hans\nMenuKey=F24\nPhoneOnly=1\nUnrelated=keep" &&
+                !File.Exists(Path.Combine(current.InstalledPath, "mods/native-input.ini")) &&
+                !File.Exists(Path.Combine(old.InstalledPath, config)), "JF wrote to a different build or the stale declared path");
+            current.Sha256 = new string('f', 64);
+            Assert(!ModMenu.ResolveRows([current, old]).ContainsKey(current), "unreviewed JF archive accepted");
+        });
         Check("Mod menu follows each verified VISE install root", () =>
         {
             const string id = "demo.vise";
@@ -827,17 +882,32 @@ try
             }
         });
 
-        Check("Mod menu counts groups toward the limit and rejects empty or nested groups", () =>
+        Check("Mod menu counts groups separately while bounding fields, rows and global keys", () =>
         {
             string Group(string key, string children) =>
                 $$"""{"key":"{{key}}","type":"group","label":{"en":"Group"},"fields":[{{children}}]}""";
-            string Children(int count) => string.Join(",", Enumerable.Range(0, count).Select(i =>
+            string Children(int count, int offset = 0) => string.Join(",", Enumerable.Range(offset, count).Select(i =>
                 $$"""{"key":"toggle{{i}}","type":"toggle","label":{"en":"Show"},"default":false}"""));
-            ModMenu? ResolveGroup(string members) => ModMenu.Resolve([InstallMenu("demo.size", "12",
-                """{"schema":1,"fields":[""" + Group("outer", members) + "]}")]);
-            Assert(ResolveGroup(Children(23))?.Inputs.Count() == 23, "24 items including the group should be allowed");
-            Assert(ResolveGroup(Children(24)) is null, "25 items including the group");
-            Assert(ResolveGroup("") is null && ResolveGroup(Group("inner", Children(1))) is null, "empty or nested group");
+            string Groups(int count, int width) => string.Join(",", Enumerable.Range(0, count).Select(i =>
+                Group($"group{i}", Children(width, i * width))));
+            ModMenu? Parse(string fields) => ModMenu.Resolve([InstallMenu("demo.size", "12",
+                """{"schema":1,"fields":[""" + fields + "]}")]);
+
+            // Police Ecology Optimize 1.57 has five groups with twenty inputs in total.
+            var menu = Parse(Groups(5, 4)) ?? throw new InvalidDataException("grouped menu was hidden");
+            var values = Defaults(menu);
+            Assert(menu.Fields.Length == 5 && values.Count == 20, "groups consumed input slots");
+            values["toggle19"] = JsonSerializer.SerializeToElement(true);
+            menu.Save(values);
+            Assert(menu.Read()["toggle19"].GetBoolean(), "last grouped field did not round-trip");
+            Assert(Parse(Groups(12, 2))?.Inputs.Count() == 24, "12 groups and 24 fields");
+            Assert(Parse(Groups(13, 1)) is null, "13 groups");
+            Assert(Parse(Groups(5, 5)) is null, "25 fields across groups");
+            Assert(Parse(Group("outer", Children(24)))?.Inputs.Count() == 24, "24 fields in one group");
+            Assert(Parse(Group("outer", Children(25))) is null, "25 rows in one group");
+            Assert(Parse(Group("outer", "")) is null && Parse(Group("outer", Group("inner", Children(1)))) is null,
+                "empty or nested group");
+            Assert(Parse(Groups(5, 4).Replace("toggle19", "GROUP0")) is null, "group and input share a key");
         });
 
         Check("Mod menu layout author example saves every default as a flat setting", () =>
@@ -926,9 +996,9 @@ try
                 $$"""{"key":"flag{{i}}","type":"toggle","label":{"en":"Flag"},"default":false}"""));
             ModMenu? Parse(string fields) => ModMenu.Resolve([InstallMenu("demo.pages", "16",
                 """{"schema":1,"fields":[""" + fields + "]}")]);
-            string options = Container("group", "options", Toggles(22));
-            Assert(Parse(Page(options))?.Inputs.Count() == 22, "24 items including page and group should be allowed");
-            Assert(Parse(Page(Container("group", "options", Toggles(23)))) is null, "25 items across three levels");
+            string options = Container("group", "options", Toggles(23));
+            Assert(Parse(Page(options))?.Inputs.Count() == 23, "24 items including page, plus a group");
+            Assert(Parse(Page(Container("group", "options", Toggles(24)))) is null, "25 items across three levels");
             Assert(Parse(Page(options) + "," + Toggles(1).Replace("flag0", "last")) is null, "25th item after a page");
             foreach (string invalid in new[] {
                 Page(""), Page(Toggles(1), "\"expanded\":false,"), Page(Toggles(1), "\"default\":null,"),

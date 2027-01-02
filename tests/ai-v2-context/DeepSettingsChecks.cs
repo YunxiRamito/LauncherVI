@@ -38,6 +38,15 @@ internal static class DeepSettingsChecks
             check(GraphicsFor(id, new("graphics", "", null, false)).Data != null, "Discovery " + id);
             check(GraphicsFor(id, new("graphics", "skipIntro", "on", false)).Error != null, "Reject non-graphics " + id);
         }
+        check(GraphicsFor("wingvin", new("graphics", "display.upscaler", "fsr4", false)).Pending is
+            { Before: "inherit", After: "fsr4" }, "WingVIn graphics use the audited --set template");
+        stored["display.upscaler"] = "fsr4";
+        check(GraphicsFor("wingvin", new("graphics", "display.upscaler", "inherit", false)).Pending?.Remove == true,
+            "WingVIn graphics reset restores the portable profile");
+        stored.Remove("display.upscaler");
+        check(GraphicsFor("wingvin", new("graphics", "profile", "Player", false)).Error == "unsupported_option" &&
+            GraphicsFor("wingvin", new("graphics", "run.precompile", "off", false)).Error == "unsupported_option",
+            "WingVIn graphics cannot select a save profile or change launch policy");
         check(GraphicsFor("mandy", new("fps_display", "fpsCap", "30", false)).Error != null, "FPS cap is not a display");
         check(GraphicsFor("vodka", new("graphics", "resolution", "9x9", false)).Error == "invalid_choice", "Profile choices only");
         check(GraphicsFor("vodka", new("graphics", "resolution", "1920x1080", false)).Pending?.After == "1920x1080", "Resolution preset");

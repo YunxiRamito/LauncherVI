@@ -134,7 +134,9 @@ try
     File.WriteAllText(meta, """{"lastUsedAt":"2028-01-01T00:00:00Z"}""");
     File.SetLastWriteTimeUtc(extra, DateTime.UnixEpoch);
     string custom = Write(DownloadPackageCache.DefaultRoot, "user.bin", 32);
+    DownloadPackageCache.SetWorkshopPackages([new string('a', 64), new string('c', 64)]);
     var downloads = LauncherStorage.Scan(settings).Where(e => e.Kind == StorageKind.Download).ToArray();
+    Check(!downloads.Single(e => e.Path == keep).CanClean, "unavailable package protected");
     Check(downloads.Length == 3 && downloads.Single(e => e.Path == package).Title == "My Mod", "package inventory");
     var selected = downloads.Single(e => e.Path == package);
     var legacy = downloads.Single(e => e.Path == extra);
@@ -145,7 +147,7 @@ try
     Check(LauncherStorage.Clean(settings, [selected], Edit).Count == 0 && File.Exists(package), "lease renewed");
     selected = LauncherStorage.Scan(settings).Single(e => e.Path == package);
     Check(LauncherStorage.Clean(settings, [selected, legacy], Edit) == (2, 17L, 0), "package selection");
-    Check(!File.Exists(package) && !File.Exists(extra) && !File.Exists(meta) && File.Exists(keep) && File.Exists(custom),
+    Check(!File.Exists(package) && !File.Exists(extra) && File.Exists(meta) && File.Exists(keep) && File.Exists(custom),
         "only selected archives");
 
     {

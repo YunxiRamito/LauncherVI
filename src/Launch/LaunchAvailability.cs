@@ -16,7 +16,7 @@ internal static class LaunchAvailability
             {
                 bool exists = LauncherLocalRepository.IsExecutable(snapshot.Path);
                 bool choose = exists && string.IsNullOrWhiteSpace(snapshot.GameDir) && snapshot.Generated &&
-                    LauncherLocalRepository.IsStandaloneLmb(snapshot.Path);
+                    (LauncherLocalRepository.IsWingVIn(snapshot.Path) || LauncherLocalRepository.IsStandaloneLmb(snapshot.Path));
                 return (exists, choose);
             }, token).WaitAsync(token);
         }
@@ -61,10 +61,11 @@ internal static class LaunchAvailability
         if (repo is null) return true;
         if (repo == LauncherLocalRepository.Id)
         {
-            // Only a generated standalone LMB command requires the title executable.
+            // Explicit local commands can carry their own game path.
             string exe = settings.Ui.CustomRepositoryExecutable;
             return LauncherLocalRepository.NormalizeArguments(settings.Ui.CustomRepositoryArguments).Length == 0
-                && LauncherLocalRepository.IsExecutable(exe) && LauncherLocalRepository.IsStandaloneLmb(exe);
+                && LauncherLocalRepository.IsExecutable(exe)
+                && (LauncherLocalRepository.IsWingVIn(exe) || LauncherLocalRepository.IsStandaloneLmb(exe));
         }
         var installed = settings.FindInstalled(repo);
         if (LaunchRequest.Deployment(installed, wanted) is not null)

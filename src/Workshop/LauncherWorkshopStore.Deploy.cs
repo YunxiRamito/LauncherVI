@@ -1081,7 +1081,8 @@ internal static partial class LauncherWorkshopStore
         HttpClient? httpClientOverride,
         string language,
         long declaredSize = 0,
-        string hosting = "", bool githubFirst = false, bool allowGithubFallback = false)
+        string hosting = "", bool githubFirst = false, bool allowGithubFallback = false,
+        long remainingArchiveBytes = 0)
     {
         if (!LauncherWorkshopCatalogParser.TryPackage(uri.OriginalString, hosting, declaredSize, expectedSha256, out _) ||
             declaredSize is < 0 or > MaxPackageBytes)
@@ -1108,7 +1109,7 @@ internal static partial class LauncherWorkshopStore
                     () => DownloadWorkshopOriginAsync(uri, tempFile, expectedSha256, Report, cancellation,
                         httpClientOverride, language, declaredSize, hosting),
                     githubFirst: githubFirst, allowGithubFallback: allowGithubFallback).ConfigureAwait(false);
-            }, cancellation).ConfigureAwait(false);
+            }, cancellation, language, remainingArchiveBytes).ConfigureAwait(false);
             Report(1, 1);
             return (true, string.Empty, digest);
         }

@@ -15,7 +15,7 @@ internal sealed class ShaderPreflight(Func<string, string, RepositoryVersion?> v
     internal static bool SupportsLaunchPrecompile(RepositoryVersion? contract, LauncherAdapter? adapter,
         LauncherSettings settings, string repo, string version) =>
         contract is { IsLauncherCompatible: true, ShaderCache: { Supported: true, Precompile: not null } } ||
-        (contract?.AllowsAdapterPrecompile != false &&
+        (!LauncherDarnerLaunch.PreparesDuringRun(repo, version, contract) && contract?.AllowsAdapterPrecompile != false &&
             contract is not { ShaderCache.Supported: false } && !settings.IsPrecompileUnsupported(repo, version)
             && adapter is not null && LauncherPrecompile.Support(adapter).Supported);
 
@@ -50,6 +50,11 @@ internal sealed class ShaderPreflight(Func<string, string, RepositoryVersion?> v
     {
         string repo = installed.Repo;
         var (installedContract, canPrecompile, shadersTranslated, needsCompile, _) = check;
+        if (LauncherDarnerLaunch.PreparesDuringRun(repo, installed.Version, installedContract))
+        {
+            job.Log("Darner 将在启动时检查并续编着色器和图形管线，进度会显示在启动器中。");
+            return false;
+        }
         if (installedContract is { ShaderCache.Supported: false })
         {
             needsCompile = false;
@@ -199,7 +204,10 @@ internal sealed class ShaderPreflight(Func<string, string, RepositoryVersion?> v
         string repo, InstalledPort installed, CancellationToken token)
     {
         RepositoryVersion? version = versionFor(repo, installed.Version);
-        if (version is not null && !version.ShaderCache.Supported)
+        // Native Darner removed the standalone preload command, but its run
+        // command still prepares pipelines under DARNER_CACHE_DIR.
+        if (version is not null && !version.ShaderCache.Supported &&
+            !LauncherDarnerLaunch.NativeOnly(repo, installed.Version))
         {
             // 这个版本自己声明不用缓存：别为了一个用不到的目录拦住启动。
             job.Log("启动前预检：该版本不使用着色器缓存，跳过缓存目录检查");

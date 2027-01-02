@@ -95,22 +95,25 @@ public sealed partial class MainWindow
             (!_launchInFlight && !_inlineLaunchLoading && !_launchLoadingScreenOpen))
             return;
 
-        // Theme screens use the overall 95–99% band. The inline card uses only the
-        // displayed stage's measured counts and stays indeterminate for plain log text.
+        if (progress.Read(line) is not { } update) return;
+        // Both surfaces show the actual Darner preparation percentage. Other
+        // startup events retain the theme's overall 95–99% band.
         void Report(string caption, double? overall, double? measured = null) =>
             DispatcherQueue.TryEnqueue(() =>
             {
-                if (!_closed && gameGeneration == _stageGeneration && Sessions.Active?.PreparationClose is null)
+                // CNF has its own audio progress source. Darner reports counters
+                // on stdout even when its hidden dialog owns the cancel action.
+                if (!_closed && gameGeneration == _stageGeneration &&
+                    (Sessions.Active?.PreparationClose is null || update.NativePreparation))
                     SetGameLaunchLoadingStatus(caption, _inlineLaunchLoading ? measured : overall);
             });
 
-        if (progress.Read(line) is not { } update) return;
         string caption = update.Highlight ?? (update.Pipeline || update.Total > 0
             ? string.Format(CultureInfo.CurrentCulture, _text.Get(update.Pipeline ? "launchPipelineFormat" : "launchShaderFormat"),
                 update.Current, update.Total)
             : _text.Get("launchStarting"));
         if (update.Minutes is { } minutes) caption += $"（约剩 {minutes} 分钟）";
-        Report(caption, update.Overall, update.Measured);
+        Report(caption, update.NativePreparation ? update.Measured : update.Overall, update.Measured);
     }
 
     /// <summary>
