@@ -23,6 +23,7 @@ Assert(receiptStream.Read("pipelines: listed=100 queued=80") is { Pipeline: true
 Assert(receiptStream.Read("dropped per frame: 0 without a host pipeline (20 being made)") is { Current: 60, Measured: 75 }, "measured remaining");
 Assert(nextStartup.Read("dropped per frame: 0 without a host pipeline (20 being made)") is { Current: 0, Total: 20 }, "independent peaks");
 Assert(receiptStream.Read("unknown") == null, "ignore unknown receipts");
+DarnerProgressChecks.Run(Assert);
 
 var warmup = new LauncherVI.GameStartupProgress(95, receiptStreamClock, "SavageCore/EngineHook");
 Assert(warmup.Read("INFO [boot] settings 99 / 100") == null, "no synthetic ratios before prewarm");

@@ -5,7 +5,9 @@ Builds and upgrades 4-language (zh-CN / zh-Hant / en / ja) port profiles directl
   1. Canonical `settings-schema --json` exports (Beer, Suspect, LMB, LarpSandwich, GimzzyLarp, Nerr 6.x)
   2. Canonical `clancy.exe --lang zh-CN settings-catalog` TSV export (Clancy)
   3. Verified upstream engine `settings.rs` & real binary env/CLI audits (Vodka Continued, Tequila,
-     Darner, VIvidia, Yukibare, Coroq, ByBogdy, larp-upstream, vodka-rdna, EngineHook)
+     VIvidia, Yukibare, Coroq, ByBogdy, larp-upstream, vodka-rdna, EngineHook)
+
+Darner Native and WingVIn are maintained directly in the catalog from the upstream launchers.
 
 Idempotent: running again against an already-synced launch-profiles.json produces clean, consistent output.
 """
@@ -1385,12 +1387,15 @@ def main():
         print(f"Validated {len(doc['profiles'])} profiles in {len(LANGS)} languages")
         return
 
-    # Keep original 12 profiles as base (strip any previously generated new profiles for idempotency)
+    # Native launcher settings are neither generic templates nor settings.rs exports.
+    manual = {p["id"]: p for p in doc["profiles"] if p["id"] in ("darner", "wingvin")}
+    if "darner" not in manual:
+        ap.error("preserve the audited Darner Native profile in the input catalog")
     new_ids = {
         "vodka-continued", "beer", "larp-more-better", "larp-sandwich",
-        "gimzzy-larp", "nerr-6", "clancy", "tequila", "darner", "vividia", "yukibare", "coroq",
+        "gimzzy-larp", "nerr-6", "clancy", "tequila", "vividia", "yukibare", "coroq",
     }
-    base_profiles = [p for p in doc["profiles"] if p["id"] not in new_ids]
+    base_profiles = [p for p in doc["profiles"] if p["id"] not in new_ids and p["id"] not in manual]
     refresh_generated_help(base_profiles)
     pool = build_template_pool(base_profiles)
 
@@ -1507,29 +1512,8 @@ def main():
         tq_extra,
     ))
 
-    # 9. Darner (from darner-game/settings.rs + verified DARNER_* env + --console/--lang)
-    dn_rs = parse_settings_rs_keys(args.upstream_sources / "TrustNo1_Darner" / "crates__darner-game__src__settings.rs")
-    dn_envs = bin_envs.get("TrustNo1/Darner", set())
-    dn_extra = []
-    for k, env, vals in [
-        ("display_mode", "DARNER_DISPLAY_MODE", ["default", "windowed", "borderless"]),
-        ("hdr", "DARNER_HDR", ["default", "0", "1"]),
-        ("controls", "DARNER_CONTROLS", ["default", "auto", "mnk", "pad"]),
-    ]:
-        if env in dn_envs:
-            dn_extra.append(make_select(k, vals, "default", "env", env, pool, at_launch=True))
-    generated.append(build_ini_port_from_reference(
-        "darner", ["TrustNo1/Darner"],
-        L("Darner 专项配置", "Darner 專項設定", "Darner Settings", "Darner 専用設定"),
-        L("升级自原 15 项环境变量版，完整接入 Darner settings.ini 画质、超分、帧生成、Frame Warp、曝光与实验画质参数。",
-          "升級自原 15 項環境變數版，完整接入 Darner settings.ini 畫質、超分、幀生成、Frame Warp、曝光與實驗畫質參數。",
-          "Upgraded from the 15-option env profile to full Darner settings.ini picture, upscaling, frame generation, Frame Warp, exposure, and advanced tuning.",
-          "従来の 15 項目から Darner settings.ini の全画質・超解像・フレーム生成・Frame Warp・詳細設定へ拡張しました。"),
-        L("Darner", "Darner", "Darner", "Darner"),
-        "data-subdir", "DARNER", dn_envs, dn_rs, ref_map, pool,
-        make_standard_cli_options(pool, include_lang=True, include_budgets=False, include_unimpl=False),
-        dn_extra,
-    ))
+    # 9. Keep direct launch, controls and native picture settings together.
+    generated.append(manual["darner"])
 
     # 10. VIvidia (from victory-game/settings.rs + verified VICTORY_* env)
     vv_rs = parse_settings_rs_keys(args.upstream_sources / "RedLightDOWN_VIvidia" / "crates__victory-game__src__settings.rs")
@@ -1590,6 +1574,8 @@ def main():
     generated.append(build_coroq_profile(bin_envs.get("EternalEXE/coroq", set()), pool))
 
     all_profiles = base_profiles + generated
+    if "wingvin" in manual:
+        all_profiles.append(manual["wingvin"])
     validate_catalog(all_profiles)
 
     doc["profiles"] = all_profiles

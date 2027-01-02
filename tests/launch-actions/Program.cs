@@ -481,6 +481,56 @@ async Task CheckCustomAsync()
     string game = Path.Combine(root, "游戏 目录");
     string gameExe = Put(Path.Combine(game, LauncherScan.GameExeName));
     string bin = Path.Combine(root, "自定义 仓库", "bin");
+    var wing = new LauncherSettings { GameDir = game };
+    wing.Ui.SelectedRepo = LauncherLocalRepository.Id;
+    wing.Ui.CustomRepositoryExecutable = Put(Path.Combine(bin, "WINGVIN.exe"));
+    wing.Ui.CustomRepositoryEnvironment["custom"] = "中文";
+    wing.SetPortProfileValue(LauncherLocalRepository.Id, "display.upscaler", "unrelated");
+    var wingLaunch = await CaptureAsync(wing);
+    var wingPlan = wingLaunch.Prepare(game, gameExe);
+    Check(wingLaunch.AutoWingVIn && !wingPlan.MissingGame && wingPlan.Plan.Workdir == bin &&
+        wingPlan.Plan.Args.SequenceEqual(["run", "--game", game]) && wingPlan.Plan.Env["custom"] == "中文" &&
+        wingLaunch.Prepare(game, Path.Combine(game, "missing.exe")).MissingGame,
+        "WingVIn defaults use a single game folder argument, require a game and ignore unrelated local settings");
+    Check(CustomLaunch.ProfileRepo(wing.Ui) == "wingvindev/WingVIn", "WingVIn local editor shares catalog settings");
+    wing.SetPortProfileValue(CustomLaunch.ProfileRepo(wing.Ui), "display.upscaler", "fsr4");
+    Check(!wingLaunch.Matches(wing) && wingLaunch.Prepare(game, gameExe).Plan.Args.Count == 3,
+        "Changing a WingVIn option invalidates the launch snapshot without mutating it");
+    wing.Params.ExtraArgs = ["--dry-run"];
+    wingPlan = (await CaptureAsync(wing)).Prepare(game, gameExe);
+    Check(wingPlan.Plan.Args.SequenceEqual(["run", "--game", game, "--set", "display.upscaler=fsr4"]) &&
+        wingPlan.Plan.Args.SequenceEqual(CustomLaunch.Preview(wing, gameExe).Args),
+        "Dedicated WingVIn overrides work without the generic pass-through switch and match the preview");
+    wing.Ui.CustomRepositoryPassLaunchParams = true;
+    Check((await CaptureAsync(wing)).Prepare(game, gameExe).Plan.Args.Contains("--dry-run"),
+        "WingVIn extras do not depend on the hidden classic picture toggle");
+    wing.Params.OverrideGameSettings = true;
+    wingPlan = (await CaptureAsync(wing)).Prepare(game, gameExe);
+    Check(wingPlan.MenuSettings is null && wingPlan.Plan.Args.SequenceEqual(
+        ["run", "--game", game, "--dry-run", "--set", "display.upscaler=fsr4"]),
+        "WingVIn pass-through includes explicit extras but no LARP picture defaults or menu synchronization");
+    var wingExtras = LauncherLocalRepository.BuildEffectiveLaunch(wing.Ui.CustomRepositoryExecutable,
+        ["run", "--set=display.fullscreen=false", "--", "--title-option"], game, gameExe,
+        passThrough: new() { ExtraSets = [new("display.fullscreen", "true"), new("run.precompile", "all")],
+            ExtraArgs = ["--dry-run"] });
+    Check(wingExtras.Arguments.SequenceEqual(["run", "--set=display.fullscreen=false", "--set", "run.precompile=all",
+            "--dry-run", "--", "--title-option"]),
+        "Manual WingVIn keys win and extra switches stay before the title argument separator");
+    wing.Ui.CustomRepositoryArguments = ["gui"];
+    Check(CustomLaunch.ProfileRepo(wing.Ui) == LauncherLocalRepository.Id &&
+        (await CaptureAsync(wing)).Prepare("", "").Plan.Args.SequenceEqual(["gui"]),
+        "An explicit WingVIn GUI command remains untouched");
+    wing.Ui.CustomRepositoryArguments = ["run", "--game={gameDir}"];
+    wing.Ui.CustomRepositoryPassLaunchParams = false;
+    wingLaunch = await CaptureAsync(wing);
+    Check(!wingLaunch.AutoWingVIn && wingLaunch.Prepare(game, gameExe).Plan.Args.SequenceEqual(
+        ["run", "--game=" + game, "--set", "display.upscaler=fsr4"]),
+        "A manual WingVIn run command preserves the player's game argument");
+    wing.Ui.CustomRepositoryExecutable = Put(Path.Combine(bin, "other-WingVIn.exe"));
+    wing.Ui.CustomRepositoryArguments = [];
+    Check(CustomLaunch.ProfileRepo(wing.Ui) == LauncherLocalRepository.Id &&
+        (await CaptureAsync(wing)).Prepare(game, gameExe).Plan.Args.Count == 0,
+        "Switching to an unrelated executable does not leak WingVIn settings");
     string exe = Put(Path.Combine(bin, "larp.exe"));
     var settings = new LauncherSettings { GameDir = game };
     var ui = settings.Ui;

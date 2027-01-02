@@ -7,6 +7,11 @@ if (args is ["--exit-probe", var exitCode])
     Environment.ExitCode = int.Parse(exitCode);
     return;
 }
+if (args is ["--darner-window-probe"])
+{
+    DarnerPreloadWindowChecks.RunChild();
+    return;
+}
 if (args is ["--darner-probe"])
 {
     await Console.In.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(15));

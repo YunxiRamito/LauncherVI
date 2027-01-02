@@ -1033,6 +1033,39 @@ internal static partial class RepositoryExtras
     internal static bool ShouldSkipForWindows(RepositoryExtra extra, int build) =>
         build > 19045 && !extra.Required && !extra.IsMod && extra.Id.Equals("d3d12", StringComparison.OrdinalIgnoreCase);
 
+    // Darner 2027.01.01.01 lets the player choose upscaling and frame generation
+    // independently. In particular, an RTX 30 can use DLSS together with FSR FG.
+    // Keep every advertised SDK visible. Only the initial ticks follow sdk_offer::plan.
+    internal static bool HasDarnerSdkChoices(string repo, string version) =>
+        repo.Equals("TrustNo1/Darner", StringComparison.OrdinalIgnoreCase) && version == "20270101_1";
+
+    internal static bool? DarnerSdkDefault(RepositoryExtra extra, PortIniDocument? settings,
+        IReadOnlyList<GpuAdapter> adapters)
+    {
+        if (settings is null || extra.IsMod || extra.Required) return null;
+        string id = extra.Id.ToLowerInvariant();
+        if (id is not ("dlss" or "fsr" or "xess")) return null;
+
+        bool rtx = adapters.Any(gpu => gpu.Model.StartsWith("GeForce RTX ", StringComparison.OrdinalIgnoreCase));
+        bool dlssFg = adapters.Any(gpu => gpu.Architecture is "Ada" or "Blackwell");
+        string Pick(string key) => settings.Get("picture", key)?.Trim().ToLowerInvariant() ?? "";
+        string upscaler = Pick("upscaler") switch
+        {
+            "" or "default" or "auto" => rtx ? "dlss" : "fsr",
+            "1" or "dlss-rr" => "dlss", "2" => "fsr", "4" => "xess",
+            var choice => choice,
+        };
+        string generator = Pick("frame_generator") switch
+        {
+            "" or "default" or "auto" => dlssFg ? "dlss" : "fsr",
+            "1" => "dlss", "2" => "fsr", "5" => "xess",
+            var choice => choice,
+        };
+        bool generating = Pick("frame_generation") is "1" or "2" or "3" or "4" or "5" or "6"
+            or "2x" or "3x" or "4x" or "5x" or "6x";
+        return (id != "dlss" || rtx) && (id == upscaler || generating && id == generator);
+    }
+
     /// <summary>
     /// 按已识别显卡厂商跳过明显用不到的厂商超分包（例如 NVIDIA 卡且未选 FSR 时跳过 fsr，
     /// 纯 AMD/Intel 卡跳过 dlss），避免启动前下载或弹窗误导用户等待数百 MB 无用组件。

@@ -71,6 +71,8 @@ public sealed partial class LaunchParamsFlyoutPane
             return null;
 
         var settings = _access.Current;
+        if (settings.Ui.SelectedRepo == LauncherLocalRepository.Id)
+            return LauncherPortProfiles.FindById(CustomLaunch.WingVInProfile);
         var installed = _access.Current.FindInstalled(repo);
         var record = _repos.Current?.Find(repo);
         string versionName = settings.Ui.SelectedVersion;
@@ -83,13 +85,18 @@ public sealed partial class LaunchParamsFlyoutPane
         return LauncherPortProfiles.ResolveForRepo(repo, version, record, installed?.PortDir);
     }
 
-    private string? FlyoutInstallDir(string repo) => _access.Current.FindInstalled(repo)?.PortDir;
+    private string? FlyoutInstallDir(string repo) => _access.Current.Ui.SelectedRepo == LauncherLocalRepository.Id
+        ? System.IO.Path.GetDirectoryName(_access.Current.Ui.CustomRepositoryExecutable)
+        : _access.Current.FindInstalled(repo)?.PortDir;
 
     private bool RefreshPortProfileMode(string repo, string? initialPage)
     {
         ApplyButton.IsEnabled = true;
         ApplyButton.Opacity = 1;
         TriggerFlyoutCloudProfileRefresh();
+        bool local = repo == LauncherLocalRepository.Id;
+        if (local) repo = CustomLaunch.ProfileRepo(_access.Current.Ui);
+        FlyoutWorkshop.Visibility = FlyoutShare.Visibility = local ? Visibility.Collapsed : Visibility.Visible;
         var profile = ResolveFlyoutProfile(repo);
         bool compact = profile is not null;
         ParamsFooter.ColumnSpacing = compact ? 12 : 0;
@@ -144,7 +151,7 @@ public sealed partial class LaunchParamsFlyoutPane
             AutomationProperties.SetName(PaneHeading, string.Format(CultureInfo.CurrentCulture, Text("paramsFlyoutQuickFormat"), name));
             ToolTipService.SetToolTip(PaneHeading, profile.Title(locale) + "\n" + profile.Description(locale));
             string version = _activeFlyoutVersion.Length > 0 ? _activeFlyoutVersion
-                : _access.Current.FindInstalled(repo)?.Version ?? "";
+                : local ? "" : _access.Current.FindInstalled(repo)?.Version ?? "";
             FlyoutMeta.Text = version.Length > 0 ? $"{repo} · {version}" : repo;
 
             int selected = 0;
@@ -607,7 +614,7 @@ public sealed partial class LaunchParamsFlyoutPane
     }
 
     private bool MatchesFlyoutSelection() =>
-        string.Equals(_activeFlyoutRepo, _access.Current.Ui.SelectedRepo, StringComparison.OrdinalIgnoreCase)
+        string.Equals(_activeFlyoutRepo, CustomLaunch.ProfileRepo(_access.Current.Ui), StringComparison.OrdinalIgnoreCase)
         && string.Equals(_activeFlyoutVersion, _access.Current.Ui.SelectedVersion, StringComparison.OrdinalIgnoreCase);
 
     private bool IsCurrentFlyoutProfile(PortLaunchProfile profile) =>

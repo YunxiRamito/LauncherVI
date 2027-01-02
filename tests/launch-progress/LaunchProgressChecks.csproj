@@ -9,7 +9,9 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="DarnerProgressChecks.cs" />
     <Compile Include="../../src/Launch/GameStartupProgress.cs" />
+    <Compile Include="../../src/Launch/DarnerPreparationStep.cs" />
     <Compile Include="../../src/Engine/LauncherPrecompileParsing.cs" />
     <Compile Include="../../src/Engine/EngineHookProgress.cs" />
     <Compile Include="../../src/Engine/PrecompileText.cs" />

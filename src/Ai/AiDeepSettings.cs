@@ -46,6 +46,11 @@ internal static class AiDeepSettings
     private static bool Supported(string profileId, PortProfileOption o, bool overlay)
     {
         if (o.Kind is not ("select" or "toggle") || o.DependsOn != null || o.SpecialRule.Length != 0) return false;
+        if (Same(profileId, "wingvin"))
+            return !overlay && o.Kind == "select" && o.Target == "cli" && o.DefaultValue == "inherit" &&
+                o.CliArgs is ["--set", var assignment] && assignment == o.Key + "={value}" &&
+                o.Key is "display.fullscreen" or "display.output" or "display.vsync" or "display.hdr" or
+                    "display.upscaler" or "display.frame_generation" or "display.texture_detail" or "display.ray_tracing";
         if (Same(profileId, "coroq"))
             return !overlay && o.Target == "env" && (o.Key, o.TargetKey) is
                 ("upscaler", "COROQ_UPSCALER") or ("upscaler_mode", "COROQ_UPSCALER_SCALE") or
@@ -102,7 +107,8 @@ internal static class AiDeepSettings
         string? value = values.FirstOrDefault(v => Same(v, desired));
         if (value == null) return new("invalid_choice", info);
         if (Same(current, value)) return new(Data: new { status = "unchanged", option.Key, current });
-        var elide = option.Target == "env" || profile.Storage.SettingsIni?.ElideDefault == true;
+        var elide = option.Target == "env" || profile.Storage.SettingsIni?.ElideDefault == true ||
+            Same(profile.Id, "wingvin") && option.Target == "cli";
         return new(Pending: new(option.Key, option.Label(locale), option.Section, current, value,
             elide && Same(value, option.DefaultValue)));
     }

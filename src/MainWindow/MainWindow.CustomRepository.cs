@@ -66,7 +66,7 @@ public sealed partial class MainWindow
         AutomationProperties.SetAutomationId(browse, "CustomRepositoryBrowse");
         var argumentEditor = RepositoryOptionDialog.CreateLocalArgumentsEditor(_text, theme,
             ui.CustomRepositoryArguments, out var arguments,
-            ui.CustomRepositoryPassLaunchParams, out var passLaunchParams);
+            ui.CustomRepositoryPassLaunchParams, out var passLaunchParams, path, out var setArgumentTarget);
         var environmentBox = new TextBox
         {
             Header = _text.Get("customRepositoryEnvironment"),
@@ -120,9 +120,12 @@ public sealed partial class MainWindow
             gamePath.Text = gameDir.Length > 0 ? gameDir : _text.Get("customRepositoryGamePathUnset");
             info.Text = _text.Get(local ? "customRepositoryHelp" : "customRepositoryAddressHelp");
             bool hasExecutable = local && executableFound;
+            bool wing = LauncherLocalRepository.IsWingVIn(path);
+            setArgumentTarget(path);
+            gameHint.Text = _text.Get(wing ? "wingVInGamePathHint" : "customRepositoryGamePathHint");
             arguments.IsEnabled = !busy && hasExecutable;
             passLaunchParams.IsEnabled = !busy && hasExecutable;
-            detect.IsEnabled = !busy && hasExecutable;
+            detect.IsEnabled = !busy && hasExecutable && !wing;
             environmentBox.Text = string.Join("\r\n", environment
                 .OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
                 .Select(pair => $"{pair.Key}={pair.Value}"));

@@ -92,14 +92,16 @@ internal static class LauncherLaunch
         {
             var plan = BuildContractLaunchPlan(version, settings, installed, adapter, catalog,
                 out error, applySidecars);
-            if (plan != null || !version.Requirement.AllowsLegacyFallback) return plan;
+            if (plan != null || !version.Requirement.AllowsLegacyFallback)
+                return LauncherDarnerLaunch.Finish(installed.Repo, installed.Version, plan);
         }
 
         if (adapter?.Launch == null || LauncherPortRegistry.IsNerrNative(installed.Repo, installed.Version)
             || LauncherPortRegistry.IsEngineHook(installed.Repo))
             return null;
-        return BuildLaunch(adapter, settings, installed, GameExePath(settings),
+        var fallback = BuildLaunch(adapter, settings, installed, GameExePath(settings),
             LauncherPrecompile.PortCacheDir(settings, installed.Repo), catalog, applySidecars);
+        return LauncherDarnerLaunch.Finish(installed.Repo, installed.Version, fallback);
     }
 
     internal static string GameExePath(LauncherSettings settings)
@@ -187,7 +189,8 @@ internal static class LauncherLaunch
         {
             ApplyPresetSettings = applyPresets,
             Framegen = applyPresets ? activeParams.Framegen : 0,
-            SupportsSet = adapter?.Launch?.SupportsSet ?? !isLeonida,
+            SupportsSet = !LauncherDarnerLaunch.NativeOnly(installed.Repo, installed.Version)
+                && (adapter?.Launch?.SupportsSet ?? !isLeonida),
             GuiOnly = adapter?.Launch?.GuiOnly ?? false,
             Sets = enabledSets
                 .Select(entry => new KeyValuePair<string, string>(entry.Name, entry.Value))
@@ -775,9 +778,10 @@ internal static class LauncherLaunch
 
         var activeParams = settings.EffectiveParamsFor(installed.Repo);
         var sets = EnabledSets(activeParams.ExtraSets);
+        bool supportsSet = launch.SupportsSet && !LauncherDarnerLaunch.NativeOnly(installed.Repo, installed.Version);
         if (!launch.GuiOnly)
         {
-            if (launch.SupportsSet && sets.Count > 0)
+            if (supportsSet && sets.Count > 0)
             {
                 foreach (var entry in sets)
                 {
@@ -814,7 +818,7 @@ internal static class LauncherLaunch
         }
 
         var notes = new List<string>();
-        if (!launch.SupportsSet && sets.Count > 0)
+        if (!supportsSet && sets.Count > 0)
         {
             // A port without --set still reads plain environment variables; hand
             // the switches over there instead of dropping them silently.
@@ -850,7 +854,7 @@ internal static class LauncherLaunch
         if (portProfile is null)
             return plan;
 
-        var protectedEnv = !launch.SupportsSet && sets.Count > 0
+        var protectedEnv = !supportsSet && sets.Count > 0
             ? new HashSet<string>(sets.Select(e => e.Name), StringComparer.OrdinalIgnoreCase)
             : null;
         return LauncherPortProfiles.ApplyToLaunchPlan(

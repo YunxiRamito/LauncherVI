@@ -79,6 +79,7 @@ internal static class LauncherNvidiaProfile
         if (string.Equals(fileName, "Nerr.exe", StringComparison.OrdinalIgnoreCase)
             || string.Equals(fileName, "enginehook.exe", StringComparison.OrdinalIgnoreCase)
             || string.Equals(fileName, "coroq-engine.exe", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(fileName, "WingVIn.exe", StringComparison.OrdinalIgnoreCase)
             || string.Equals(fileName, "clancy.exe", StringComparison.OrdinalIgnoreCase)
             || LauncherPortRegistry.IsEngineHook(repo)
             || repoName.Equals("coroq", StringComparison.OrdinalIgnoreCase)

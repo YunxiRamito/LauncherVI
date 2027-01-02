@@ -51,7 +51,7 @@ public sealed partial class LaunchParamsPane
     private void AppendProfileRows(IEnumerator<OptionBinding> rows, bool initial)
     {
         if (!ReferenceEquals(rows, _pendingProfileRows)) return;
-        if (Visibility != Visibility.Visible || _activeRepo != _access.Current.Ui.SelectedRepo
+        if (Visibility != Visibility.Visible || _activeRepo != CustomLaunch.ProfileRepo(_access.Current.Ui)
             || _renderedVersion != _access.Current.Ui.SelectedVersion)
         {
             CancelPendingProfileRows();

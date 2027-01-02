@@ -22,6 +22,9 @@
     <Compile Include="../../src/Launch/GraphicsReview.cs" />
     <Compile Include="../../src/Engine/LauncherPortOperation.cs" />
     <Compile Include="NerrNativeChecks.cs" />
+    <Compile Include="WingVInChecks.cs" />
+    <Compile Include="DarnerLaunchChecks.cs" />
+    <Compile Include="../../src/Engine/LauncherDarnerLaunch.cs" Link="LauncherDarnerLaunch.cs" />
     <Compile Include="EngineHookChecks.cs" />
     <Compile Include="../../src/Engine/LauncherNerrNative.cs" Link="LauncherNerrNative.cs" />
     <Compile Include="GameSettingPinChecks.cs" />

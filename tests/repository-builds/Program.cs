@@ -24,6 +24,26 @@ Environment.SetEnvironmentVariable("LAUNCHER_VI_DATA", removalDataDir);
 
 int passed = 0;
 int failures = 0;
+if (args is ["--darner-launch"])
+{
+    try
+    {
+        DarnerLaunchChecks.Run(removalRoot, Check);
+        Console.WriteLine($"Darner launch: {passed} passed, {failures} failed");
+        return failures == 0 ? 0 : 1;
+    }
+    finally { Directory.Delete(removalRoot, recursive: true); }
+}
+if (args is ["--wingvin"])
+{
+    try
+    {
+        WingVInChecks.Run(removalRoot, Check);
+        Console.WriteLine($"WingVIn: {passed} passed, {failures} failed");
+        return failures == 0 ? 0 : 1;
+    }
+    finally { Directory.Delete(removalRoot, recursive: true); }
+}
 await GraphicsReviewChecks.RunAsync(Check);
 
 void Check(bool condition, string name)
@@ -633,6 +653,11 @@ if (args is ["--graphics-advice"])
                 (LauncherPortProfiles.IsBooleanKind(o.Kind) || o.Choices.Any(c => c.Value == item.Value)))), profile.Id + " values belong to local profile");
             Check(PortGraphicsAdvice.Parse("""{"estimate":null}"""u8.ToArray(), profile) == null, profile.Id + " missing estimates leave settings alone");
         }
+        var wing = LauncherPortProfiles.FindById("wingvin")!;
+        var display = PortGraphicsAdvice.Parse(advicePayload, wing)!.Values;
+        Check(display.Count == 3 && display["display.output"] == "1920x1080" &&
+            display["title.console"] == "series-s" && display["display.ray_tracing"] == "off",
+            "WingVIn maps explicit graphics choices without guessing an FSR backend");
         var vodka = LauncherPortProfiles.FindById("vodka")!;
         var recommended = PortGraphicsAdvice.Parse(advicePayload, vodka)!.Values;
         Check(recommended["resolution"] == "1920x1080" && recommended["console"] == "series-s" &&
@@ -4009,9 +4034,10 @@ try
           && PortIniDocument.Load(sidecarPath).Get("Settings", "Multiplier") == "4",
         "launch mode writes sidecar RTX40MFG-UI.ini atomically and syncs dark theme");
 
-    // 4. 真实内嵌 launch-profiles.json.gz：22 份自动匹配配置档和 2 份版本专用配置档。
+    // 4. 真实内嵌 launch-profiles.json.gz：23 份自动匹配配置档和 2 份版本专用配置档。
     var builtIn = LauncherPortProfiles.BuiltInProfiles;
-    Check(builtIn.Count == 24, $"embedded launch-profiles.json loads all 24 audited profiles (got {builtIn.Count})");
+    WingVInChecks.Run(removalRoot, Check);
+    Check(builtIn.Count == 25, $"embedded launch-profiles.json loads all 25 audited profiles (got {builtIn.Count})");
     Check(LauncherPortProfiles.ResolveForRepo("skuza-oss/vodka") is { Id: "vodka" }
           && LauncherPortProfiles.ResolveForRepo("Decbuan/Larp-D") is { Id: "larp-d" }
           && LauncherPortProfiles.ResolveForRepo("ReTerryDavis/ReVIctory") is { Id: "revictory" }
@@ -4035,8 +4061,9 @@ try
           && LauncherPortProfiles.ResolveForRepo("TrustNo1/Darner") is { Id: "darner" }
           && LauncherPortProfiles.ResolveForRepo("RedLightDOWN/VIvidia") is { Id: "vividia" }
           && LauncherPortProfiles.ResolveForRepo("naixue2233/yukibare") is { Id: "yukibare" }
-          && LauncherPortProfiles.ResolveForRepo("EternalEXE/coroq") is { Id: "coroq" },
-        "all 24 dedicated profiles match their exact repos");
+          && LauncherPortProfiles.ResolveForRepo("EternalEXE/coroq") is { Id: "coroq" }
+          && LauncherPortProfiles.ResolveForRepo("wingvindev/WingVIn") is { Id: "wingvin" },
+        "all 25 dedicated profiles match their exact repos");
 
     string[] untouchedRepos =
     [
@@ -4944,7 +4971,7 @@ Check(!LauncherLaunchMerge.LeonidaRayTracingEnabled(string.Empty), "光追空值
 // ---- 端口 registry：四张表合并后不能丢项 -------------------------------------------
 // 这四张表以前分散在四个文件里，新增端口要同时命中才算「完整支持」。
 // 合并时最容易出的事故是漏项——而且不会报错，只是某个功能静默失效。
-Check(LauncherPortRegistry.KnownProcessNames.Length == 22, "端口进程名表 22 项");
+Check(LauncherPortRegistry.KnownProcessNames.Length == 23, "端口进程名表 23 项");
 Check(LauncherPortRegistry.KnownProcessNames.Contains("victory-amd"), "进程名表包含 victory-amd");
 Check(LauncherPortRegistry.KnownProcessNames.Contains("foxhound"), "进程名表保留 foxhound");
 Check(LauncherPortRegistry.KnownProcessNames.Contains("suspect-classic"), "进程名表包含 suspect-classic");
@@ -4988,7 +5015,7 @@ Check(LauncherPortRegistry.UsesDirectDataDir("Beer-XOF/Beer"), "Beer 直接用 <
 Check(LauncherPortRegistry.UsesDirectDataDir("EternalEXE/coroq"), "Coroq 直接用 <dataDir>/<titleId>");
 Check(!LauncherPortRegistry.UsesDirectDataDir("Zelbrad/VIda"), "victory 家族不套用直接布局");
 
-Check(LauncherPortRegistry.HeadlessCandidates.Length == 5, "无窗口入口表 5 项");
+Check(LauncherPortRegistry.HeadlessCandidates.Length == 6, "无窗口入口表 6 项");
 Check(LauncherPortRegistry.HeadlessCandidates.Any(c => c.Relative == "victory.exe"), "无窗口入口表保留 victory.exe");
 Check(LauncherPortRegistry.HeadlessCandidates.Any(c => c.Relative == "XSEmu.exe"), "无窗口入口表保留 XSEmu.exe");
 

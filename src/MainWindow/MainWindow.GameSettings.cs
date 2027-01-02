@@ -59,6 +59,8 @@ public sealed partial class MainWindow
     private string GameStopLabel => CurrentStopPlan()?.Action switch
         {
             null => GameText("取消启动", "取消啟動", "Cancel launch", "起動を中止"),
+            GameSettingsSession.StopAction.Close when Sessions.Active is { PreparationClose: not null, Settings.Repo: "TrustNo1/Darner" } =>
+                GameText("取消预编译", "取消預編譯", "Cancel precompilation", "プリコンパイルを中止"),
             GameSettingsSession.StopAction.Close when Sessions.Active?.PreparationClose is not null =>
                 GameText("取消转换", "取消轉換", "Cancel conversion", "変換を中止"),
             GameSettingsSession.StopAction.Wait => WaitingForGameExit,
@@ -77,11 +79,11 @@ public sealed partial class MainWindow
     private async Task RequestGameCloseAsync(Process process)
     {
         var token = _modules.GameLaunch.Token;
-        bool preparingAudio = Sessions.Active?.PreparationClose is not null;
+        bool preparing = Sessions.Active?.PreparationClose is not null;
         bool sent = await Sessions.RequestCloseAsync(process, token);
         if (_closed || token.IsCancellationRequested || process != _gameProcess || !LauncherProcess.IsRunningNoPump(process)) return;
         UpdateForceStopButton();
-        if (preparingAudio)
+        if (preparing)
         {
             if (sent && await Sessions.WaitForGraceAsync(process, token) && !_closed)
                 UpdateForceStopButton();
