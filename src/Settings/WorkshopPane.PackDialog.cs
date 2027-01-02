@@ -1,6 +1,7 @@
 using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
@@ -31,7 +32,7 @@ public sealed partial class WorkshopPane
 
     private async Task<PackChoice?> ChoosePackComponentsAsync(WorkshopItem item, ModTargetBuild target,
         WorkshopInstalledRecord? previous, string? block, Func<bool> current, PackManageAction action,
-        bool localOnly, bool keepInstalled)
+        bool localOnly, bool keepInstalled, Func<CancellationToken, Task<UrsaActivation.Result>>? checkLicense = null)
     {
         var pack = localOnly ? InstalledPackView(item.Pack!, previous!) : item.Pack!;
         bool editable = block is null || localOnly;
@@ -43,7 +44,7 @@ public sealed partial class WorkshopPane
         var skipped = pack.Components.Where(c => !localOnly && installed.TryGetValue(c.Id, out var prior) && !prior.Pinned &&
                 string.Equals(prior.SkippedSha256, c.Sha256, StringComparison.OrdinalIgnoreCase))
             .Select(c => c.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var original = new PackChoice([.. selected], [.. pinned], [.. skipped], false, false);
+        var original = new PackChoice([.. selected], [.. pinned], [.. skipped], false);
         // Missing files are checked once off the dispatcher. Repair opens its own confirmation
         // and never commits a selection change or follows pending updates.
         var missing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -58,7 +59,7 @@ public sealed partial class WorkshopPane
         bool highContrast = new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast;
         bool animate = CardMotionEnabled && !highContrast;
         var body = new StackPanel { Spacing = 7 };
-        using var pictures = CancellationTokenSource.CreateLinkedTokenSource(_lifetime);
+        using var dialogLifetime = CancellationTokenSource.CreateLinkedTokenSource(_lifetime);
         var rows = new List<PackRow>();
         var list = new StackPanel { Spacing = 4 };
         // An ItemsWrapGrid needs an items owner and a fixed item height. Installed
@@ -96,16 +97,22 @@ public sealed partial class WorkshopPane
 
         string targetName = string.Join(" · ", new[] { target.Repo, target.Version, target.BuildId }
             .Where(value => !string.IsNullOrWhiteSpace(value)));
-        if (previous is not null && PackLicenses.PackLicenseLabel(previous, _language) is { Length: > 0 } license)
-            targetName += "   ·   " + PackText("本机授权", "本機授權", "Device license", "この端末の認証") + " " + license;
         string folder = target.Directory;
         if (folder.Length > 46 && System.IO.Path.GetFileName(System.IO.Path.TrimEndingDirectorySeparator(folder)) is { Length: > 0 } leaf)
             folder = System.IO.Path.Combine(System.IO.Path.GetPathRoot(folder) ?? "", "…", leaf);
-        var location = Note(targetName + "   ·   " + folder);
+        var location = Note("");
+        void UpdateLocation(bool checking = false)
+        {
+            string caption = targetName;
+            if (!checking && previous is not null && PackLicenses.PackLicenseLabel(previous, _language) is { Length: > 0 } license)
+                caption += "   ·   " + PackText("本机授权", "本機授權", "Device license", "この端末の認証") + " " + license;
+            location.Text = caption + "   ·   " + folder;
+            AutomationProperties.SetName(location, caption + " · " + target.Directory);
+        }
+        UpdateLocation();
         location.MaxLines = 1;
         location.TextTrimming = TextTrimming.CharacterEllipsis;
         ToolTipService.SetToolTip(location, target.Directory);
-        AutomationProperties.SetName(location, targetName + " · " + target.Directory);
         body.Children.Add(location);
         if (block is not null) body.Children.Add(LauncherDialog.Text(block, DialogTheme));
         if (pack.Layout == "ursa-v2" && block is null && !localOnly)
@@ -167,7 +174,13 @@ public sealed partial class WorkshopPane
         viewport.Padding = new Thickness(0, 0, 10, 0);
         AutomationProperties.SetAutomationId(viewport, "WorkshopPackViewport");
         controls.Children.Add(viewport);
-        body.Children.Add(controls);
+        bool canCheck = checkLicense is not null && action != PackManageAction.Online &&
+            block is null && previous is { Enabled: true } && CanShowPackActivation(item);
+        var editor = canCheck ? new ContentControl
+        {
+            Content = controls, IsTabStop = false, HorizontalContentAlignment = HorizontalAlignment.Stretch
+        } : null;
+        body.Children.Add(editor is null ? controls : editor);
 
         bool galleryMode = false;
         var viewMode = new ToggleButton
@@ -194,9 +207,9 @@ public sealed partial class WorkshopPane
         footer.Visibility = Visibility.Collapsed;
         body.Children.Add(footer);
         var dialog = WorkshopForm("WorkshopPackComponents", item.LocalizedTitle(_language), body,
-            T("workshopInstall", "安装"), action != PackManageAction.Online &&
-                block is null && previous is { Enabled: true } && CanShowPackActivation(item)
-                ? PackActivationLabel(item) : null);
+            T("workshopInstall", "安装"), canCheck ? PackActivationLabel(item) : null);
+        bool checkingLicense = false;
+        Task? checkTask = null;
         dialog.Resources["ContentDialogMaxWidth"] = 804d;
         if (!highContrast)
         {
@@ -389,8 +402,8 @@ public sealed partial class WorkshopPane
             frame.Tag = true;
             try
             {
-                var bitmap = await PreviewBitmapAsync(packItem with { PreviewImage = imageUrl }, pictures.Token);
-                if (bitmap is null || pictures.IsCancellationRequested || !current()) return;
+                var bitmap = await PreviewBitmapAsync(packItem with { PreviewImage = imageUrl }, dialogLifetime.Token);
+                if (bitmap is null || dialogLifetime.IsCancellationRequested || !current()) return;
                 frame.Child = null;
                 frame.Background = new ImageBrush { ImageSource = bitmap, Stretch = Stretch.Uniform };
                 if (animate)
@@ -413,6 +426,7 @@ public sealed partial class WorkshopPane
         }
         void Refresh()
         {
+            if (checkingLicense) return;
             bool uninstall = previous is not null && remove.IsChecked == true;
             controls.Visibility = uninstall ? Visibility.Collapsed : Visibility.Visible;
             string search = query.Text.Trim();
@@ -435,7 +449,7 @@ public sealed partial class WorkshopPane
                 if (UrsaLicenseSession.IsUrsaInstallation(previous!))
                     summary.Text += " " + PackText("保留本机授权和车库存档。", "保留本機授權和車庫存檔。",
                         "Your license and garage saves will be kept.", "本機の認証とガレージのセーブデータは保持されます。");
-                choice = new([], [], [], true, false);
+                choice = new([], [], [], true);
                 dialog.IsPrimaryButtonEnabled = true;
                 return;
             }
@@ -544,7 +558,7 @@ public sealed partial class WorkshopPane
                 footer.Text = T("workshopEmpty", "没有匹配项");
                 footer.Visibility = Visibility.Visible;
             }
-            choice = new([.. selected], [.. plan.Pinned], [.. skipped.Where(effective.Contains)], false, false);
+            choice = new([.. selected], [.. plan.Pinned], [.. skipped.Where(effective.Contains)], false);
             dialog.IsPrimaryButtonEnabled = plan.Downloads.Count != 0 || plan.Removed.Count != 0 ||
                 !plan.Pinned.SetEquals(original.Pinned) || !skipped.SetEquals(original.Skipped);
         }
@@ -560,21 +574,64 @@ public sealed partial class WorkshopPane
                 if (all.IsChecked == true) selected.Add(row.Component.Id); else selected.Remove(row.Component.Id);
             Refresh();
         };
+        if (editor is not null)
+        {
+            var status = new InfoBar { IsClosable = false };
+            AutomationProperties.SetAutomationId(status, "WorkshopPackActivation");
+            AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
+            body.Children.Insert(body.Children.IndexOf(editor), status);
+            dialog.Closing += (_, args) =>
+            {
+                if (!args.Cancel && args.Result == ContentDialogResult.None) dialogLifetime.Cancel();
+            };
+            dialog.SecondaryButtonClick += (_, args) =>
+            {
+                // Checking a license does not commit or discard the component selection.
+                args.Cancel = true;
+                if (checkingLicense || !dialog.IsSecondaryButtonEnabled || dialogLifetime.IsCancellationRequested) return;
+                checkTask = CheckInlineAsync();
+            };
+
+            async Task CheckInlineAsync()
+            {
+                checkingLicense = true;
+                editor.IsEnabled = remove.IsEnabled = false;
+                dialog.IsPrimaryButtonEnabled = dialog.IsSecondaryButtonEnabled = false;
+                UpdateLocation(checking: true);
+                status.Severity = InfoBarSeverity.Informational;
+                status.Message = WorkshopPackActivation.Checking(_language);
+                status.IsOpen = true;
+                UrsaActivation.Result result;
+                try
+                {
+                    result = await checkLicense!(dialogLifetime.Token);
+                }
+                catch (OperationCanceledException) { result = new(UrsaActivation.Outcome.Changed); }
+                catch (Exception) { result = new(UrsaActivation.Outcome.Failed); }
+                if (dialogLifetime.IsCancellationRequested || !dialog.IsLoaded) return;
+                checkingLicense = false;
+                editor.IsEnabled = remove.IsEnabled = true;
+                UpdateLocation();
+                status.Severity = result.State == UrsaActivation.Outcome.Activated
+                    ? InfoBarSeverity.Success : InfoBarSeverity.Error;
+                status.Message = WorkshopPackActivation.Message(result, _language);
+                Refresh();
+            }
+        }
         Resize(root, null);
         Refresh();
         LauncherCornerStyle.Sweep(body, _rounded);
         ContentDialogResult? result;
         root.Changed += Resize;
-        try { result = await LauncherDialog.TryShowSerializedAsync(dialog, "workshop", current); }
+        try { result = await LauncherDialog.TryShowSerializedAsync(dialog, "workshop", current, _lifetime); }
         finally
         {
             root.Changed -= Resize;
-            pictures.Cancel();
+            dialogLifetime.Cancel();
+            if (checkTask is not null) await checkTask;
         }
         if (repairId is not null && previous is not null && current())
             return await ConfirmPackRepairAsync(item, target, previous, current, repairId);
-        if (result == ContentDialogResult.Secondary && dialog.IsSecondaryButtonEnabled)
-            return original with { Activate = true };
         if (result != ContentDialogResult.Primary || !dialog.IsPrimaryButtonEnabled || choice is null) return null;
         // Filtering can hide previously cleared rows. Disclose every removal, even off screen.
         if (!choice.Uninstall && !warning.IsOpen) return choice;
