@@ -522,6 +522,7 @@ public sealed partial class MainWindow
     private UpdateFeedClient CreateUpdateOperationClient() =>
         new(_network.CreateHandler(LauncherNetworkScope.Download))
         {
+            DeltaBaseVersion = LauncherBuildInfo.Version,
             NetworkSession = _network.NetworkToken,
             TransferLog = message => LauncherLog.Write("update", message)
         };

@@ -134,6 +134,11 @@ try
     string publicKey = rsa.ExportSubjectPublicKeyInfoPem();
     if (coordinatorOnly || args.Length == 1) await CheckResumptionAsync(root, publicKey, Sign);
     if (bridgeOnly || args.Length == 1) await CheckBridgeAsync(root, publicKey, Sign);
+    if (bridgeOnly || args.Length == 1)
+    {
+        await DeltaChecks.RunAsync(root);
+        await ObsoleteChecks.RunAsync(root);
+    }
     if (bridgeOnly) return;
     using var handler = new FakeHandler();
     using var client = new UpdateFeedClient(handler, publicKey, "stable", [primary, mirror]);

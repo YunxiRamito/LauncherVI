@@ -49,7 +49,7 @@ public sealed class UpdateRelease
     public bool HasRequiredFonts(string installDirectory) => true;
 }
 
-public sealed class UpdateFeedClient : IDisposable
+public sealed partial class UpdateFeedClient : IDisposable
 {
     private const int ProbeMaxTimeoutMs = 3500;
     private const int ProbeFastGraceMs = 600;
@@ -290,6 +290,20 @@ public sealed class UpdateFeedClient : IDisposable
         // stronger signal than a fast manifest HEAD. Never reorder fixed mode.
         if (reachable is not null)
             orderedFeeds = orderedFeeds.OrderByDescending(reachable.Contains).ThenByDescending(TransferScore);
+        Uri[] sources = orderedFeeds.ToArray();
+        if (await TryRebuildAsync(release, sources, destination, progress, cancellationToken).ConfigureAwait(false))
+            return destination;
+
+        LastDownloadFeedUri = await DownloadArtifactAsync(new(release.PackageFile, release.SizeBytes, release.Sha256),
+            sources, destination, progress, cancellationToken).ConfigureAwait(false);
+        return destination;
+    }
+
+    private readonly record struct Artifact(string PackageFile, long SizeBytes, string Sha256);
+
+    private async Task<Uri> DownloadArtifactAsync(Artifact artifact, IEnumerable<Uri> orderedFeeds, string destination,
+        Action<long, long>? progress, CancellationToken cancellationToken)
+    {
         string partial = destination + "." + Guid.NewGuid().ToString("N") + ".partial";
         var target = new FileStream(partial, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
             131072, FileOptions.Asynchronous | FileOptions.WriteThrough);
@@ -299,12 +313,12 @@ public sealed class UpdateFeedClient : IDisposable
             foreach (Uri feed in orderedFeeds)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (target.Length >= release.SizeBytes) target.SetLength(0);
+                if (target.Length >= artifact.SizeBytes) target.SetLength(0);
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 deadline.CancelAfter(TimeSpan.FromMinutes(15));
                 try
                 {
-                    await DownloadFromAsync(release, feed, target, deadline.Token, cancellationToken, progress).ConfigureAwait(false);
+                    await DownloadFromAsync(artifact, feed, target, deadline.Token, cancellationToken, progress).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { continue; }
                 catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException) { continue; }
@@ -313,8 +327,7 @@ public sealed class UpdateFeedClient : IDisposable
                 cancellationToken.ThrowIfCancellationRequested();
                 File.Move(partial, destination);
                 moved = true;
-                LastDownloadFeedUri = feed;
-                return destination;
+                return feed;
             }
             cancellationToken.ThrowIfCancellationRequested();
             throw new IOException("No trusted node delivered the verified update package.");
@@ -464,7 +477,7 @@ public sealed class UpdateFeedClient : IDisposable
         status is HttpStatusCode.MovedPermanently or HttpStatusCode.Found or HttpStatusCode.SeeOther
             or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect;
 
-    private async Task DownloadFromAsync(UpdateRelease release, Uri feed, FileStream target,
+    private async Task DownloadFromAsync(Artifact release, Uri feed, FileStream target,
         CancellationToken deadline, CancellationToken caller, Action<long, long>? progress)
     {
         var uri = ResolvePackageUri(feed, release.PackageFile);
@@ -575,6 +588,12 @@ public sealed class UpdateFeedClient : IDisposable
     private static UpdateRelease VerifyEnvelope(ReadOnlySpan<byte> envelopeBytes, string publicKeyPem, Uri feedUri,
         IReadOnlyList<Uri>? rankedFeedUris = null, IReadOnlySet<Uri>? reachableFeeds = null)
     {
+        using JsonDocument doc = ReadSignedPayload(envelopeBytes, publicKeyPem);
+        return ParseRelease(doc.RootElement, envelopeBytes, feedUri, rankedFeedUris, reachableFeeds);
+    }
+
+    private static JsonDocument ReadSignedPayload(ReadOnlySpan<byte> envelopeBytes, string publicKeyPem)
+    {
         if (envelopeBytes.Length > 262144) throw new InvalidDataException("Update manifest exceeds the size limit.");
         using JsonDocument envelope = JsonDocument.Parse(envelopeBytes.ToArray());
         JsonElement root = envelope.RootElement;
@@ -590,8 +609,12 @@ public sealed class UpdateFeedClient : IDisposable
         rsa.ImportFromPem(publicKeyPem);
         if (rsa.KeySize < 2048 || !rsa.VerifyData(payload, signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pss))
             throw new CryptographicException("Update manifest signature is invalid.");
-        using JsonDocument doc = JsonDocument.Parse(payload);
-        JsonElement data = doc.RootElement;
+        return JsonDocument.Parse(payload);
+    }
+
+    private static UpdateRelease ParseRelease(JsonElement data, ReadOnlySpan<byte> envelopeBytes, Uri feedUri,
+        IReadOnlyList<Uri>? rankedFeedUris, IReadOnlySet<Uri>? reachableFeeds)
+    {
         string version = RequiredString(data, "version", 64);
         // tools/build-installer.ps1 写进清单的是发布标签（0.1.0-alpha.1），而比较要用四段版本。
         string comparableVersion = ComparableVersionOf(version);

@@ -367,6 +367,9 @@ public static class UpdateWatchdog
             return false;
         }
 
+        // Retired files remain in place through the entire rollback window, including
+        // upgrades installed by older helpers that know nothing about this catalog.
+        UpdateObsolete.AfterPromotion(installDirectory, currentVersion, log);
         UpdateReclamation.Release(Path.TrimEndingDirectorySeparator(Path.GetFullPath(installDirectory)), backup, log);
         return true;
     }

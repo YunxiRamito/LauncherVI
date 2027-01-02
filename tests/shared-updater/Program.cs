@@ -35,7 +35,10 @@ if (checkPackage)
 // Avoid nesting the staged executable below a long build output path on Windows.
 string temp = Environment.GetEnvironmentVariable("GTAVI_TMP") is { Length: > 0 } local && Path.IsPathFullyQualified(local)
     ? local : Path.GetDirectoryName(dist)!;
-string scratch = Path.Combine(temp, ".vi-update-" + Guid.NewGuid().ToString("N"));
+// The helper adds its own GUID under this fixture. Keep the test parent
+// short enough for CreateProcess on Windows without changing the real layout.
+string scratch = Path.Combine(temp, ".vi-update-" + Path.GetRandomFileName());
+if (Path.Exists(scratch)) throw new IOException("Updater test scratch directory already exists.");
 Directory.CreateDirectory(scratch);
 try
 {
