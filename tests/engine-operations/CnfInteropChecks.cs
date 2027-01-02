@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text;
+using LauncherVI;
 using LauncherVI.Engine;
 
 // Test-only container experiment. Never target an existing profile or change bytes
@@ -39,7 +41,7 @@ internal static class CnfInteropChecks
             File.Copy(archive, copy);
             var slot = await RestoreAsync(nativeRoot, copy, check);
             var original = ReadNative(slot);
-            var ordinary = ExportOrdinary(nativeRoot, original, slot, check);
+            var ordinary = await ExportOrdinaryAsync(nativeRoot, original, slot, check);
             await ExerciseAsync(Path.Combine(nativeRoot, "return"), ordinary, check);
         }
 
@@ -145,7 +147,7 @@ internal static class CnfInteropChecks
             check(current.SlotNumber == slot.SlotNumber && current.Title == slot.Title &&
                 back.Display == source.Display && back.DataBytes.SequenceEqual(source.DataBytes) &&
                 back.HeaderBytes.SequenceEqual(source.HeaderBytes), "CNF backup preserves slot and both named blocks");
-            ExportOrdinary(path, back, current, check);
+            await ExportOrdinaryAsync(path, back, current, check);
         }
     }
 
@@ -184,7 +186,7 @@ internal static class CnfInteropChecks
         return StoryFrame(number, current.Manifest[1], Block(Data), Block(Header));
     }
 
-    private static Frame ExportOrdinary(string path, Frame source, SaveSlot slot, Action<bool, string> check)
+    private static async Task<Frame> ExportOrdinaryAsync(string path, Frame source, SaveSlot slot, Action<bool, string> check)
     {
         var settings = new LauncherSettings();
         var access = new SaveAccess(new LauncherPortOperation(), () => settings);
@@ -199,6 +201,38 @@ internal static class CnfInteropChecks
             final.Number == source.Number && final.Display == display &&
             final.DataBytes.SequenceEqual(source.DataBytes) && final.HeaderBytes.SequenceEqual(source.HeaderBytes),
             "ordinary re-export preserves both blocks byte for byte, display name, title, progress and slot");
+        await CheckCloudAsync(path, standard, source, slot, ordinary, check);
         return final;
+    }
+
+    // Exercise each existing cloud format locally. Compare the progress inside the
+    // two packages, never their ZIP hashes. No account, network or import commit.
+    private static async Task CheckCloudAsync(string path, string standard, Frame source,
+        SaveSlot native, SaveSlot ordinary, Action<bool, string> check)
+    {
+        string expected = Convert.ToHexString(SHA256.HashData(source.DataBytes));
+        async Task VerifyAsync(string repo, SaveSlot selected)
+        {
+            var settings = new LauncherSettings { Ui = { SelectedRepo = repo }, Saves = { Dir = standard } };
+            var access = new SaveAccess(new LauncherPortOperation(), () => settings);
+            var scope = WorkshopSaveScope.Capture(settings);
+            string id = LauncherSaves.CloudSlotId(selected);
+            byte[] package = LauncherSaves.PackCloudSave(access, settings, scope, selected, default, automatic: true);
+            using var preview = await LauncherSaves.StageCloudSaveAsync(access, package,
+                Convert.ToHexString(SHA256.HashData(package)), id, settings, default, scope);
+            var staged = preview.Source.Slot;
+            check(id == source.Slot && LauncherSaves.CloudSlotId(staged) == id &&
+                CloudSaveRun.Progress(staged, default) == expected && staged.Title == selected.Title,
+                "offline cloud package preserves canonical slot, progress and title for " + repo);
+        }
+
+        var previous = LauncherSaves.CnfTestRoot.Value;
+        try
+        {
+            LauncherSaves.CnfTestRoot.Value = Path.Combine(path, "restored", "GameSave", Player);
+            await VerifyAsync("recklessfish/cnf-v2", native);
+            await VerifyAsync("DKSus17/Suspect", ordinary);
+        }
+        finally { LauncherSaves.CnfTestRoot.Value = previous; }
     }
 }
