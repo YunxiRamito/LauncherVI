@@ -203,33 +203,55 @@ public sealed partial class RepositoryManagePane
         var runtime = Program.Runtime;
         var settings = new LauncherSettings { DeployRoot = System.IO.Path.Combine(LauncherPaths.DataDir, "builds") };
         const string repo = "fixture/gallery";
-        RepositoryVersion Register(string version, string id)
+        byte[] bytes = [1, 2, 3];
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+        RepositoryVersion Register(string repository, string version, string buildId, params RepositoryExtra[] extras)
         {
-            string directory = settings.RepoDirFor(repo, version, "test");
+            string directory = settings.RepoDirFor(repository, version, buildId);
             System.IO.Directory.CreateDirectory(directory);
-            byte[] bytes = [1, 2, 3];
             System.IO.File.WriteAllBytes(System.IO.Path.Combine(directory, "dummy.exe"), bytes);
-            var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
             LauncherInstalledBuilds.Record(new InstalledBuild
             {
-                Repo = repo, BuildId = "test", Version = version, Directory = directory,
+                Repo = repository, BuildId = buildId, Version = version, Directory = directory,
                 FileName = "dummy.exe", SizeBytes = bytes.Length, Sha256 = hash,
             });
             return new RepositoryVersion
             {
                 Name = version, Label = "v" + version,
-                Builds = [new RepositoryBuild { Id = "test", Asset = new RepositoryBuildAsset
+                Builds = [new RepositoryBuild { Id = buildId, Asset = new RepositoryBuildAsset
                     { FileName = "dummy.exe", AssetId = "fixture", Sha256 = hash, SizeBytes = bytes.Length } }],
-                Extras = [new RepositoryExtra { Id = id, Target = "{installDir}/extras", Marker = "optional.marker" }],
+                Extras = extras,
             };
         }
+        static RepositoryExtra Optional(string id) => new()
+        {
+            Id = id, Target = "{installDir}/extras", Marker = id + ".marker",
+            Titles = new Dictionary<string, string> { ["en"] = "Installed " + id },
+            Bodies = new Dictionary<string, string> { ["en"] = "Description for " + id },
+        };
+        RepositoryExtra Required(string id) => new()
+        {
+            Id = id, Target = "{installDir}/extras", Required = true,
+            Source = new RepositoryExtraSource
+            {
+                Kind = "files",
+                Files = [new RepositoryExtraFile { Name = id + ".dll", Sha256 = hash, Url = $"https://fixture.invalid/{id}.dll" }],
+            },
+        };
+        void WriteExtra(RepositoryVersion version, string name, byte[] content)
+        {
+            string path = System.IO.Path.Combine(settings.RepoDirFor(repo, version.Name, "test"), "extras");
+            System.IO.Directory.CreateDirectory(path);
+            System.IO.File.WriteAllBytes(System.IO.Path.Combine(path, name), content);
+        }
         const string singleRepo = "fixture/single";
-        string singleDir = settings.RepoDirFor(singleRepo, "1.0", "only");
-        System.IO.Directory.CreateDirectory(singleDir);
-        LauncherInstalledBuilds.Record(new InstalledBuild { Repo = singleRepo, Version = "1.0", BuildId = "only",
-            FileName = "dummy.exe", Directory = singleDir });
-        var active = Register("3.1.0", "one");
-        var other = Register("2.4.0", "two");
+        var empty = Register(singleRepo, "1.0", "only");
+        var active = Register(repo, "3.1.0", "test", Optional("one"), Optional("ready"),
+            Required("verified"), Required("missing"), Required("damaged"));
+        WriteExtra(active, "ready.marker", bytes);
+        WriteExtra(active, "verified.dll", bytes);
+        WriteExtra(active, "damaged.dll", [1, 2, 4]);
+        var other = Register(repo, "2.4.0", "test", Optional("two"));
         settings.Installed[repo] = new InstalledPort { Repo = repo, Version = active.Name, Exe = "dummy.exe",
             PortDir = settings.RepoDirFor(repo, active.Name, "test") };
         var access = new WindowSettings(() => settings, () => settings, (_, _) => false, (_, _) => false, () => null);
@@ -240,7 +262,10 @@ public sealed partial class RepositoryManagePane
             () => runtime.Catalog, runtime.AdapterFor,
             runtime.RegisterInstalledPort, _ => throw new InvalidOperationException(), new(runtime.UpdateCoordinator.AcquireRepoWriteLockAsync,
                 access.Read, () => [], access.TryCommit, runtime.AdapterFor, runtime.RegisterInstalledPort));
-        repositories.Current = new RepositoryCatalog { Repositories = [new RepositoryRecord { Repo = repo, Versions = [active, other] }] };
+        repositories.Current = new RepositoryCatalog { Repositories = [
+            new RepositoryRecord { Repo = repo, Versions = [active, other] },
+            new RepositoryRecord { Repo = singleRepo, Versions = [empty] },
+        ] };
         var pane = new RepositoryManagePane { Width = 870 };
         var writer = new LaunchExtraChoices((repoId, change) =>
         {
@@ -254,10 +279,28 @@ public sealed partial class RepositoryManagePane
         host.Children.Add(pane);
         pane.Activate(true);
         bool Has(string id) => pane._checks.Count == 1 && pane._checks[0].Item.Extra.Id == id && pane._config != null;
+        bool ShowsCard(string id, string? status)
+        {
+            var item = pane._config?.Components.SingleOrDefault(c => c.Id == id);
+            string prefix = status == null ? "RepositoryInstalled_" : "RepositoryRequired_";
+            var card = pane.ComponentInventory.Children.OfType<Border>().SingleOrDefault(row =>
+                AutomationProperties.GetAutomationId(row) == prefix + id);
+            if (item == null || item.RequiredStatus != status || card?.Child is not StackPanel detail) return false;
+            var labels = detail.Children.OfType<TextBlock>().Select(block => block.Text).ToArray();
+            return status == null
+                ? item.Title == "Installed " + id && item.Description == "Description for " + id &&
+                    labels.SequenceEqual([item.Title, item.Description])
+                : labels.Contains(status) && AutomationProperties.GetName(card).Contains(status);
+        }
+        bool MixedInventory() => Has("one") && pane._config is { Items.Count: 1, Components.Count: 4 } &&
+            pane.ComponentInventory.Visibility == Visibility.Visible && pane.ConfigCommands.Visibility == Visibility.Visible &&
+            ShowsCard("ready", null) && ShowsCard("verified", text.Get("repoCheckExtrasVerified")) &&
+            ShowsCard("missing", text.Get("repoCheckExtrasMissing")) && ShowsCard("damaged", text.Get("repoCheckExtrasFailed"));
         await AiChatDrawerPane.Until(() => Has("one") && pane.BuildButton()?.ActualWidth > 0 && pane.SplitCol0.ActualWidth == 216 &&
             pane.ConfigStatus.Visibility == Visibility.Collapsed && pane.DetailStatusBadge.Visibility == Visibility.Collapsed &&
             pane.RememberMods.IsOn && pane.RememberMods.IsEnabled && !pane.RemoveOld.IsOn,
             "repository card defaults to launch build without redundant status");
+        await AiChatDrawerPane.Until(MixedInventory, "only pending extras are selectable alongside installed and checked components");
         var row = pane._items.Single(i => i.Repo == repo);
         var button = pane.BuildButton()!;
         if (!pane.FocusStops().Contains(button) || AutomationProperties.GetAutomationId(button) != "RepositoryManageRow_fixture-gallery_Build")
@@ -268,6 +311,10 @@ public sealed partial class RepositoryManagePane
         pane.List.SelectedItem = single;
         await AiChatDrawerPane.Until(() => pane.BuildButton() is { Visibility: Visibility.Collapsed } && !pane.RemoveOld.IsOn,
             "single-build card hides picker and does not inherit cleanup preference");
+        await AiChatDrawerPane.Until(() => pane._config is { Items.Count: 0, Components.Count: 0 } && pane._checks.Count == 0 &&
+            pane.ComponentInventory.Children.Count == 0 && pane.ComponentInventory.Visibility == Visibility.Collapsed &&
+            pane.ConfigCommands.Visibility == Visibility.Collapsed && pane.ConfigStatus.Text == text.Get("repoConfigEmpty"),
+            "only an empty contract displays the empty components message");
         AiChatDrawerPane.Press(button);
         await AiChatDrawerPane.Until(() => pane._focusRepo == repo && pane._buildMenu?.Items.Count == 2 &&
             pane._buildMenu.Items.OfType<MenuFlyoutItem>().All(i => i.IsLoaded), "open a non-selected repository card menu");
@@ -290,9 +337,19 @@ public sealed partial class RepositoryManagePane
             "apply an empty selection only to the non-current version");
         if (settings.FindInstalled(repo)?.Version != active.Name || writer.ForBuild(active.Name, "test", false).Restore(settings, repo, [], "en") != null)
             throw new InvalidOperationException("Applying a selection changed the launch version or its choices.");
+        pane.SelectBuild(builds.Single(b => b.Version == active.Name));
+        await AiChatDrawerPane.Until(MixedInventory, "switching back restores only the selected build's inventory");
+        WriteExtra(other, "two.marker", bytes);
+        pane.SelectBuild(builds.Single(b => b.Version == other.Name));
+        await AiChatDrawerPane.Until(() => pane._config is { Items.Count: 0, Components.Count: 1 } && ShowsCard("two", null) &&
+            pane.ComponentInventory.Visibility == Visibility.Visible && pane.ComponentInventory.Children.OfType<Border>().Count() == 1 &&
+            pane._checks.Count == 0 && pane.SelectedExtras().Length == 0 && pane.ConfigCommands.Visibility == Visibility.Collapsed &&
+            pane.ConfigStatus.Visibility == Visibility.Collapsed && pane.ConfigStatus.Text != text.Get("repoConfigEmpty"),
+            "fully installed build shows its read-only component without empty message or apply commands");
         pane.Width = 390;
         pane.Sections.SelectedIndex = 1;
         await AiChatDrawerPane.Until(() => Grid.GetRow(pane.DetailCard) == 1 && pane.UninstallButton.Visibility == Visibility.Collapsed &&
+            pane.ComponentInventory.Visibility == Visibility.Collapsed &&
             pane.ConfigStatus.Text == text.Get("repoConfigOffline"), "narrow offline Mod view isolates maintenance actions");
         var section = (ListViewItem)pane.Sections.SelectedItem;
         var accent = pane.Resources["RepoAccentBrush"];
@@ -304,6 +361,9 @@ public sealed partial class RepositoryManagePane
         pane.Sections.SelectedIndex = 2;
         await AiChatDrawerPane.Until(() => pane.UninstallButton.Visibility == Visibility.Visible &&
             pane.ConfigPanel.Visibility == Visibility.Collapsed, "maintenance exposes version actions");
+        pane.Sections.SelectedIndex = 0;
+        await AiChatDrawerPane.Until(() => pane.ComponentInventory.Visibility == Visibility.Visible && ShowsCard("two", null) &&
+            pane.ConfigCommands.Visibility == Visibility.Collapsed, "narrow component view restores the installed card");
         pane.Deactivate();
         host.Children.Clear();
     }
