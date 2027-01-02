@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO;
+using System.Text.Json;
 using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -103,6 +104,7 @@ public sealed partial class ModsPane
         await AiChatDrawerPane.Until(() => !pane._modActionBusy && Dialog() is null, "pack menu released its action");
         if (File.ReadAllText(Path.Combine(root, config)) != "flag=on")
             throw new InvalidOperationException("Cancel changed the configuration.");
+        await pane.CheckOrdinaryMenuAsync((StackPanel)window.Content, build, mod, text, Dialog);
         foreach (string language in new[] { "zh-CN", "zh-Hant", "en", "ja" })
         {
             var locale = new LauncherText(CultureInfo.GetCultureInfo(language), language);
@@ -121,6 +123,77 @@ public sealed partial class ModsPane
             Program.Record($"PASS {language} rollback failure, skipped version and rejected preference");
         }
         await WorkshopPane.CheckUrsaUpgradeReviewAsync(window, pane.DialogTheme, text, root);
+    }
+
+    private async Task CheckOrdinaryMenuAsync(StackPanel host, InstalledBuild build,
+        WorkshopInstalledRecord pack, LauncherText text, Func<ContentDialog?> dialog)
+    {
+        // Match the five groups and twenty inputs of Police Ecology Optimize 1.57.
+        const string id = "fixture.grouped";
+        string declaration = $"mods/{id}.vi-menu.json";
+        var groups = Enumerable.Range(0, 5).Select(g => new
+        {
+            key = $"group{g}", type = "group", label = new { en = $"Group {g}" }, expanded = true,
+            fields = Enumerable.Range(g * 4, 4).Select(i => new
+            {
+                key = $"option{i}", type = "toggle", label = new { en = $"Option {i}" }, @default = false
+            })
+        });
+        WorkshopInstalledRecord Install(string name, string file, string content)
+        {
+            string path = Path.Combine(build.Directory, file);
+            File.WriteAllText(path, content);
+            return new()
+            {
+                Id = name, Kind = "mod", SourceType = "workshop", Enabled = true, Version = "1.57",
+                InstalledPath = build.Directory, TargetRepo = build.Repo, TargetVersion = build.Version,
+                TargetBuildId = build.BuildId, Files = [file],
+                FileHashes = new() { [file] = LauncherWorkshopStore.ComputeFileSha256(path) }
+            };
+        }
+        var registry = LauncherWorkshopRegistry.Default();
+        registry.Save([pack, Install(id, declaration, JsonSerializer.Serialize(new { schema = 1, fields = groups })),
+            Install("fixture.plain", "mods/plain.txt", "No menu declared")]);
+        var records = registry.ReadInventory();
+        _configurableRows = ModConfigSession.ConfigurableRows(records);
+        var batch = new PackageSelection<WorkshopInstalledRecord>("Fixture", T, _dynamicToggles, () => { });
+        Border Card(string name)
+        {
+            var record = records.Single(r => r.Id == name);
+            if (HealthOf(record) != ModHealth.Ready) throw new InvalidOperationException($"Unhealthy fixture {name}");
+            var card = BuildModCard(batch, record, null);
+            host.Children.Insert(0, card);
+            return card;
+        }
+        var grouped = Card(id);
+        var plain = Card("fixture.plain");
+        await AiChatDrawerPane.Until(() => grouped.IsLoaded && plain.IsLoaded && plain.ActualHeight > 0,
+            "ordinary Mod rows laid out");
+        static IEnumerable<Button> Buttons(Border card, string prefix) =>
+            AiChatDrawerPane.VisualDescendants<Button>(card).Where(button =>
+                AutomationProperties.GetAutomationId(button).StartsWith(prefix, StringComparison.Ordinal));
+        var open = Buttons(grouped, "ModMenu_").Single();
+        var more = Buttons(grouped, "ModMore_").Single();
+        if (!open.IsEnabled || open.Visibility != Visibility.Visible || open.ActualWidth <= 0 || open.ActualHeight <= 0 ||
+            AutomationProperties.GetName(open) != text.Get("modsMenu") ||
+            open.TransformToVisual(grouped).TransformPoint(default).X + open.ActualWidth >
+                more.TransformToVisual(grouped).TransformPoint(default).X ||
+            Buttons(plain, "ModMenu_").Any() || !Buttons(plain, "ModMore_").Single().IsEnabled)
+            throw new InvalidOperationException("Only the declared ordinary Mod should offer Menu beside More.");
+        AiChatDrawerPane.Press(open);
+        await AiChatDrawerPane.Until(() => dialog() is { IsLoaded: true } d &&
+            AutomationProperties.GetAutomationId(d) == "ModSettingsDialog" &&
+            AiChatDrawerPane.VisualDescendants<Expander>(d).Count(e =>
+                AutomationProperties.GetAutomationId(e).StartsWith("ModSetting_group", StringComparison.Ordinal)) == 5 &&
+            AiChatDrawerPane.VisualDescendants<ToggleSwitch>(d).Count(t =>
+                AutomationProperties.GetAutomationId(t).StartsWith("ModSetting_option", StringComparison.Ordinal)) == 20,
+            "ordinary Mod Menu opens five groups with twenty inputs");
+        await AiChatDrawerPane.ClickDialogAsync(dialog()!, false);
+        await AiChatDrawerPane.Until(() => !_modActionBusy && dialog() is null, "ordinary Mod menu cancelled");
+        if (File.Exists(Path.Combine(LauncherPaths.DataDir, "mod-menus", $"mod-{id}.json")))
+            throw new InvalidOperationException("Cancel persisted ordinary Mod settings.");
+        host.Children.Remove(grouped);
+        host.Children.Remove(plain);
     }
 }
 

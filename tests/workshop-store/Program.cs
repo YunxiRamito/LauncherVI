@@ -454,6 +454,58 @@ try
     if (args.Length == 0 || args is ["--mod-menu"])
     {
         Check("Mod menu native configuration profiles, conflict detection and lifecycle", () => ModBindingChecks.Run(testRoot));
+        Check("Mod menu keeps reviewed releases and packaged declarations visible on separate builds", () =>
+        {
+            const string id = "community.jf-pc-native-controls";
+            const string dll = "mods/native_input.dll", declaration = "mods/" + id + ".vi-menu.json";
+            const string config = "mods/native-input/native-input.ini";
+            const string digest = "6a787a9edae77730aaa9171e72025d92412f0c1dc2e7607bcc5ae86bc786ecaa";
+            WorkshopInstalledRecord Install(string version, string sha, string time, string? json = null)
+            {
+                var root = Path.Combine(testRoot, "mixed-menus", version);
+                Directory.CreateDirectory(Path.Combine(root, "mods"));
+                File.WriteAllText(Path.Combine(root, dll), "fixture");
+                var record = new WorkshopInstalledRecord { Kind = "mod", Id = id, Version = version, Sha256 = sha,
+                    InstalledAt = time, SourceType = "workshop", InstalledPath = root, Files = [dll] };
+                if (json != null)
+                {
+                    File.WriteAllText(Path.Combine(root, declaration), json);
+                    record.Files.Add(declaration);
+                    record.FileHashes[declaration] = Sha256Hex(Encoding.UTF8.GetBytes(json));
+                }
+                return record;
+            }
+
+            var old = Install("1.3.1", "730fca105a4c375c8a686dbdb078503b06b57169cf756cc7c8b33de8dad95492", "03");
+            var current = Install("1.7.0-rc.4", digest, "02", """
+                {"schema":1,"fields":[{"key":"Language","type":"choice","choices":["auto","en"],
+                 "default":"auto","label":{"en":"Language"},"binding":{"file":"mods/native-input.ini","format":"ini","key":"Language"}}]}
+                """);
+            var packaged = Install("fixture", new string('b', 64), "01", """
+                {"schema":1,"fields":[{"key":"example","type":"toggle","default":true,"label":{"en":"Example"}}]}
+                """);
+            var other = Install("unknown", digest, "04");
+            var rows = ModMenu.ResolveRows([old, current, packaged, other]);
+            Assert(rows.Count == 3 && !rows.ContainsKey(other) && rows[packaged].Inputs.Single().Key == "example" &&
+                rows[old].Inputs.Count() == 2 && rows[current].Inputs.Count() == 3, "another release hid a verified menu");
+            var menu = rows[current];
+            var path = Path.Combine(current.InstalledPath, config);
+            menu.Read();
+            Assert(menu.MissingConfig && !File.Exists(path), "first run must not create the mod's INI");
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, "Language=auto\nMenuKey=F21\nPhoneOnly=0\nUnrelated=keep");
+            var values = menu.Read();
+            Assert(!menu.MissingConfig && values["Language"].GetString() == "auto", "read JF runtime options");
+            values["Language"] = JsonSerializer.SerializeToElement("zh-Hans");
+            values["MenuKey"] = JsonSerializer.SerializeToElement("F24");
+            values["PhoneOnly"] = JsonSerializer.SerializeToElement(true);
+            menu.Save(values);
+            Assert(File.ReadAllText(path) == "Language=zh-Hans\nMenuKey=F24\nPhoneOnly=1\nUnrelated=keep" &&
+                !File.Exists(Path.Combine(current.InstalledPath, "mods/native-input.ini")) &&
+                !File.Exists(Path.Combine(old.InstalledPath, config)), "JF wrote to a different build or the stale declared path");
+            current.Sha256 = new string('f', 64);
+            Assert(!ModMenu.ResolveRows([current, old]).ContainsKey(current), "unreviewed JF archive accepted");
+        });
         Check("Mod menu follows each verified VISE install root", () =>
         {
             const string id = "demo.vise";
