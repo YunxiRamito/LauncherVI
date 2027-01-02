@@ -241,8 +241,14 @@ public sealed partial class MainWindow
                 }
                 else
                 {
+                    // The bitmap has already been decoded. ImageOpened may not fire again
+                    // when a ready bitmap is attached to the Image control.
                     LobbyCover.Source = image;
                     CropLobbyPhoto();
+                    if (!AnimateLobby) return;
+                    _lobbyCoverFade = new Storyboard { FillBehavior = FillBehavior.Stop };
+                    ShellTween(_lobbyCoverFade, LobbyCover, "Opacity", 0, 1, 300);
+                    _lobbyCoverFade.Begin();
                 }
             });
         }
@@ -358,23 +364,9 @@ public sealed partial class MainWindow
         _lobbyCoverFade?.Stop();
         _lobbyCoverFade = null;
         LobbyCover.Source = null;
-        LobbyCover.Opacity = 0;
     }
 
-    private void LobbyCover_Opened(object sender, RoutedEventArgs e)
-    {
-        if (LobbyCover.Source is null || !MpVisible) return;
-        CropLobbyPhoto();
-        if (_lobbyCoverFade is not null) return;
-        LobbyCover.Opacity = 1;
-        if (!AnimateLobby) return;
-
-        // The poster can arrive long after the page transition has finished.
-        _lobbyCoverFade = new Storyboard { FillBehavior = FillBehavior.Stop };
-        ShellTween(_lobbyCoverFade, LobbyCover, "Opacity", 0, 1, 300);
-        _lobbyCoverFade.Begin();
-    }
-
+    private void LobbyCover_Opened(object sender, RoutedEventArgs e) => CropLobbyPhoto();
     private void LobbyBackdrop_SizeChanged(object sender, SizeChangedEventArgs e) => CropLobbyPhoto();
     private void CropLobbyPhoto()
     {
