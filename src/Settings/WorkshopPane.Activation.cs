@@ -18,10 +18,34 @@ public sealed partial class WorkshopPane
         LauncherSessionState.Snapshot login, Func<bool> current, Action<string>? report,
         UrsaLicenseSession? committedSession = null)
     {
+        var session = committedSession ?? PackLicenses;
+        var result = await CheckPackLicenseAsync(item, record, login, current, default, committedSession, () =>
+        {
+            state.Busy = true;
+            state.Activity = null;
+            state.Progress = 0;
+            state.Message = WorkshopPackActivation.Checking(_language);
+            if (current())
+            {
+                report?.Invoke(state.Message);
+                RenderList();
+            }
+        });
+        if (session.Lifetime.IsCancellationRequested || _lifetime.IsCancellationRequested ||
+            !ReferenceEquals(session, PackLicenses) || (committedSession is null && !current())) return;
+        state.Message = WorkshopPackActivation.Message(result, _language);
+        state.IsError = result.State != Outcome.Activated;
+        if (current()) report?.Invoke(state.Message);
+    }
+
+    private async Task<UrsaActivation.Result> CheckPackLicenseAsync(WorkshopItem item, WorkshopInstalledRecord record,
+        LauncherSessionState.Snapshot login, Func<bool> current, CancellationToken cancellation,
+        UrsaLicenseSession? committedSession = null, Action? started = null)
+    {
         // Once the player has confirmed an install, the module owns its license check.
         // Page and search changes only affect which view can receive the result.
         var licenses = committedSession ?? PackLicenses;
-        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(_lifetime, licenses.Lifetime);
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(_lifetime, licenses.Lifetime, cancellation);
         bool Current() => !lifetime.IsCancellationRequested && ReferenceEquals(licenses, PackLicenses) &&
             (committedSession is not null || current());
         var trace = WorkshopPackActivation.NewTrace(committedSession is null
@@ -29,31 +53,18 @@ public sealed partial class WorkshopPane
         if (!Current())
         {
             trace.Report(Stage.Cancelled);
-            return;
+            return new(Outcome.Changed);
         }
         using var operation = _deployment.TryEnter();
         if (operation is null)
         {
             trace.Report(Stage.Busy);
-            state.IsError = true;
-            state.Message = T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。");
-            if (current()) report?.Invoke(state.Message);
-            return;
+            return new(Outcome.Busy);
         }
 
-        state.Busy = true;
-        state.Activity = null;
-        state.Progress = 0;
-        state.Message = WorkshopPackActivation.Checking(_language);
-        if (current())
-        {
-            report?.Invoke(state.Message);
-            RenderList();
-        }
+        started?.Invoke();
         var result = await WorkshopPackActivation.RunAsync(item, record, licenses, login, Current, lifetime.Token, trace);
-        state.Message = Current() ? WorkshopPackActivation.Message(result, _language) : "";
-        state.IsError = state.Message.Length > 0 && result.State != Outcome.Activated;
-        if (state.Message.Length > 0 && current()) report?.Invoke(state.Message);
+        return Current() ? result : new(Outcome.Changed);
     }
 }
 
@@ -121,6 +132,8 @@ internal static class WorkshopPackActivation
             Outcome.Activated => L("Ursa 已在本机激活。", "Ursa 已在本機啟用。",
                 "Ursa is activated on this PC.", "Ursa はこの PC で認証済みです。"),
             Outcome.Unsupported => Unsupported(language),
+            Outcome.Busy => L("启动或安装操作正在进行，请稍后重试。", "啟動或安裝作業正在進行，請稍後重試。",
+                "A launch or installation is in progress. Try again later.", "起動またはインストール中です。後でもう一度お試しください。"),
             Outcome.InvalidFiles => L("无法验证安装位置或激活工具，请在 Mod 管理中修复核心。",
                 "無法驗證安裝位置或啟用工具，請在 Mod 管理中修復核心。",
                 "Could not verify the installation or activator. Repair the core in Mods.",

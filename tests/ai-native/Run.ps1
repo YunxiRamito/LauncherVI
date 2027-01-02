@@ -33,7 +33,7 @@ $env:DOTNET_CLI_USE_MSBUILD_SERVER = '0'
 $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $tmp 'webview'
 # Work from tracked app sources and compiled resources. No user data, plugins,
 # publishing hooks, single instance, tray, protocol registration or updater.
-$files = git -C $root -c core.quotePath=false ls-files -- src Resources/compiled Resources/mod-config-profiles.json Resources/legacy-workshop-files.tsv Resources/prologue.save Resources/LauncherWordmark.svg LauncherVI.PluginApi Updates LauncherVI.csproj bootstrap/Runtime.props app.manifest assets/launcher-vi.ico 'tools/*.targets'
+$files = git -C $root -c core.quotePath=false ls-files -- src Resources/compiled Resources/mod-config-profiles.json Resources/legacy-workshop-files.tsv Resources/prologue.save Resources/LauncherWordmark.svg LauncherVI.PluginApi Updates plugins/com.launcher.danmaku/plugin.json 'plugins/com.launcher.danmaku/src/*.cs' LauncherVI.csproj bootstrap/Runtime.props app.manifest assets/launcher-vi.ico 'tools/*.targets'
 if ($LASTEXITCODE) { throw 'Cannot read source manifest' }
 # Index entries also include tracked files removed from the current working tree.
 $deleted = @(git -C $root -c core.quotePath=false ls-files --deleted -- src)

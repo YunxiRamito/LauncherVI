@@ -169,6 +169,14 @@ public sealed partial class WorkshopPane
         if (await choice is not null) throw new InvalidOperationException("Cancel accepted the upgrade.");
         Program.Record("PASS Ursa X2 removal named and upgrade cancelled");
 
+        var installed = new WorkshopInstalledRecord
+        {
+            Id = item.Id, Kind = item.Kind, SourceType = "workshop", Enabled = true,
+            Version = core.Version, PackLayout = "ursa-v1", InstalledPath = root,
+            PackComponents = [new("core", core.Version, core.Sha256, false, ["mods/UrsaBootstrap.dll"], "", [], Required: true)]
+        };
+        await pane.CheckInlineLicenseAsync(item, build, installed, () => Dialog("WorkshopPackComponents"));
+
         pane._deployment = Program.Runtime.PortOperation;
         var row = new RowState();
         var messages = new List<string>();
@@ -201,6 +209,80 @@ public sealed partial class WorkshopPane
             for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
                 if (ContainsText(VisualTreeHelper.GetChild(parent, i), value)) return true;
             return false;
+        }
+    }
+
+    // Exercise the actual ContentDialog buttons without running a helper or contacting a provider.
+    private async Task CheckInlineLicenseAsync(WorkshopItem item, ModTargetBuild build,
+        WorkshopInstalledRecord installed, Func<ContentDialog?> visibleDialog)
+    {
+        int calls = 0;
+        CancellationToken request = default;
+        var reply = new TaskCompletionSource<UrsaActivation.Result>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<UrsaActivation.Result> Check(CancellationToken token)
+        {
+            calls++;
+            request = token;
+            return reply.Task.WaitAsync(token);
+        }
+        var choice = ChoosePackComponentsAsync(item, build, installed, null, () => IsLoaded,
+            PackManageAction.Configure, localOnly: false, keepInstalled: true, checkLicense: Check);
+        await AiChatDrawerPane.Until(() => visibleDialog() is { IsSecondaryButtonEnabled: true } d &&
+            d.SecondaryButtonText == PackActivationLabel(item) &&
+            AiChatDrawerPane.FindButton(d, "SecondaryButton") is { IsEnabled: true }, "Ursa inline check available");
+        var dialog = visibleDialog()!;
+        bool SameDialog() => !choice.IsCompleted && ReferenceEquals(visibleDialog(), dialog);
+        bool Shows(string message, InfoBarSeverity? severity = null) =>
+            SameDialog() && Find<InfoBar>(dialog, "WorkshopPackActivation") is
+                { IsOpen: true, IsLoaded: true, Visibility: Visibility.Visible, ActualHeight: > 0 } bar &&
+            bar.Message == message && (severity is null || bar.Severity == severity);
+        async Task StartAsync(int expected)
+        {
+            reply = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            AiChatDrawerPane.Press(AiChatDrawerPane.FindButton(dialog, "SecondaryButton")!);
+            await AiChatDrawerPane.Until(() => calls == expected && request.CanBeCanceled && !request.IsCancellationRequested &&
+                !dialog.IsPrimaryButtonEnabled && !dialog.IsSecondaryButtonEnabled &&
+                Shows(WorkshopPackActivation.Checking(_language)), $"Ursa check {expected} stays in the disabled picker");
+        }
+        async Task FinishAsync(UrsaActivation.Outcome outcome, InfoBarSeverity severity)
+        {
+            var result = new UrsaActivation.Result(outcome);
+            reply.SetResult(result);
+            await AiChatDrawerPane.Until(() => Shows(WorkshopPackActivation.Message(result, _language), severity) &&
+                dialog.IsSecondaryButtonEnabled && AiChatDrawerPane.FindButton(dialog, "SecondaryButton") is { IsEnabled: true },
+                $"Ursa {outcome} visible in the same picker with retry enabled");
+        }
+        await StartAsync(1);
+        await FinishAsync(UrsaActivation.Outcome.WriteFailed, InfoBarSeverity.Error);
+        await StartAsync(2);
+        await FinishAsync(UrsaActivation.Outcome.Activated, InfoBarSeverity.Success);
+        var policy = Find<LauncherComboBox>(dialog, "WorkshopPackUpdate_core");
+        if (policy is not { IsEnabled: true, SelectedIndex: 0 }) throw new InvalidOperationException("Core policy unavailable.");
+        policy.SelectedIndex = 1;
+        await AiChatDrawerPane.Until(() => SameDialog() && dialog.IsPrimaryButtonEnabled && !dialog.IsSecondaryButtonEnabled,
+            "Ursa picker remains editable and pending changes disable activation");
+        policy.SelectedIndex = 0;
+        await AiChatDrawerPane.Until(() => SameDialog() && !dialog.IsPrimaryButtonEnabled && dialog.IsSecondaryButtonEnabled,
+            "Restoring the original selection permits a fresh license check");
+        await StartAsync(3);
+        // The InfoBar template also contains a hidden CloseButton. Invoke the dialog footer.
+        var footer = VisualTreeHelper.GetParent(AiChatDrawerPane.FindButton(dialog, "SecondaryButton")!);
+        if (AiChatDrawerPane.FindButton(footer, "CloseButton") is not
+            { IsEnabled: true, Visibility: Visibility.Visible, ActualHeight: > 0 } close)
+            throw new InvalidOperationException("Ursa dialog close button unavailable.");
+        AiChatDrawerPane.Press(close);
+        await AiChatDrawerPane.Until(() => request.IsCancellationRequested, "Ursa close cancels the active request");
+        await AiChatDrawerPane.Until(() => choice.IsCompleted, "Ursa picker waits for the request to finish");
+        await AiChatDrawerPane.Until(() => visibleDialog() is null, "Ursa picker closed without a second dialog");
+        if (await choice is not null || calls != 3 || installed.PackComponents![0].Pinned)
+            throw new InvalidOperationException("Closing the Ursa picker submitted an operation or changed the installation.");
+
+        static T? Find<T>(DependencyObject parent, string id) where T : FrameworkElement
+        {
+            if (parent is T control && AutomationProperties.GetAutomationId(control) == id) return control;
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+                if (Find<T>(VisualTreeHelper.GetChild(parent, i), id) is { } child) return child;
+            return null;
         }
     }
 }
