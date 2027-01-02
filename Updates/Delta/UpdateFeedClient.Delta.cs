@@ -34,11 +34,14 @@ public sealed partial class UpdateFeedClient
         foreach (var patch in patches)
         {
             token.ThrowIfCancellationRequested();
-            string path = destination + "." + Guid.NewGuid().ToString("N") + ".delta";
-            string output = path + ".rebuild";
+            // The destination already includes a unique download id.
+            string path = destination + ".delta";
+            string output = destination + ".rebuild";
+            bool ownsPatch = false, ownsOutput = false;
             try
             {
                 Uri source = await DownloadArtifactAsync(patch, ordered, path, progress, token).ConfigureAwait(false);
+                ownsPatch = true;
                 // Keep the verified input locked between the file check and reopening it in the decoder.
                 await using (var input = File.OpenRead(path))
                 {
@@ -46,6 +49,7 @@ public sealed partial class UpdateFeedClient
                         await SHA256.HashDataAsync(input, token).ConfigureAwait(false), Convert.FromHexString(patch.Sha256)))
                         throw new InvalidDataException("Staged patch changed.");
                     DeltaArchive.Rebuild(path, DeltaInstallDirectory, output, token);
+                    ownsOutput = true;
                 }
                 await using (var zip = File.OpenRead(output))
                 {
@@ -55,6 +59,7 @@ public sealed partial class UpdateFeedClient
                 }
                 token.ThrowIfCancellationRequested();
                 File.Move(output, destination);
+                ownsOutput = false;
                 LastDownloadFeedUri = source;
                 LogDelta($"verified {patch.PackageFile} bytes={patch.SizeBytes} complete={release.SizeBytes}");
                 return true;
@@ -68,8 +73,8 @@ public sealed partial class UpdateFeedClient
             }
             finally
             {
-                File.Delete(output);
-                File.Delete(path);
+                if (ownsOutput) DeltaArchive.TryDeleteTemporary(output);
+                if (ownsPatch) DeltaArchive.TryDeleteTemporary(path);
             }
         }
         return false;

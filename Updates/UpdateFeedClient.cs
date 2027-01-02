@@ -337,7 +337,7 @@ public sealed partial class UpdateFeedClient : IDisposable
             if (!moved)
             {
                 try { await target.DisposeAsync().ConfigureAwait(false); }
-                finally { File.Delete(partial); }
+                finally { DeltaArchive.TryDeleteTemporary(partial); }
             }
         }
     }

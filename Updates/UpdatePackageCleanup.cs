@@ -47,12 +47,21 @@ public static class UpdatePackageCleanup
         {
             string name = Path.GetFileName(path);
             // A killed downloader can also leave <download>.zip.<guid>.partial.
-            if (cutoff.HasValue && name.EndsWith(".partial", StringComparison.Ordinal))
+            bool partial = name.EndsWith(".partial", StringComparison.Ordinal);
+            if (cutoff.HasValue && partial)
             {
                 const int suffix = 1 + 32 + 8;
                 if (name.Length <= suffix || name[^suffix] != '.' || !IsUpdaterId(name.AsSpan(name.Length - suffix + 1, 32)))
                     return;
                 name = name[..^suffix];
+            }
+            // A crash can also leave a patch, its partial download, or a ZIP being rebuilt.
+            // Direct release remains limited to the exact completed package.
+            if (cutoff.HasValue)
+            {
+                const string patch = ".delta", rebuild = ".rebuild";
+                if (name.EndsWith(patch, StringComparison.Ordinal)) name = name[..^patch.Length];
+                else if (!partial && name.EndsWith(rebuild, StringComparison.Ordinal)) name = name[..^rebuild.Length];
             }
             if (!IsDownloadName(name)) return;
             UpdateInstallTransaction.EnsureNoReparsePoints(path);

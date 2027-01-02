@@ -60,9 +60,16 @@ internal static class DeltaArchive
         }
         catch
         {
-            File.Delete(path);
+            TryDeleteTemporary(path);
             throw;
         }
+    }
+
+    // A temporary lock must not mask cancellation or invalidate a verified ZIP.
+    internal static void TryDeleteTemporary(string path)
+    {
+        try { File.Delete(path); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
 
     // LVD1: magic, then one Brotli stream containing the file count followed by
