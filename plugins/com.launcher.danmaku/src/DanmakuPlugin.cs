@@ -4,7 +4,7 @@ using Microsoft.UI.Xaml;
 namespace LauncherV.Danmaku;
 
 /// <summary>
-/// 原生 WinUI 弹幕插件：把站点 <c>/api/danmaku/events</c> 的实时弹幕流画成贴在主页右下角的 WinUI 卡片流，
+/// 内置 WinUI 弹幕组件：把站点 <c>/api/danmaku/events</c> 的实时弹幕流画成贴在主页右下角的 WinUI 卡片流，
 /// 跟随启动器个性化样式（浅色/深色/高对比度、主题色、Win11 圆角/Win10 方角）。
 ///
 /// 交互职责完全解耦：
@@ -14,8 +14,9 @@ namespace LauncherV.Danmaku;
 /// <item>窗口最小化时自动暂停渲染，恢复后继续接收新弹幕。</item>
 /// </list>
 /// </summary>
-public sealed class DanmakuPlugin : ILauncherPlugin, IOverlaySurfaceProvider, IPluginSettingsObserver
+internal sealed class DanmakuComponent : IOverlaySurfaceProvider, IPluginSettingsObserver
 {
+    internal Microsoft.UI.Xaml.Controls.Button? ToggleButton => _session?.ToggleButton;
     private IPluginHost? _host;
     private DanmakuSession? _session;
     private readonly HashSet<string> _seenMentions = new();
@@ -54,6 +55,7 @@ public sealed class DanmakuPlugin : ILauncherPlugin, IOverlaySurfaceProvider, IP
 internal sealed class DanmakuSession(IPluginHost host, Func<string, CancellationToken, bool> remember)
 {
     private readonly IPluginHost _host = host;
+    internal Microsoft.UI.Xaml.Controls.Button? ToggleButton => _overlay?.ToggleButton;
     private IDanmakuNotifications? _notice;
     private CancellationTokenSource? _mentionLifetime;
     private DateTimeOffset _connectedAt;
@@ -92,7 +94,7 @@ internal sealed class DanmakuSession(IPluginHost host, Func<string, Cancellation
             settings.EnsureDefaultsWritten();
             _settings = settings;
             _log = context.Log;
-            context.Log.Info($"弹幕插件启动：{settings.Describe()}");
+            context.Log.Info($"内置弹幕启动：{settings.Describe()}");
 
             _theme = new DanmakuTheme(context);
             // 身份标签直接问宿主要主界面那枚（带金属薄膜动效），不自绘一份静帧副本。
@@ -238,18 +240,18 @@ internal sealed class DanmakuSession(IPluginHost host, Func<string, Cancellation
         }
 
         try { stream?.Dispose(); }
-        catch (Exception error) when (error is ObjectDisposedException or InvalidOperationException) { _ = error; }
+        catch (Exception error) when (error is ObjectDisposedException or InvalidOperationException or System.Runtime.InteropServices.COMException) { _ = error; }
 
         try { overlay?.Dispose(); }
-        catch (Exception error) when (error is ObjectDisposedException or InvalidOperationException) { _ = error; }
+        catch (Exception error) when (error is ObjectDisposedException or InvalidOperationException or System.Runtime.InteropServices.COMException) { _ = error; }
 
         try { actions?.Dispose(); }
-        catch (Exception error) when (error is ObjectDisposedException or InvalidOperationException) { _ = error; }
+        catch (Exception error) when (error is ObjectDisposedException or InvalidOperationException or System.Runtime.InteropServices.COMException) { _ = error; }
 
         try { canvas?.Dispose(); }
-        catch (Exception error) when (error is ObjectDisposedException or InvalidOperationException) { _ = error; }
+        catch (Exception error) when (error is ObjectDisposedException or InvalidOperationException or System.Runtime.InteropServices.COMException) { _ = error; }
 
         try { theme?.Dispose(); }
-        catch (Exception error) when (error is ObjectDisposedException or InvalidOperationException) { _ = error; }
+        catch (Exception error) when (error is ObjectDisposedException or InvalidOperationException or System.Runtime.InteropServices.COMException) { _ = error; }
     }
 }

@@ -451,9 +451,6 @@ function Assert-LauncherAppOnlyZip {
         'LauncherVI.pri', 'src/App/App.xbf', 'App.xbf', 'Markdig.dll',
         'LauncherVI.InfoHost.exe', 'LauncherVI.InfoHost.dll', 'LauncherVI.InfoHost.pri',
         'LauncherVI.UpdateHelper.exe', 'LauncherVI.UpdateHelper.dll', 'LauncherVI.UpdateHelper.files',
-        'widgets/com.launcher.danmaku/plugin.json',
-        'widgets/com.launcher.danmaku/LauncherV.Danmaku.dll',
-        'widgets/com.launcher.danmaku/LauncherV.Danmaku.deps.json',
         'widgets/com.launcher.danmaku/assets/whale/whale_001.png',
         'assets/themeplayer/index.html', 'assets/wallpaper-scene/index.html', 'assets/wallpaper-scene/scene.js', 'assets/wallpaper-scene/video.html', 'Microsoft.Web.WebView2.Core.dll'
     )
@@ -482,7 +479,9 @@ function Assert-LauncherAppOnlyZip {
             $entry = $item.FullName.Replace('\', '/')
             if (!$seen.Add($entry)) { throw "更新包包含重复路径：$entry" }
             if ($entry -like '*.pdb') { throw "完整包不得包含调试符号：$entry" }
-            if ($entry.StartsWith('plugins/com.launcher.danmaku/', [StringComparison]::OrdinalIgnoreCase)) {
+            # The launcher embeds the settings and native UI. Only artwork remains on disk.
+            if ($entry.StartsWith('plugins/com.launcher.danmaku/', [StringComparison]::OrdinalIgnoreCase) -or
+                ($entry -like 'widgets/com.launcher.danmaku/*' -and $entry -notlike 'widgets/com.launcher.danmaku/assets/whale/*')) {
                 throw 'Installer payload still contains the obsolete danmaku plugin.'
             }
             if ($entry.StartsWith('assets/sounds/', [StringComparison]::OrdinalIgnoreCase) -and

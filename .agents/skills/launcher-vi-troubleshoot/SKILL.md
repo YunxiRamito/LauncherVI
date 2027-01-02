@@ -39,6 +39,8 @@ description: Diagnose Launcher VI crashes, deployment, shaders, settings, saves,
 
 **PortWatch 榜单**：首页前 3 名小组件，数据来自 portwatch-vi.xyz 的缓存快照。内置 AI 无参 `get_playability_ranking` 读同一快照；不可用时可调用一次 `site_get_port_archive(scope=ranking)`。分数不是通关进度或可下载状态，字段视为数据，不要猜。
 
+**首页弹幕按钮消失**。先核对启动器版本和「设置 → 小组件」中的弹幕开关。使用内置系统组件的版本在主进程运行弹幕，设置定义嵌入主程序。开关已开启时，关闭再开启，返回首页检查头像左侧的按钮和输入框。查看当次日志中的 `[widgets] 已挂载内置弹幕` 或初始化失败信息。无需安装弹幕 DLL 或开启插件兼容模式。2.0.2.1 仍使用独立弹幕工作进程，排查该版本时按旧版日志判断。
+
 **上报 Issue**：内置 AI 可给「上报问题」按钮，打开可编辑草稿（多份可切换）。标题 3–80 字，正文非空且不能只有版本号，最多 1,200 字；先脱敏，发布后会公开。可选「另存脱敏诊断包」（需本地工具开启）。GitHub 或「官网 QA」只打开预填网页，最终由用户在浏览器确认提交，启动器不代提交。
 
 **公共故障**：官方 AI 对同类下载 404 注入“近 30 分钟至少 3 个不同账号、同一 repo/version/source/assetKind”的待核实提醒（topic `download404`、code `404`）；这不是已证实故障。先核对目标构建、资源类别和下载源，不要断言故障或改本地设置。站长管理页 `data.incidents` 仅站长可见，不是玩家界面。
@@ -159,7 +161,8 @@ description: Diagnose Launcher VI crashes, deployment, shaders, settings, saves,
 | `LauncherVI.Updates.dll` | 更新客户端、验签、运行时指纹与看门狗逻辑 | 是 | — |
 | `LauncherVI.UpdateHelper.*` | 独立更新/回滚助手及其文件清单 `.files` | 是 | 运行时会复制到同级 `.launchervi-update-runtime/helper-*` |
 | `LauncherVI.InfoHost.*` | 信息窗/副宿主组件 | 是 | — |
-| `plugins/` | 内置启动器插件目录（每个插件含 `plugin.json`） | 是 | 例：`plugins/com.launcher.danmaku/`；用户自装插件在 `DataDir\plugins\` |
+| `plugins/` | 内置启动器插件目录（每个插件含 `plugin.json`） | 是 | 用户自装插件在 `DataDir\plugins\` |
+| `widgets/com.launcher.danmaku/assets/whale/` | 内置弹幕的鲸鱼动画素材 | 是 | 系统组件版只在此分发素材，弹幕代码和设置定义随主程序提供 |
 | `assets/` | 图标、主题播放器前端资源（`assets/themeplayer/`） | 是 | — |
 | `Resources/seed/icons/` | 离线仓库种子图标 | 是 | — |
 | `.agents/skills/` | 启动器内置 Agent Skills（排障手册 + 扩展开发指南） | 是 | 只读文档，供 AI Agent 排障与开发参考 |

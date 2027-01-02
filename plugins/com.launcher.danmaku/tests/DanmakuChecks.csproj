@@ -27,8 +27,8 @@
     <Compile Include="../src/DanmakuStream.cs" Link="DanmakuStream.cs" />
     <Compile Include="../src/DanmakuNetwork.cs" Link="DanmakuNetwork.cs" />
     <Compile Include="../src/DanmakuWhaleAnimation.cs" Link="DanmakuWhaleAnimation.cs" />
-    <Content Include="../assets/whale/whale_2.png" Link="assets/whale/whale_2.png" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="../assets/whale/whale_3.png" Link="assets/whale/whale_3.png" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="../assets/whale/whale_4.png" Link="assets/whale/whale_4.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../assets/whale/whale_2.png" Link="widgets/com.launcher.danmaku/assets/whale/whale_2.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../assets/whale/whale_3.png" Link="widgets/com.launcher.danmaku/assets/whale/whale_3.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../assets/whale/whale_4.png" Link="widgets/com.launcher.danmaku/assets/whale/whale_4.png" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

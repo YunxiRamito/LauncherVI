@@ -53,6 +53,8 @@
 
 ## 接手步骤
 
+当前的[内置弹幕](module-architecture.md#隔离的限制)随主程序编译，复用插件宿主的设置和服务。前文的弹幕工作进程记录仅适用于历史版本。检查首页按钮时，分别运行[访客和模拟登录回放](verification.md#首页弹幕重新启用)。远程覆盖层回放用于检查外部插件。
+
 在干净的 Windows 工作副本中执行。先按[开发验证说明](verification.md)准备桌面构建环境，给 `GTAVI_TMP` 分配本轮独占的测试目录。托管工作区由运行器提供。旧着色器用例会应用实际的隐私路径规则，请使用普通目录名，避免包含 `session` 等敏感关键字。
 
 ```powershell
@@ -88,7 +90,9 @@ dotnet run --project tests/shader-cleanup
 
 ```powershell
 dotnet build LauncherVI.csproj -c Debug -r win-x64 -p:LauncherModuleFaultTests=true -p:LauncherSkipNativeBootstrap=true
-pwsh -File tests/module-isolation/verify-startup.ps1 -Overlay -RemoteOverlay -WorkerDanmaku
+pwsh -File tests/module-isolation/verify-startup.ps1 -Overlay -RemoteOverlay
+pwsh -File tests/module-isolation/verify-startup.ps1 -DanmakuReload
+pwsh -File tests/module-isolation/verify-startup.ps1 -DanmakuReload -SignedIn
 pwsh -File tests/module-isolation/verify-startup.ps1 -PortBatch
 pwsh -File tests/module-isolation/verify-startup.ps1 -TrayExit
 pwsh -File tests/module-isolation/verify-startup.ps1

@@ -162,16 +162,19 @@ internal sealed class DanmakuModerationDialog
         _language = language;
     }
 
+    private Flyout? _activeFlyout;
+    internal void Hide() => _activeFlyout?.Hide();
+
     /// <summary>弹窗正在显示（浮层据此推迟思考框与轻浮窗，避免三层叠在一起）。</summary>
     internal bool IsOpen { get; private set; }
 
     /// <summary>
-    /// 打开弹窗并等玩家做决定。<paramref name="anchor"/> 必须在可视树上（一律用底栏 <c>_dock</c>）。
+    /// 打开弹窗并等玩家做决定。<paramref name="anchor"/> 是可见的输入栏或账号旁的弹幕按钮。
     /// 返回值 <see cref="DanmakuModerationOutcome.Ok"/> 为假时 <see cref="DanmakuModerationOutcome.Detail"/>
     /// 是给玩家看的原因（服务端原话优先）。
     /// </summary>
     internal async Task<DanmakuModerationOutcome> ShowAsync(DanmakuModerationTarget target, FrameworkElement anchor,
-        CancellationToken cancel = default, Func<Flyout, Action, bool>? present = null, Action<Flyout>? dismiss = null)
+        CancellationToken cancel = default)
     {
         string lang = _language();
         var completion = new TaskCompletionSource<DanmakuModerationOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -446,7 +449,7 @@ internal sealed class DanmakuModerationDialog
             IsOpen = false;
             try
             {
-                if (dismiss != null) dismiss(flyout); else flyout.Hide();
+                flyout.Hide();
             }
             catch (Exception error) when (error is InvalidOperationException or ObjectDisposedException)
             {
@@ -498,7 +501,7 @@ internal sealed class DanmakuModerationDialog
                     IsOpen = false;
                     try
                     {
-                        if (dismiss != null) dismiss(flyout); else flyout.Hide();
+                        flyout.Hide();
                     }
                     catch (Exception error) when (error is InvalidOperationException or ObjectDisposedException)
                     {
@@ -528,6 +531,8 @@ internal sealed class DanmakuModerationDialog
 
         void Closed()
         {
+            if (!ReferenceEquals(_activeFlyout, flyout)) return;
+            _activeFlyout = null;
             IsOpen = false;
             if (finished)
                 return;
@@ -539,13 +544,14 @@ internal sealed class DanmakuModerationDialog
         try
         {
             IsOpen = true;
-            if (present?.Invoke(flyout, Closed) != true)
-                flyout.ShowAt(anchor, new FlyoutShowOptions { Placement = FlyoutPlacementMode.TopEdgeAlignedRight });
+            _activeFlyout = flyout;
+            flyout.ShowAt(anchor, new FlyoutShowOptions { Placement = FlyoutPlacementMode.TopEdgeAlignedRight });
             _log.Info($"禁言弹窗已打开：{target.Kind} · {target.MessageId}");
         }
         catch (Exception error) when (error is InvalidOperationException or ArgumentException
                                           or System.Runtime.InteropServices.COMException)
         {
+            _activeFlyout = null;
             IsOpen = false;
             finished = true;
             completion.TrySetResult(new DanmakuModerationOutcome(false, string.Empty,
