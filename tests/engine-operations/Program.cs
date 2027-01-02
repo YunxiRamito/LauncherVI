@@ -15,13 +15,14 @@ bool shadersOnly = args.Length == 2 && args[1] == "--shaders-only";
 bool backupsOnly = args.Length == 2 && args[1] == "--save-backups";
 bool foldersOnly = args.Length == 2 && args[1] == "--save-folders";
 bool routesOnly = args.Length == 2 && args[1] == "--save-routes";
+bool interopOnly = args.Length == 2 && args[1] == "--cnf-interop";
 bool workshopSavesOnly = args.Length == 2 && args[1] == "--workshop-saves";
 bool flyoutOnly = args.Length == 2 && args[1] == "--flyout-ini";
 bool portOnly = args.Length == 2 && args[1] == "--port-operation";
 bool presetsOnly = args.Length == 2 && args[1] == "--presets";
 bool tarOnly = args.Length == 2 && args[1] == "--tar-only";
-if ((args.Length != 1 && !focused && !extrasOnly && !shadersOnly && !backupsOnly && !foldersOnly && !routesOnly && !workshopSavesOnly && !flyoutOnly && !portOnly && !presetsOnly && !tarOnly) || !Path.IsPathFullyQualified(args[0]))
-    throw new ArgumentException("Pass an absolute temporary test directory on the project drive [--downloads-and-saves|--extras|--shaders-only|--save-backups|--save-folders|--save-routes|--workshop-saves|--flyout-ini|--port-operation|--presets|--tar-only].");
+if ((args.Length != 1 && !focused && !extrasOnly && !shadersOnly && !backupsOnly && !foldersOnly && !routesOnly && !interopOnly && !workshopSavesOnly && !flyoutOnly && !portOnly && !presetsOnly && !tarOnly) || !Path.IsPathFullyQualified(args[0]))
+    throw new ArgumentException("Pass an absolute temporary test directory on the project drive [--downloads-and-saves|--extras|--shaders-only|--save-backups|--save-folders|--save-routes|--cnf-interop|--workshop-saves|--flyout-ini|--port-operation|--presets|--tar-only].");
 
 // Never clean the caller's directory. Each run owns only this fresh child.
 string root = Path.Combine(Path.GetFullPath(args[0]), $"engine-checks-{Guid.NewGuid():N}");
@@ -626,6 +627,15 @@ try
         await LauncherVI.PresetClientChecks.RunAsync(Check);
         Console.WriteLine($"PASS: {passed} preset checks");
         return;
+    }
+    if (interopOnly || args.Length == 1)
+    {
+        await CnfInteropChecks.RunAsync(Path.Combine(root, "cnf-interop"), Check, includeExternal: interopOnly);
+        if (interopOnly)
+        {
+            Console.WriteLine($"PASS: {passed} CNF container checks");
+            return;
+        }
     }
     if (workshopSavesOnly)
     {
