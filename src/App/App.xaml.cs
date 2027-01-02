@@ -19,6 +19,21 @@ public partial class App : Application
         Engine.DownloadPackageCache.StartCleanup();
     }
 
+    private static bool CanCleanDownloads()
+    {
+        var network = LauncherOnlineStatus.Current;
+        return network.Mode != OnlineMode.Offline && !network.Failures.Any(feature =>
+            feature is OnlineFeature.Workshop or OnlineFeature.Repository or OnlineFeature.Dependencies or OnlineFeature.Downloads);
+    }
+
+    private static void InvalidateOfflineCatalogs()
+    {
+        if (CanCleanDownloads()) return;
+        // A reconnect must not revive an obsolete list or a pending response from the previous session.
+        Engine.DownloadPackageCache.BeginWorkshopCatalog()([]);
+        Engine.DownloadPackageCache.BeginRepositoryCatalog()([]);
+    }
+
     private static int _unhandledCrashOccurred;
     private static int _rollbackLaunched;
     private static Exception? _lastReportedException;
@@ -249,6 +264,11 @@ public partial class App : Application
         }
 
         LauncherProtocol.EnsureCurrentUserRegistration();
+        // Bind before the normal recovery and the delayed post-update health confirmation alike.
+        Engine.DownloadPackageCache.AllowCleanup = CanCleanDownloads;
+        Engine.DownloadPackageCache.ProtectedPackages = static () => LauncherWorkshopRegistry.Default()
+            .ReadInventory().Where(record => record.SourceType == "local").Select(record => record.Sha256);
+        LauncherOnlineStatus.Changed += InvalidateOfflineCatalogs;
         if (!UpdateHealth.IsUpdateHealthProbeActive())
             App.RecoverWorkshop();
         var preferences = new PreferenceAccess(() => LauncherAccountClient.CurrentSession, () => LauncherOnlineStatus.AccountRouting,
@@ -323,6 +343,7 @@ public partial class App : Application
             new(preferences.Session, LauncherAccountClient.AccessTokenFor, LauncherAccountClient.TryForgetToken,
                 LauncherAccountClient.RenewWithOutcomeAsync, LauncherAccountClient.RenewalLeadTime));
         _window = window;
+        window.Closed += (_, _) => LauncherOnlineStatus.Changed -= InvalidateOfflineCatalogs;
         if (attempt is { } boot && Updates.UpdateWatchdog.TryGetCurrentInstallDirectory() is { } install)
         {
             window.Closed += (_, _) =>

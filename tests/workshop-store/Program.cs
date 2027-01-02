@@ -9,6 +9,9 @@ using LauncherVI;
 using LauncherVI.Engine;
 using LauncherVI.Mcp;
 
+if (args is ["--hold-package-cache", var cacheScope, var cacheLeaseDigest])
+    return await WorkshopCacheChecks.HoldAsync(cacheScope, cacheLeaseDigest);
+
 string testRoot = Path.Combine(Path.GetTempPath(), $"launchervi-workshop-checks-{Guid.NewGuid():N}");
 Directory.CreateDirectory(testRoot);
 Environment.SetEnvironmentVariable("LAUNCHER_VI_DATA", Path.Combine(testRoot, "data"));

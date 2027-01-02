@@ -100,6 +100,7 @@ internal static partial class LauncherWorkshopStore
         var reg = registry ?? LauncherWorkshopRegistry.Default();
         string stage = Path.Combine(root, $".removed-{Guid.NewGuid():N}");
         bool prepared = false, enabled = false;
+        using var batch = DownloadPackageCache.BeginBatch();
         try
         {
             var pending = GetPendingPluginOperation(id, root);

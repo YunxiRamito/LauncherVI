@@ -1488,7 +1488,8 @@ async Task TestExtrasAsync()
             && Readiness(item, "") == RepositoryExtras.ExtraReadiness.PendingDownload,
             "hash mismatch preserves previous destination, removes temporary bytes and stays pending");
     }, response);
-    Check(DownloadPackageCache.Clean(all: true), "clear previous fixture with identical bytes before download");
+    DownloadPackageCache.BeginRepositoryCatalog()([sha]);
+    Check(DownloadPackageCache.CleanAll().Completed, "clear previous fixture with identical bytes before download");
     await ServeDownloadAsync(async url =>
     {
         var item = FilesExtra(url, sha);
@@ -1587,7 +1588,8 @@ async Task TestRequiredFilesAsync()
     }, response);
     Check((await Install(runtime)).Ok, "verified required files need no download");
     // The next two fixtures mutate an in-flight *network* transfer and deliberately require a cold cache.
-    Check(DownloadPackageCache.Clean(all: true), "clear isolated package copies before transfer race");
+    DownloadPackageCache.BeginRepositoryCatalog()([sha]);
+    Check(DownloadPackageCache.CleanAll().Completed, "clear isolated package copies before transfer race");
     await ServeDownloadAsync(async url =>
     {
         var item = Item(Entry(), Entry(url, "second.dll"));
@@ -1600,7 +1602,8 @@ async Task TestRequiredFilesAsync()
         Check(!result.Ok && result.IntegrityFailure && File.Exists(Path.Combine(folder, "second.dll")),
             "post-write verification catches a previously valid sibling that changed during download");
     }, response);
-    Check(DownloadPackageCache.Clean(all: true), "clear isolated package copies before staged corruption");
+    DownloadPackageCache.BeginRepositoryCatalog()([sha]);
+    Check(DownloadPackageCache.CleanAll().Completed, "clear isolated package copies before staged corruption");
     await ServeDownloadAsync(async url =>
     {
         var result = await RepositoryExtras.EnsureAsync(Item(Entry(url)), target, "", port,
