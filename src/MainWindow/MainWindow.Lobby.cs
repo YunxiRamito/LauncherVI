@@ -18,6 +18,8 @@ public sealed partial class MainWindow
     private readonly Dictionary<MultiplayerListing, Task<BitmapImage?>> _lobbyIcons = new(ReferenceEqualityComparer.Instance);
     private MultiplayerPresentation _lobbyPresentation = new();
     private Storyboard? _lobbyTransition;
+    private Storyboard? _lobbyCoverFade;
+    private bool AnimateLobby => ShellMotion && !_reduceMotion && PagePreset != SkinMotionPreset.None;
     private bool MpVisible => !_closed && _visiblePage == ShellPage.Multiplayer;
     private bool MpBusy => _launchInFlight || _admission.Waiting || AnyGameRunning || _settingsSession.Game.IsRunning ||
         _exitRequested || _closingForExplicitUpdate || _updateHandoffInProgress || RequiredUpdateBlocking;
@@ -86,7 +88,8 @@ public sealed partial class MainWindow
         _lobbyTransition = null;
         LobbyBackdrop.Visibility = Visibility.Collapsed;
         _lobbyIcons.Clear();
-        LobbyServerIcon.Source = LobbyBadge.Source = LobbyCover.Source = null;
+        ClearLobbyCover();
+        LobbyServerIcon.Source = LobbyBadge.Source = null;
         LobbyAvatar.ProfilePicture = null;
     }
 
@@ -205,14 +208,14 @@ public sealed partial class MainWindow
         _ = _modules.Theme.CancelOwnedAsync("lobby.replace", ref _lobbyArt);
         _lobbyListing = listing;
         _lobbyPresentation = listing?.Presentation ?? new();
-        LobbyCover.Source = LobbyServerIcon.Source = null;
+        ClearLobbyCover();
+        LobbyServerIcon.Source = null;
         ShowLobbyIcon();
         _lobbyTransition?.Stop();
-        if (ShellMotion && !_reduceMotion && PagePreset != SkinMotionPreset.None)
+        if (AnimateLobby)
         {
             _lobbyTransition = new Storyboard { FillBehavior = FillBehavior.Stop };
             ShellTween(_lobbyTransition, LobbyBrand, "Opacity", 0, 1, 250);
-            ShellTween(_lobbyTransition, LobbyBackdrop, "Opacity", .35, 1, 250);
             _lobbyTransition.Begin();
         }
         if (listing is null || _highContrast || _network.ManualOffline) return;
@@ -350,7 +353,28 @@ public sealed partial class MainWindow
         LobbyWordmarkFit.MaxWidth = limit;
     }
 
-    private void LobbyCover_Opened(object sender, RoutedEventArgs e) => CropLobbyPhoto();
+    private void ClearLobbyCover()
+    {
+        _lobbyCoverFade?.Stop();
+        _lobbyCoverFade = null;
+        LobbyCover.Source = null;
+        LobbyCover.Opacity = 0;
+    }
+
+    private void LobbyCover_Opened(object sender, RoutedEventArgs e)
+    {
+        if (LobbyCover.Source is null || !MpVisible) return;
+        CropLobbyPhoto();
+        if (_lobbyCoverFade is not null) return;
+        LobbyCover.Opacity = 1;
+        if (!AnimateLobby) return;
+
+        // The poster can arrive long after the page transition has finished.
+        _lobbyCoverFade = new Storyboard { FillBehavior = FillBehavior.Stop };
+        ShellTween(_lobbyCoverFade, LobbyCover, "Opacity", 0, 1, 300);
+        _lobbyCoverFade.Begin();
+    }
+
     private void LobbyBackdrop_SizeChanged(object sender, SizeChangedEventArgs e) => CropLobbyPhoto();
     private void CropLobbyPhoto()
     {
