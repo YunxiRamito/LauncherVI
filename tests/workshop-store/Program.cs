@@ -102,6 +102,11 @@ try
         Console.WriteLine("PASS  Workshop packs, deployment and activation");
         if (args is ["--packs"]) return 0;
     }
+    if (args.Length == 0 || args is ["--zip-layout"])
+    {
+        ZipLayoutChecks.Run(testRoot, Check);
+        if (args.Length != 0) return failed == 0 ? 0 : 1;
+    }
     if (args.Length == 0 || args is ["--file-preview"])
     {
         var item = LauncherWorkshopCatalogParser.ParseExtensionsJson(JsonSerializer.Serialize(new
