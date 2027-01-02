@@ -28,11 +28,11 @@
     <AssemblyName>LauncherVI</AssemblyName>
     <RootNamespace>LauncherVI</RootNamespace>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
-    <Version>2.0.2.1</Version>
+    <Version>2.0.2.2</Version>
     <DefineConstants Condition="$(Version.Contains('-')) and '$(LauncherLegacyUpgrade)' != 'true'">$(DefineConstants);LAUNCHER_PREVIEW</DefineConstants>
     <!-- 更新、兼容性和安装器使用四段数字。展示标签保留预览序号。 -->
-    <AssemblyVersion>2.0.2.1</AssemblyVersion>
-    <FileVersion>2.0.2.1</FileVersion>
+    <AssemblyVersion>2.0.2.2</AssemblyVersion>
+    <FileVersion>2.0.2.2</FileVersion>
     <InformationalVersion>$(Version)</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <!-- 优先 PowerShell 7（pwsh），没有就退回 Windows PowerShell；两者都找不到时构建立刻失败，
@@ -87,10 +87,7 @@
     <Content Remove="plugins/com.betterradio.quick/**" />
     <Content Remove="plugins/com.launcher.danmaku/**" />
     <None Remove="plugins/com.launcher.danmaku/**" />
-    <None Include="plugins/com.launcher.danmaku/plugin.json;plugins/com.launcher.danmaku/LauncherV.Danmaku.dll;plugins/com.launcher.danmaku/LauncherV.Danmaku.deps.json"
-          Link="widgets/com.launcher.danmaku/%(Filename)%(Extension)"
-          TargetPath="widgets/com.launcher.danmaku/%(Filename)%(Extension)"
-          CopyToOutputDirectory="Always" CopyToPublishDirectory="Always" />
+    <EmbeddedResource Include="plugins/com.launcher.danmaku/plugin.json" LogicalName="LauncherVI.Danmaku.Settings.json" />
     <None Include="plugins/com.launcher.danmaku/assets/whale/whale_*.png;plugins/com.launcher.danmaku/assets/whale/LICENSE.txt;plugins/com.launcher.danmaku/assets/whale/README.md"
           Link="widgets/com.launcher.danmaku/assets/whale/%(Filename)%(Extension)"
           TargetPath="widgets/com.launcher.danmaku/assets/whale/%(Filename)%(Extension)"
@@ -133,10 +130,7 @@
     <!-- 插件契约。插件只引用这个程序集，不引用启动器。 -->
     <Compile Include="LauncherVI.PluginApi/HomeCorners.cs" Link="src/Shared/HomeCorners.cs" />
     <ProjectReference Include="LauncherVI.PluginApi/LauncherVI.PluginApi.csproj" GlobalPropertiesToRemove="WindowsAppSDKSelfContained;LauncherSelfContained;PublishDir;RuntimeIdentifier;SelfContained;Platform" />
-    <!-- 内置插件随主项目一起构建；只构建，不把它的输出当成程序集引用。 -->
-    <ProjectReference Include="plugins/com.launcher.danmaku/src/LauncherV.Danmaku.csproj"
-                      ReferenceOutputAssembly="false" Private="false"
-                      GlobalPropertiesToRemove="PublishDir;SelfContained;WindowsAppSDKSelfContained;LauncherSelfContained" />
+    <Compile Include="plugins/com.launcher.danmaku/src/*.cs" Link="src/Widgets/Danmaku/%(Filename)%(Extension)" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools.WinUIAnalyzer" Version="0.8.0" PrivateAssets="all" />
     <ProjectReference Include="InfoHost/LauncherVI.InfoHost.csproj" ReferenceOutputAssembly="false" Private="false" GlobalPropertiesToRemove="PublishDir;RuntimeIdentifier;SelfContained;Platform" />
     <ProjectReference Include="src/Assemblies/CloudSave/LauncherVI.CloudSave.csproj;src/Assemblies/Workshop/LauncherVI.Workshop.csproj;src/Assemblies/Repository/LauncherVI.Repository.csproj;src/Assemblies/Multiplayer/LauncherVI.Multiplayer.csproj"

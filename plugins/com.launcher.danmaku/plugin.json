@@ -7,8 +7,6 @@
   "contractVersion": 9,
   "defaultEnabled": true,
   "overlay": true,
-  "entryAssembly": "LauncherV.Danmaku.dll",
-  "entryType": "LauncherV.Danmaku.DanmakuPlugin",
   "capabilities": [
     "net:https://vi.ramirinko.top/api/danmaku",
     "net:https://vix.ramirinko.top/api/danmaku",

@@ -144,6 +144,7 @@ internal sealed class GameRunCoordinator(ModuleLifetime lifetime, LaunchSettings
         if (showConsole)
             job.Log("日志模式：命令行窗口已打开，输出会同时显示在那里");
         var benchmarkFpsObserver = new FallbackFpsCollector();
+        var darner = DarnerNative.Create(repo, runVersion, plan, ProcessOwnershipProbe.ReadProcessParents);
         // stdout may arrive synchronously before TrackGameRunAsync installs the real gate.
         benchmarkFpsObserver.AttachActivityGate(static () => false);
 
@@ -163,6 +164,7 @@ internal sealed class GameRunCoordinator(ModuleLifetime lifetime, LaunchSettings
                 GameOutput.Route(lifetime,
                     ("game.safe", line => { if (larpOutput != null && LarpSafeMode.IsBanner(line)) view.SafeMode(); }),
                     ("game.larp", line => larpOutput?.Observe(line)),
+                    ("game.darner", darner is null ? null : darner.ObserveText),
                     ("game.fps", line => { if (reporting.Consented()) benchmarkFpsObserver.ObserveText(line); }),
                     ("game.log", job.LogGameOutput),
                     ("game.progress", view.Progress)), showConsole);
@@ -170,15 +172,21 @@ internal sealed class GameRunCoordinator(ModuleLifetime lifetime, LaunchSettings
         Task<Process?> ObserveChildAsync(Process wrapper, CancellationToken cancellation)
         {
             lifetime.TryRun("launch.wrapper-stop", view.RefreshStop);
+            if (darner is not null) return darner.ObserveAsync(wrapper, cancellation);
             return GameWindowObserver.ObserveNerrGameAsync(wrapper, runPortDir, cancellation);
         }
         var started = await GameProcessHandoff.StartAsync(attempt, StartProcess,
-            nerrNative ? ObserveChildAsync : null,
+            nerrNative || darner is not null ? ObserveChildAsync : null,
             game => preparation.ForceStopped || attempt.Abandoned(game),
-            token, TimeProvider.System, current);
+            token, TimeProvider.System, current, darner);
         if (started is not { } game) return false;
         var (startedProcess, runStartedAt) = game;
         if (nerrNative) job.Log("已识别 Nerr Native 游戏窗口。");
+        if (darner?.ParentPid is int wrapperPid)
+        {
+            if (reporting.Consented()) benchmarkFpsObserver.BindDarnerNative(wrapperPid, darner.Directory);
+            job.Log("已接管 Darner Native 游戏进程。");
+        }
         bool cnf = CnfStartupObserver.Matches(repo, plan.Exe);
         bool cancelledAudio = false;
         if (cnf)

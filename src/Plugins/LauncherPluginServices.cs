@@ -426,11 +426,25 @@ internal sealed class PluginHostFacade : IPluginHost, IPluginHostV8
 
     private IPluginHostBridge Bridge => _services.Bridge;
 
-    public IHttpAccess Http => _session.DanmakuHttp ?? _owner.Http;
+#if MODULE_FAULT_TESTS
+    private PluginWorker.DanmakuProbeServices? _probe;
+    private PluginWorker.DanmakuProbeServices? DanmakuProbe =>
+        _session.IsDanmakuWidget ? _probe ??= new() : null;
+#endif
+
+    public IHttpAccess Http =>
+#if MODULE_FAULT_TESTS
+        (IHttpAccess?)DanmakuProbe ??
+#endif
+        _session.DanmakuHttp ?? _owner.Http;
 
     public IHostWindowState Window => _window ??= new PluginWindowService(Bridge, _owner.Window, Notifications);
 
-    public IPluginAccount Account => _owner.Account;
+    public IPluginAccount Account =>
+#if MODULE_FAULT_TESTS
+        (IPluginAccount?)DanmakuProbe ??
+#endif
+        _owner.Account;
 
     public IThemeService Theme =>
         _theme ??= new PluginThemeService(Manifest, _owner, Bridge, SettingsFor(), _identity, _session);

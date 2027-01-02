@@ -3,7 +3,6 @@
 param(
     [Parameter(ParameterSetName='Overlay', Mandatory)][switch]$Overlay,
     [Parameter(ParameterSetName='Overlay')][switch]$RemoteOverlay,
-    [Parameter(ParameterSetName='Overlay')][switch]$WorkerDanmaku,
     [Parameter(ParameterSetName='DanmakuReload', Mandatory)][switch]$DanmakuReload,
     [Parameter(ParameterSetName='DanmakuReload')][switch]$SignedIn,
     [Parameter(ParameterSetName='TrayExit', Mandatory)][switch]$TrayExit,
@@ -126,7 +125,7 @@ foreach ($module in $modules) {
         $info.EnvironmentVariables.Remove('LAUNCHER_VI_FAIL_START')
     } elseif ($Overlay) {
         $info.EnvironmentVariables['LAUNCHER_VI_PROBE'] = 'overlay'
-        $info.EnvironmentVariables['LAUNCHER_VI_PROBE_DANMAKU'] = if ($WorkerDanmaku) { '1' } else { '0' }
+        $info.EnvironmentVariables['LAUNCHER_VI_PROBE_DANMAKU'] = '1'
         $info.EnvironmentVariables['LAUNCHER_VI_PROBE_REMOTE'] = if ($RemoteOverlay) { '1' } else { '0' }
         $info.EnvironmentVariables.Remove('LAUNCHER_VI_FAIL_START')
     } else {
@@ -175,7 +174,7 @@ foreach ($module in $modules) {
             default { if ($module.StartsWith('account.')) { 'account.ai received' } }
         }
         # Three complete widget sessions precede the separate overlay crash and hang checks.
-        $timeout = if ($DanmakuReload -or ($WorkerDanmaku -and $RemoteOverlay)) { 90 } else { 45 }
+        $timeout = if ($DanmakuReload -or $RemoteOverlay) { 90 } else { 45 }
         while (!$proc.HasExited -and $timer.Elapsed.TotalSeconds -lt $timeout) {
             Start-Sleep -Milliseconds 250
             $proc.Refresh()
@@ -189,16 +188,8 @@ foreach ($module in $modules) {
         $errors = @(Select-String -LiteralPath $log -Pattern '\[modules\].*failed|\[crash:' -ErrorAction SilentlyContinue)
         if ($DanmakuReload) {
             if (!$closed -or $proc.ExitCode -ne 0 -or $errors.Count) { throw "Danmaku reload failed. See $log" }
-            $retries = @(Select-String -LiteralPath $log -SimpleMatch 'Danmaku startup timed out, retrying once')
-            $stalled = @(Get-ChildItem -LiteralPath $data.FullName -Filter 'stall-danmaku-*')
-            if ($retries.Count -ne 2 -or $stalled.Count -ne 4) { throw "Unexpected retry count. See $log" }
-            $hung = [int](Get-Content -LiteralPath "$data/danmaku-hang" -Raw)
-            if (Get-Process -Id $hung -ErrorAction SilentlyContinue) { throw "Surviving worker $hung" }
-            foreach ($file in $stalled) {
-                $workerId = [int]($file.Name -replace '^stall-danmaku-', '')
-                if (Get-Process -Id $workerId -ErrorAction SilentlyContinue) { throw "Surviving worker $workerId" }
-            }
-            Write-Output "PASS danmaku reload, bounded retry, manual recovery and cancellation (signed in=$SignedIn)"
+            if (Test-Path "$data/danmaku-worker") { throw 'Unexpected external danmaku process' }
+            Write-Output "PASS native danmaku dock, editor and reload (signed in=$SignedIn)"
             continue
         }
         if ($PortBatch) {
@@ -214,25 +205,6 @@ foreach ($module in $modules) {
         }
         if ($Overlay) {
             if (!$closed -or $proc.ExitCode -ne 0 -or $errors.Count) { throw "Overlay remount failed. See $log" }
-            if ($WorkerDanmaku) {
-                $workerId = [int](Get-Content "$($data.FullName)/danmaku-worker" -Raw)
-                if ($workerId -ne [int](Get-Content "$($data.FullName)/danmaku-layout" -Raw)) { throw "Danmaku layout missing" }
-                if ($workerId -le 0 -or $workerId -eq $proc.Id -or (Get-Process -Id $workerId -ErrorAction SilentlyContinue)) {
-                    throw "Invalid or surviving danmaku worker $workerId"
-                }
-                if ($RemoteOverlay) {
-                    $seen = @($workerId)
-                    foreach ($fault in 'exit','hang') {
-                        $retired = [int](Get-Content "$($data.FullName)/danmaku-$fault" -Raw)
-                        if ($retired -le 0 -or $retired -in $seen -or (Get-Process -Id $retired -ErrorAction SilentlyContinue)) {
-                            throw "Invalid or surviving danmaku $fault process $retired"
-                        }
-                        $seen += $retired
-                    }
-                    Write-Output "PASS danmaku exit, hang, peer response and restart ($seen)"
-                }
-                Write-Output "PASS native danmaku layout, settings and worker exit $workerId"
-            }
             if ($RemoteOverlay) {
                 if ((Get-Content "$($data.FullName)/shared-command" -Raw) -cne 'ping/ok,') { throw "Unexpected shared actions" }
                 $surfaceId = [int](Get-Content "$($data.FullName)/surface-click" -Raw)

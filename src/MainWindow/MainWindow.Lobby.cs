@@ -18,6 +18,8 @@ public sealed partial class MainWindow
     private readonly Dictionary<MultiplayerListing, Task<BitmapImage?>> _lobbyIcons = new(ReferenceEqualityComparer.Instance);
     private MultiplayerPresentation _lobbyPresentation = new();
     private Storyboard? _lobbyTransition;
+    private Storyboard? _lobbyCoverFade;
+    private bool AnimateLobby => ShellMotion && !_reduceMotion && PagePreset != SkinMotionPreset.None;
     private bool MpVisible => !_closed && _visiblePage == ShellPage.Multiplayer;
     private bool MpBusy => _launchInFlight || _admission.Waiting || AnyGameRunning || _settingsSession.Game.IsRunning ||
         _exitRequested || _closingForExplicitUpdate || _updateHandoffInProgress || RequiredUpdateBlocking;
@@ -86,7 +88,8 @@ public sealed partial class MainWindow
         _lobbyTransition = null;
         LobbyBackdrop.Visibility = Visibility.Collapsed;
         _lobbyIcons.Clear();
-        LobbyServerIcon.Source = LobbyBadge.Source = LobbyCover.Source = null;
+        ClearLobbyCover();
+        LobbyServerIcon.Source = LobbyBadge.Source = null;
         LobbyAvatar.ProfilePicture = null;
     }
 
@@ -203,23 +206,29 @@ public sealed partial class MainWindow
         }
         StopLobbyVideo();
         _ = _modules.Theme.CancelOwnedAsync("lobby.replace", ref _lobbyArt);
+        // A directory refresh replaces the listing even when the verified cover is unchanged.
+        bool keepCover = !_highContrast && !_network.ManualOffline && LobbyCover.Source is not null &&
+            listing is { CoverHash: { Length: 64 } hash, CoverUri: { } uri } &&
+            _lobbyListing is { } previous && previous.Id == listing.Id &&
+            previous.CoverHash == hash && previous.CoverUri == uri;
         _lobbyListing = listing;
         _lobbyPresentation = listing?.Presentation ?? new();
-        LobbyCover.Source = LobbyServerIcon.Source = null;
+        if (keepCover) CropLobbyPhoto();
+        else ClearLobbyCover();
+        LobbyServerIcon.Source = null;
         ShowLobbyIcon();
         _lobbyTransition?.Stop();
-        if (ShellMotion && !_reduceMotion && PagePreset != SkinMotionPreset.None)
+        if (AnimateLobby)
         {
             _lobbyTransition = new Storyboard { FillBehavior = FillBehavior.Stop };
             ShellTween(_lobbyTransition, LobbyBrand, "Opacity", 0, 1, 250);
-            ShellTween(_lobbyTransition, LobbyBackdrop, "Opacity", .35, 1, 250);
             _lobbyTransition.Begin();
         }
         if (listing is null || _highContrast || _network.ManualOffline) return;
         var source = _lobbyArt = CancellationTokenSource.CreateLinkedTokenSource(_multiplayer.PageToken,
             _modules.Theme.Token, _network.NetworkToken);
         var token = source.Token;
-        if (listing.CoverUri is not null) Fetch(false);
+        if (!keepCover && listing.CoverUri is not null) Fetch(false);
         if (listing.IconUri is not null) Fetch(true);
         SyncLobbyVideo();
 
@@ -238,8 +247,14 @@ public sealed partial class MainWindow
                 }
                 else
                 {
+                    // The bitmap has already been decoded. ImageOpened may not fire again
+                    // when a ready bitmap is attached to the Image control.
                     LobbyCover.Source = image;
                     CropLobbyPhoto();
+                    if (!AnimateLobby) return;
+                    _lobbyCoverFade = new Storyboard { FillBehavior = FillBehavior.Stop };
+                    ShellTween(_lobbyCoverFade, LobbyCover, "Opacity", 0, 1, 300);
+                    _lobbyCoverFade.Begin();
                 }
             });
         }
@@ -348,6 +363,13 @@ public sealed partial class MainWindow
         LobbyWordmark.FontSize = em;
         LobbyWordmark.MaxWidth = Math.Min(limit * 2.75, em * 22);
         LobbyWordmarkFit.MaxWidth = limit;
+    }
+
+    private void ClearLobbyCover()
+    {
+        _lobbyCoverFade?.Stop();
+        _lobbyCoverFade = null;
+        LobbyCover.Source = null;
     }
 
     private void LobbyCover_Opened(object sender, RoutedEventArgs e) => CropLobbyPhoto();

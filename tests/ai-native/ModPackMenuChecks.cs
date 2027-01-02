@@ -179,6 +179,22 @@ public sealed partial class WorkshopPane
             throw new InvalidOperationException("Unverified helper should fail inline without an activation dialog.");
         Program.Record("PASS Ursa activation disclosure and inline failure without a dialog");
 
+        // A detached view must receive nothing, but the committed install must still
+        // reach the verifier. This unregistered fixture can only return InvalidFiles.
+        messages.Clear();
+        row = new RowState();
+        var session = pane.PackLicenses;
+        await pane.ActivatePackAsync(item, old, row, LauncherAccountClient.CurrentSession, () => false, messages.Add, session);
+        if (!row.IsError || messages.Count != 0 ||
+            row.Message != WorkshopPackActivation.Message(new(UrsaActivation.Outcome.InvalidFiles), text.Language))
+            throw new InvalidOperationException("Navigation skipped verification or updated the detached view.");
+        pane.PackLicenses = new UrsaLicenseSession();
+        row = new RowState();
+        await pane.ActivatePackAsync(item, old, row, LauncherAccountClient.CurrentSession, () => true, messages.Add, session);
+        if (row.Busy || row.IsError || messages.Count != 0)
+            throw new InvalidOperationException("A replaced workshop session resumed an old activation.");
+        Program.Record("PASS Ursa activation follows the committed install across navigation and respects session replacement");
+
         static bool ContainsText(DependencyObject parent, string value)
         {
             if (parent is TextBlock label && label.Text.Contains(value)) return true;

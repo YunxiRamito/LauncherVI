@@ -7,6 +7,12 @@ if (args is ["--exit-probe", var exitCode])
     Environment.ExitCode = int.Parse(exitCode);
     return;
 }
+if (args is ["--darner-probe"])
+{
+    await Console.In.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(15));
+    Environment.ExitCode = 37;
+    return;
+}
 
 int checks = 0;
 void Check(bool condition, string reason)
@@ -522,6 +528,7 @@ using (var run = new Replay(1))
 
 await PluginSessionChecks.RunAsync(Check);
 await GameStartChecks.RunAsync(Check);
+await DarnerStartChecks.RunAsync(Check);
 for (int broken = 0; broken < 5; broken++)
 {
     int reports = 0;

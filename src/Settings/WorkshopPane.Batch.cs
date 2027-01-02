@@ -146,7 +146,8 @@ internal static class WorkshopBatch
                             // to activate does not undo the completed installation.
                             handle.ReportStatus(WorkshopPackActivation.Checking(language));
                             var activation = await WorkshopPackActivation.RunAsync(step, record,
-                                new UrsaLicenseSession(stepToken), deploymentLogin, () => !stepToken.IsCancellationRequested, stepToken);
+                                new UrsaLicenseSession(stepToken), deploymentLogin, () => !stepToken.IsCancellationRequested,
+                                stepToken, WorkshopPackActivation.NewTrace(UrsaActivation.Origin.Deployment));
                             if (activation.State != UrsaActivation.Outcome.Activated)
                                 lock (gate) warnings.Add(stepTitle + " · " + WorkshopPackActivation.Message(activation, language));
                         }

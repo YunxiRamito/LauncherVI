@@ -47,6 +47,7 @@ internal static class UrsaActivationChecks
         await Check("offline", "status", Outcome.Activated, first: Active, loggedIn: false);
         await Check("cache-restored", "status status", Outcome.Activated, first: Active, restore: true);
         await Check("first-install", complete, Outcome.Activated);
+        await Check("log-unavailable", complete, Outcome.Activated, brokenLog: true);
         await Check("recovered", complete, Outcome.Activated, provider: Status.Recovered);
         await Check("unconfirmed", complete, final: Inactive);
         await Check("missing-account", "status", Outcome.IssueFailed, loggedIn: false, issueError: Status.SignIn);
@@ -73,7 +74,8 @@ internal static class UrsaActivationChecks
         async Task Check(string name, string expectedSteps, Outcome? expected = null, string digest = Silent,
             CliResult? first = null, CliResult? final = null, bool loggedIn = true, bool restore = false,
             Status provider = Status.Issued, Status? issueError = null, bool cacheOnly = false,
-            bool invalidCode = false, string? changeAt = null, string? signOutAt = null, bool cancel = false)
+            bool invalidCode = false, string? changeAt = null, string? signOutAt = null, bool cancel = false,
+            bool brokenLog = false)
         {
             string directory = Path.Combine(temp, name);
             string license = Path.Combine(directory, "ursa_data", "4s", "ursa_seat.lic");
@@ -90,6 +92,12 @@ internal static class UrsaActivationChecks
             };
             var licenses = new UrsaLicenseSession();
             var steps = new List<string>();
+            var diagnostics = new List<string>();
+            var trace = new UrsaActivation.Trace(UrsaActivation.Origin.Manual, message =>
+            {
+                if (brokenLog) throw new IOException("Log unavailable");
+                diagnostics.Add(message);
+            });
             bool current = true;
             using var cancellation = new CancellationTokenSource();
             Task<CliResult> Run(string file, IEnumerable<string> args, TimeSpan timeout, string? root, CancellationToken token)
@@ -142,13 +150,20 @@ internal static class UrsaActivationChecks
             try
             {
                 var result = await UrsaActivation.RunVerifiedAsync(record, licenses, () => current, () => loggedIn,
-                    Issue, cancellation.Token, Run);
+                    Issue, cancellation.Token, Run, trace);
                 success = result.State == Outcome.Activated;
                 if (cancel || (expected.HasValue ? result.State != expected : success) ||
                     issueError.HasValue && result.IssueStatus != issueError)
                     throw new InvalidOperationException($"Unexpected Ursa outcome for {name}: {result.State}");
             }
             catch (OperationCanceledException) when (cancel && cancellation.IsCancellationRequested) { }
+            if (diagnostics.Any(line => line.Contains(Token) || line.Contains("URSA-TEST-ABCD") ||
+                    line.Contains(directory) || line.Contains(helper) || line.Contains("ERR_PERMISSION_DENIED") ||
+                    !line.StartsWith("Ursa activation source=Manual stage=", StringComparison.Ordinal)) ||
+                name == "first-install" && !diagnostics.Select(line => line.Split(' ')[3]).SequenceEqual(
+                    ["stage=Status", "stage=DeviceCode", "stage=Issue", "stage=Activate", "stage=Verify"]) ||
+                name == "limit" && !diagnostics.Any(line => line.EndsWith("issue=DeviceLimit", StringComparison.Ordinal)))
+                throw new InvalidOperationException($"Unexpected Ursa diagnostics for {name}");
             if (string.Join(" ", steps) != expectedSteps ||
                 (licenses.PackLicenseLabel(record, "en") == "Activated") != success)
                 throw new InvalidOperationException($"Unexpected Ursa sequence or cached result for {name}: {string.Join(" ", steps)}");

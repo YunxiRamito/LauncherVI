@@ -1,5 +1,6 @@
 using ActivationState = LauncherVI.WorkshopActivationClient.Status;
 using Outcome = LauncherVI.UrsaActivation.Outcome;
+using Stage = LauncherVI.UrsaActivation.Stage;
 
 namespace LauncherVI;
 
@@ -14,31 +15,45 @@ public sealed partial class WorkshopPane
         ? PackText("检查并激活", "檢查並啟用授權", "Check and activate", "確認して認証") : "";
 
     private async Task ActivatePackAsync(WorkshopItem item, WorkshopInstalledRecord record, RowState state,
-        LauncherSessionState.Snapshot login, Func<bool> current, Action<string>? report)
+        LauncherSessionState.Snapshot login, Func<bool> current, Action<string>? report,
+        UrsaLicenseSession? committedSession = null)
     {
-        if (!current()) return;
+        // Once the player has confirmed an install, the module owns its license check.
+        // Page and search changes only affect which view can receive the result.
+        var licenses = committedSession ?? PackLicenses;
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(_lifetime, licenses.Lifetime);
+        bool Current() => !lifetime.IsCancellationRequested && ReferenceEquals(licenses, PackLicenses) &&
+            (committedSession is not null || current());
+        var trace = WorkshopPackActivation.NewTrace(committedSession is null
+            ? UrsaActivation.Origin.Manual : UrsaActivation.Origin.Core);
+        if (!Current())
+        {
+            trace.Report(Stage.Cancelled);
+            return;
+        }
         using var operation = _deployment.TryEnter();
         if (operation is null)
         {
+            trace.Report(Stage.Busy);
             state.IsError = true;
             state.Message = T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。");
-            report?.Invoke(state.Message);
+            if (current()) report?.Invoke(state.Message);
             return;
         }
 
-        var licenses = PackLicenses;
-        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(_lifetime, licenses.Lifetime);
-        bool Current() => !lifetime.IsCancellationRequested && ReferenceEquals(licenses, PackLicenses) && current();
         state.Busy = true;
         state.Activity = null;
         state.Progress = 0;
         state.Message = WorkshopPackActivation.Checking(_language);
-        report?.Invoke(state.Message);
-        RenderList();
-        var result = await WorkshopPackActivation.RunAsync(item, record, licenses, login, Current, lifetime.Token);
+        if (current())
+        {
+            report?.Invoke(state.Message);
+            RenderList();
+        }
+        var result = await WorkshopPackActivation.RunAsync(item, record, licenses, login, Current, lifetime.Token, trace);
         state.Message = Current() ? WorkshopPackActivation.Message(result, _language) : "";
         state.IsError = state.Message.Length > 0 && result.State != Outcome.Activated;
-        if (state.Message.Length > 0) report?.Invoke(state.Message);
+        if (state.Message.Length > 0 && current()) report?.Invoke(state.Message);
     }
 }
 
@@ -46,6 +61,9 @@ public sealed partial class WorkshopPane
 // Neither a catalog nor the UI can supply a helper path, provider URL or credential.
 internal static class WorkshopPackActivation
 {
+    internal static UrsaActivation.Trace NewTrace(UrsaActivation.Origin origin) =>
+        new(origin, message => Engine.LauncherLog.Write("workshop", message));
+
     internal static string Checking(string language) => LauncherWorkshopStore.Loc(language,
         "正在检查 Ursa 授权…", "正在檢查 Ursa 授權…", "Checking the Ursa license…", "Ursa の認証を確認しています…");
 
@@ -64,7 +82,8 @@ internal static class WorkshopPackActivation
         "この Ursa コアは自動認証に対応していません。ワークショップでコアを更新してから再試行してください。");
 
     internal static async Task<UrsaActivation.Result> RunAsync(WorkshopItem item, WorkshopInstalledRecord record,
-        UrsaLicenseSession licenses, LauncherSessionState.Snapshot login, Func<bool> current, CancellationToken cancellation)
+        UrsaLicenseSession licenses, LauncherSessionState.Snapshot login, Func<bool> current, CancellationToken cancellation,
+        UrsaActivation.Trace trace)
     {
         bool SignedIn() => LauncherAccountClient.AccessTokenFor(login) is not null;
         async Task<WorkshopActivationClient.Result> IssueAsync(string code, CancellationToken token)
@@ -74,16 +93,24 @@ internal static class WorkshopPackActivation
                 new Uri(LauncherAccountClient.DefaultAuthOrigin), LauncherAccountClient.AccessTokenFor(login), code, token);
         }
 
+        trace.Report(Stage.Start);
+        UrsaActivation.Result result;
         try
         {
             using var verified = await Task.Run(() =>
                 UrsaLicenseSession.LockInstalledActivator(item, record, cancellation), cancellation);
-            if (verified is null) return new(Outcome.InvalidFiles);
-            return await UrsaActivation.RunVerifiedAsync(record, licenses, current, SignedIn, IssueAsync, cancellation);
+            result = verified is null ? new(Outcome.InvalidFiles) :
+                await UrsaActivation.RunVerifiedAsync(record, licenses, current, SignedIn, IssueAsync, cancellation, trace: trace);
         }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { throw; }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+            trace.Report(Stage.Cancelled);
+            throw;
+        }
         // Never forward vendor output, process arguments or provider exceptions to the batch log.
-        catch (Exception) { return new(Outcome.Failed); }
+        catch (Exception) { result = new(Outcome.Failed); }
+        trace.Report(Stage.Complete, issue: result.IssueStatus, outcome: result.State);
+        return result;
     }
 
     internal static string Message(UrsaActivation.Result result, string language)

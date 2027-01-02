@@ -280,6 +280,9 @@ internal static class DanmakuWhaleAnimation
 
     // —— Alpha 掩码加载（优先 dsh-go 原版 120×96 精灵图，缺失时回退 MIT 60 帧 28×28）——
 
+    private static readonly string WhaleDirectory =
+        Path.Combine(AppContext.BaseDirectory, "widgets", "com.launcher.danmaku", "assets", "whale");
+
     private static MaskSheet? TryLoadSpriteSheet(int form)
     {
         (string fileName, int frameCount, double fps) = form switch
@@ -291,10 +294,7 @@ internal static class DanmakuWhaleAnimation
 
         try
         {
-            string? directory = Path.GetDirectoryName(typeof(DanmakuWhaleAnimation).Assembly.Location);
-            if (directory is null)
-                return null;
-            string file = Path.Combine(directory, "assets", "whale", fileName);
+            string file = Path.Combine(WhaleDirectory, fileName);
             if (!File.Exists(file))
                 return null;
 
@@ -346,17 +346,13 @@ internal static class DanmakuWhaleAnimation
 
         try
         {
-            string? directory = Path.GetDirectoryName(typeof(DanmakuWhaleAnimation).Assembly.Location);
-            if (directory is null)
-                return null;
-            string path = Path.Combine(directory, "assets", "whale");
-            if (!Directory.Exists(path))
+            if (!Directory.Exists(WhaleDirectory))
                 return null;
 
             var frames = new byte[FrameTotal][];
             for (int index = 0; index < FrameTotal; index++)
             {
-                string file = Path.Combine(path, $"whale_{index + 1:000}.png");
+                string file = Path.Combine(WhaleDirectory, $"whale_{index + 1:000}.png");
                 if (!File.Exists(file))
                     return null;
                 byte[]? alpha = ReadAlpha(file, PixelSize, PixelSize);
