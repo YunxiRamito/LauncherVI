@@ -287,7 +287,7 @@ public sealed partial class MainWindow
                     StartProtocolRequest(request);
                 }
 #if DEBUG
-                else if (MultiplayerPageEnabled && Environment.GetEnvironmentVariable("LAUNCHER_VI_MP_PREVIEW") == "1")
+                else if (Environment.GetEnvironmentVariable("LAUNCHER_VI_MP_PREVIEW") == "1")
                     _ = _modules.Core.RunAsync("multiplayer.preview", () => NavigateToAsync(ShellPage.Multiplayer));
 #endif
                 else if (!MainInteractionBlocked && !_hasProtocolActivation)

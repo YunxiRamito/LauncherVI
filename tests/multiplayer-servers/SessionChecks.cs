@@ -84,6 +84,16 @@ internal static class SessionChecks
             await lifetime.Latest;
             check(page.Labels().Action == "join" && page.ClientRepository == repo && page.PrimaryLabel == "join" &&
                 page.PrimaryEnabled, "The server repo overrides the single-player selection");
+            network.ManualOffline = true;
+            check(page.PrimaryLabel == "serverOffline" && !page.PrimaryEnabled &&
+                page.Presence(page.Target.Listing) is { State: "offline", Count: null },
+                "Manual offline suppresses stale player counts and disables the public join button");
+            foreach (var maintenance in new[] { "maintenance", "scheduled", "paused" })
+                check(page.Presence(listing with { State = maintenance }) is { Busy: true, Count: null },
+                    "Manual offline preserves known maintenance: " + maintenance);
+            network.ManualOffline = false;
+            check(page.PrimaryEnabled && page.PrimaryLabel == "join" && page.Presence(page.Target.Listing).State == "online",
+                "Leaving manual offline restores the active server state");
 
             async Task ShowAsync(MultiplayerListing item)
             {

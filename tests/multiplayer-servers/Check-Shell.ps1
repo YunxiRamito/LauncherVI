@@ -13,17 +13,28 @@ if (($ids -join ',') -cne 'NavHome,NavMultiplayer,NavLaunch,NavWorkshop,NavSetti
     throw "Unexpected navigation order: $ids"
 }
 $visible = $links.Where({ $_.GetAttribute('Visibility') -ne 'Collapsed' })
-if (($visible.'AutomationProperties.AutomationId' -join ',') -cne 'NavHome,NavLaunch,NavWorkshop,NavSettings') {
-    throw 'Only the four public navigation links should be visible'
+if ($visible.Count -ne 5) {
+    throw 'All five navigation links must be visible without a preview switch'
 }
 $shell = Get-Content -Raw -LiteralPath "$root/src/MainWindow/MainWindow.Shell.cs"
 $palette = Get-Content -Raw -LiteralPath "$root/src/MainWindow/MainWindow.CommandPaletteSources.cs"
-if ($shell -notmatch 'MultiplayerPageEnabled => NavMultiplayer.Visibility == Visibility.Visible' -or
-    $shell -notmatch '_links = MultiplayerPageEnabled\s*\?\s*\[NavHome, NavLaunch, NavWorkshop, NavSettings, NavMultiplayer\]\s*:\s*\[NavHome, NavLaunch, NavWorkshop, NavSettings\]' -or
-    $palette -notmatch 'if \(MultiplayerPageEnabled\)\s*Shortcut\("shellMultiplayer"' -or
-    $shell -notmatch 'NavigateToAsync\(ShellPage page[^\{]+\{\s*if \(page == ShellPage.Multiplayer && !MultiplayerPageEnabled\) return;' -or
-    $shell -notmatch 'SelectPageMark\(ShellPage page\)\s*\{\s*if \(page == ShellPage.Multiplayer && !MultiplayerPageEnabled\) return;') {
-    throw 'The disabled page must not register Ctrl+5, appear in commands or activate'
+$shortcuts = Get-Content -Raw -LiteralPath "$root/src/MainWindow/MainWindow.Shortcuts.cs"
+$window = Get-Content -Raw -LiteralPath "$root/src/MainWindow/MainWindow.xaml.cs"
+if (($shell + $palette + $window) -match 'MultiplayerPageEnabled|LAUNCHER_VI_MP_PREVIEW' -or
+    $shell -notmatch 'enum ShellPage \{ Home, Launch, Workshop, Settings, Multiplayer \}' -or
+    $shell -notmatch '_links = \[NavHome, NavLaunch, NavWorkshop, NavSettings, NavMultiplayer\]' -or
+    $shell -notmatch 'VirtualKey\.Number1 \+ i\),\s*Modifiers = VirtualKeyModifiers\.Control' -or
+    $shell -notmatch 'button\.KeyboardAccelerators\.Add\(shortcut\)' -or
+    $palette -notmatch 'Shortcut\("shellMultiplayer", page \+ "  Ctrl\+5", \(\) => NavigateToAsync\(ShellPage\.Multiplayer\)\)') {
+    throw 'Online mode must have a public command and Ctrl+5 without remapping Ctrl+1 through Ctrl+4'
+}
+if ($shell -notmatch 'if \(move\) RememberShellPage\(page\)' -or
+    $shell -notmatch 'if \(page == ShellPage.Multiplayer\) OpenLobby\(\)' -or
+    $shell -notmatch 'if \(move && _visiblePage == ShellPage.Multiplayer\) CloseLobby\(\)' -or
+    $shortcuts -notmatch 'VirtualKey\.Escape && !MainOverlayOpen && _visiblePage == ShellPage\.Multiplayer && ShellOwnsShortcut\(\)\)\s*\{\s*ReturnToPreviousPage\(\)' -or
+    $window -notmatch 'ServerPickerPanel.Dismissed \+= OnServerDismissed' -or
+    $window -notmatch 'E5Server.Focus\(FocusState.Programmatic\)') {
+    throw 'The lobby must restore the previous tab, release its session and restore picker focus'
 }
 $pane = $windows.SelectSingleNode("//*[@x:Name='ScaledContent']/*[@x:Name='MultiplayerPane']", $names)
 if ($pane.GetAttribute('Visibility') -ne 'Collapsed') { throw 'Multiplayer should be hidden on startup' }
@@ -82,7 +93,7 @@ if (($strings['zh-CN']['shellMultiplayer'], $strings['zh-CN']['shellLaunch'], $s
 $commands = Get-Content -Raw -LiteralPath "$root/src/MainWindow/MainWindow.MultiplayerCommands.cs"
 if ($commands -match 'RepositoryPickerPanel\.Show|OpenLobbyRepository') { throw 'Server clients must not prompt for a repository' }
 foreach ($lang in 'zh-CN','zh-Hant','en','ja') {
-    foreach ($key in 'shellWorkshop','shellLaunch','mpgame','mpswitch','mpjoin','mpserverOffline','mpmaintenance','mpsignIn') {
+    foreach ($key in 'shellWorkshop','shellLaunch','mpgame','mpswitch','mpjoin','mpserverOffline','mpmaintenance','mpsignIn','mpticketUnavailable') {
         if ([string]::IsNullOrWhiteSpace($strings[$lang][$key])) { throw "Missing $lang label $key" }
     }
 }
@@ -96,4 +107,4 @@ foreach ($lang in 'zh-CN','zh-Hant','en','ja') {
         if ([string]::IsNullOrWhiteSpace($strings[$lang][$key])) { throw "Missing $lang label $key" }
     }
 }
-"Multiplayer shell passed. Four public tabs, multiplayer disabled, five preview commands, $($keys.Count) keys in four languages."
+"Multiplayer shell passed. Five public tabs, Ctrl+5, palette, back navigation, five lobby commands, $($keys.Count) keys in four languages."

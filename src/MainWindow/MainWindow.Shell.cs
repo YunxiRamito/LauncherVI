@@ -64,20 +64,13 @@ public sealed partial class MainWindow
     private Image? _outgoingPage;
     private readonly PageFrameCapture _pageCapture = new();
     private Button[] _links = [];
-    // Restore the page by making its XAML link visible. Ctrl+1..4 keep their stable IDs.
-    private bool MultiplayerPageEnabled => NavMultiplayer.Visibility == Visibility.Visible;
     private bool ShellMotion => AnimateHome && !_highContrast && !_startupHomePending
         && !_hiddenInTray && !_themeSurfaceSuspended && Root.IsLoaded;
 
     private void InitializeShell()
     {
-#if DEBUG
-        if (Environment.GetEnvironmentVariable("LAUNCHER_VI_MP_PREVIEW") == "1")
-            NavMultiplayer.Visibility = Visibility.Visible;
-#endif
-        _links = MultiplayerPageEnabled
-            ? [NavHome, NavLaunch, NavWorkshop, NavSettings, NavMultiplayer]
-            : [NavHome, NavLaunch, NavWorkshop, NavSettings];
+        // Keep Ctrl+1..4 stable even though Online appears next to Home.
+        _links = [NavHome, NavLaunch, NavWorkshop, NavSettings, NavMultiplayer];
         for (int i = 0; i < _links.Length; i++)
         {
             var button = _links[i];
@@ -132,7 +125,8 @@ public sealed partial class MainWindow
         {
             if (args.WindowActivationState == WindowActivationState.Deactivated) HideFramePreview();
         };
-        if (MultiplayerPageEnabled) _modules.GameLaunch.OnClose("lobby", CloseLobby);
+        ObserveLobbyNetwork();
+        _modules.GameLaunch.OnClose("lobby", CloseLobby);
         _modules.Core.OnClose("Shell", () =>
         {
             ++_navigationGeneration;
@@ -451,7 +445,6 @@ public sealed partial class MainWindow
 
     private void SelectPageMark(ShellPage page)
     {
-        if (page == ShellPage.Multiplayer && !MultiplayerPageEnabled) return;
         bool move = page != _visiblePage;
         if (move) RememberShellPage(page);
         if (move && _visiblePage == ShellPage.Multiplayer) CloseLobby();
@@ -517,7 +510,6 @@ public sealed partial class MainWindow
 
     private async Task NavigateToAsync(ShellPage page, ScoutSection? section = null)
     {
-        if (page == ShellPage.Multiplayer && !MultiplayerPageEnabled) return;
         if (_closed || RequiredUpdateBlocking || _startupHomePending || _themePlaybackHidesCaption || _launchLoadingScreenOpen
             || _customRepositoryDialogOpen || PreferencesPane.HasOpenTransientPopup) return;
         int ticket = ++_navigationGeneration;

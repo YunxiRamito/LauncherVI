@@ -48,6 +48,33 @@ public sealed partial class MainWindow
         else PaintMultiplayer();
     }
 
+    private void ObserveLobbyNetwork()
+    {
+        var dispatcher = DispatcherQueue;
+        var session = _network.NetworkToken;
+        _network.Subscribe(_modules.GameLaunch, () => dispatcher.TryEnqueue(() =>
+            _modules.GameLaunch.TryRun("lobby.network", RefreshLobby)));
+
+        void RefreshLobby()
+        {
+            var current = _network.NetworkToken;
+            if (current == session) return;
+            session = current;
+            if (!MpVisible) return;
+            if (_network.ManualOffline)
+            {
+                if (ServerPickerPanel.IsOpen) ServerPickerPanel.Dismiss();
+                StopLobbyVideo();
+                PaintMultiplayer();
+                return;
+            }
+            // A new connection needs a fresh directory and client inspection.
+            // An operation still exiting the old page will reopen it on completion.
+            CloseLobby();
+            OpenLobby();
+        }
+    }
+
     private void CloseLobby()
     {
         if (ServerPickerPanel.IsOpen) ServerPickerPanel.Dismiss();
@@ -127,7 +154,7 @@ public sealed partial class MainWindow
         LobbyAvatar.ProfilePicture = GreetingAvatar.ProfilePicture;
         LobbyAvatar.DisplayName = GreetingAvatar.DisplayName;
         LobbyAvatar.Initials = GreetingAvatar.Initials;
-        var presence = MultiplayerPresence.From(listing);
+        var presence = _multiplayer.Presence(listing);
         LobbyOnlineDot.Visibility = presence.Count is not null ? Visibility.Visible : Visibility.Collapsed;
         LobbyBusyDot.Visibility = presence.Busy ? Visibility.Visible : Visibility.Collapsed;
         LobbyAwayDot.Visibility = !presence.Busy && presence.Count is null ? Visibility.Visible : Visibility.Collapsed;

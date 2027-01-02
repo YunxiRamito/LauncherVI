@@ -64,6 +64,12 @@ Check(ordered.ResolveRepository(_ => true, "skuza-oss/vodka") == "recompdev/tequ
     ordered.ResolveRepository(_ => false, "TrustNo1/Darner") == "recompdev/tequila",
     "Use canonical server order for both installed and missing clients");
 var direct = new MultiplayerServer("Local", "sample.invalid:30120", false);
+static bool RequiresTicket(MultiplayerServer server) =>
+    new MultiplayerLaunch(server, default, "unused", 214, () => true,
+        _ => throw new InvalidOperationException("No grants during browsing"), () => Task.CompletedTask).RequiresTicketTransport;
+Check(!RequiresTicket(direct) && RequiresTicket(official) && RequiresTicket(official with { Listing = null }) &&
+    RequiresTicket((listing with { Access = "whitelist" }).Server("en") with { IsOfficial = false }),
+    "Public navigation cannot turn a directory entry or an official server into an address-only connection");
 Check(direct.ResolveRepository(_ => true, "TrustNo1/Darner") == "TrustNo1/Darner" &&
     direct.ResolveRepository(repo => repo == "recompdev/tequila", "unknown/fork") == "recompdev/tequila",
     "Only legacy direct addresses may prefer an installed local selection");

@@ -498,7 +498,7 @@
                     <StackPanel x:Name="ShellLinks" Orientation="Horizontal" Margin="0,8" MaxHeight="40" Spacing="4"
                                 XYFocusKeyboardNavigation="Enabled">
                         <Button x:Name="NavHome" Style="{StaticResource ShellLink}" Content="首页" Click="ShellLink_Click" AutomationProperties.AutomationId="NavHome"/>
-                        <Button x:Name="NavMultiplayer" Visibility="Collapsed" Style="{StaticResource ShellLink}" Content="线上模式" Click="ShellLink_Click" AutomationProperties.AutomationId="NavMultiplayer"/>
+                        <Button x:Name="NavMultiplayer" Style="{StaticResource ShellLink}" Content="线上模式" Click="ShellLink_Click" AutomationProperties.AutomationId="NavMultiplayer"/>
                         <Button x:Name="NavLaunch" Style="{StaticResource ShellLink}" Content="数据" Click="ShellLink_Click" AutomationProperties.AutomationId="NavLaunch"/>
                         <Button x:Name="NavWorkshop" Style="{StaticResource ShellLink}" Content="工坊" Click="ShellLink_Click" AutomationProperties.AutomationId="NavWorkshop"/>
                         <Button x:Name="NavSettings" Style="{StaticResource ShellLink}" Content="设置" Click="ShellLink_Click" AutomationProperties.AutomationId="NavSettings"/>

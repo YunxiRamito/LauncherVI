@@ -100,10 +100,10 @@ python -B -X utf8 tests/mcp-server/evidence_stdio.py $launcher $tmp
 **Ursa 赛前检查。** `schemaVersion: 1` 的服务器条目可增加 `"ursaFairPlay": true`。只有 `id` 为 `ursa` 或 `requiredPacks` 包含 `community.ursa` 的服务器生效。缺省、非布尔值、`false` 和手动添加的地址都沿用原行为。目录发布由服务端另行配置。
 
 - 在原有版本和资源检查通过后，GameLaunch 检查当前游戏 `mods` 与 `plugins` 顶层，合计最多 4096 个目录项。只允许 `mods` 下通过原有校验的 `sixm.dll`、`sixm_host.dll` 和 `UrsaBootstrap.dll`。其他启用的 DLL、ASI 会提示先停用再重试；`.disabled` 和配置文件不参与判断。目录不可读或超过上限时停止，沿用文件异常提示。
-- 用 `dotnet run --project tests/multiplayer-environment` 检查合成目录、取消和旧组件提示优先级。用 `tests/multiplayer-servers` 检查目录开关、重试、获取连接前后各一次复查。手动验收需使用已开放联机的构建（2.0.1 正式版隐藏入口）。在测试服配置开关，选择该服，检查额外模组提示。停用后点击主按钮仅复查，再次点击才加入。另测非 Ursa 服务器与单机。
+- 用 `dotnet run --project tests/multiplayer-environment` 检查合成目录、取消和旧组件提示优先级。用 `tests/multiplayer-servers` 检查目录开关、重试、获取连接前后各一次复查。本版开放线上模式入口，保持原有 Ctrl+1 至 Ctrl+4，Ctrl+5 打开线上模式。在测试服配置开关，选择该服，检查额外模组提示。停用后点击主按钮仅复查，下一次点击仍须通过准入和递票检查。另测非 Ursa 服务器与单机。
 - 仅判断本次启动前的文件状态，不读取附加模组内容、不回传文件清单、不执行处罚。额外组件可能是正常工具。这里不验证运行中行为，也不作为服务端可信凭据。
 
-自包含 Debug x64 构建后，用工作区运行器执行 `tests/multiplayer-servers/Check-Window.ps1`，默认验证四个公开入口。加 `-MultiplayerEnabled` 以隔离目录和合成服务资料检查 E5 宽窄布局、公告、详情、选服浮层、在线和维护及离线显示、顶部刷新与搜索、指定客户端下载确认与取消、返回与重新进入。可加 `-Capture` 将截图写入本次受管临时目录。独立媒体组件可用 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -MultiplayerMediaOnly` 离屏验证。用例用合成 PNG 检查解码、宽窄布局、切换、取消和释放，不联网、不播放音视频。视频解码与真实进服需单独验收。
+自包含 Release x64 构建后，用工作区运行器执行 `tests/multiplayer-servers/Check-Window.ps1`，默认验证五个公开入口及普通玩家进入线上模式。使用 `-AppDirectory` 可指定隔离构建的应用目录。自包含 Debug x64 构建加 `-Fixture` 以隔离目录和合成服务资料检查 E5 宽窄布局、公告、详情、选服浮层、在线和维护及离线显示、顶部刷新与搜索、指定客户端下载确认与取消、返回与重新进入。可加 `-Capture` 将截图写入本次受管临时目录。独立媒体组件可用 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -MultiplayerMediaOnly` 离屏验证。用例用合成 PNG 检查解码、宽窄布局、切换、取消和释放，不联网、不播放音视频。视频解码与真实进服需单独验收。
 
 修改工坊模组包时，运行 `dotnet run --project tests/workshop-store -- --packs` 和 `dotnet run --project tests/workshop-store -- --mod-menu`。前者用合成 ZIP 验证核心 DLL、数据扩展、启停、菜单读写、补缺、升级、回滚和卸载。DLL 仅含测试文本，不会加载。在工作区运行器中另执行 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -ModPackMenuOnly`，检查离屏 Mod 管理页是否保留组件管理按钮，并能通过「更多 → 菜单」打开设置、取消且不改文件。
 
@@ -238,8 +238,9 @@ pwsh -NoProfile -File tools/Test-InstalledRuntime.ps1 -Configuration Release
 ```
 
 1. 发布自包含的 x64 应用，校验修复清单中的文件和摘要。分别用客户端与打包脚本读取 .NET、WinUI、Windows SDK 版本，再与[已发布客户端基线](../../tests/shared-updater/Program.cs)比对。升级运行时须同时评估旧客户端的安装包迁移方案。
-2. 复用安装器的打包函数生成完整的应用 ZIP，检查必需资源、字体与许可文件。逐项对比路径、长度和 SHA-256，拒绝运行时文件、重复项、缺失或多余的文件。
-3. 使用一次性测试密钥、隔离目录和无界面探针，依次模拟启动失败回滚、重试成功和备份回收。检查应用文件、保留的用户文件和运行时。脚本会打印输出位置，不需要正式签名密钥或线上更新源。该检查不覆盖安装器交互、真实桌面启动或历史版本实机升级。
+2. [分离调试符号](../../tools/Export-LauncherSymbols.ps1)时检查每个 Portable PDB 与 DLL 的 CodeView 标识，私有目录的 `index.json` 记录两者摘要。正式出包时单独保留 `.preview/private-symbols/` 下对应的构建，供离线定位源码行号。禁止把符号作为公开附件。
+3. 复用安装器的打包函数生成完整应用 ZIP，由 .NET 8 规范化顺序、时间与压缩，再逐项对比路径、长度和 SHA-256。四个业务程序集、字体与许可文件必须齐全。遇到调试符号、运行时文件、重复项、错漏文件或仍被旧文件清理清单引用的路径时停止打包。
+4. 使用一次性测试密钥、隔离目录和无界面探针，依次模拟启动失败回滚、重试成功和备份回收。检查应用文件、保留的用户文件和运行时。脚本会打印输出位置，不需要正式签名密钥或线上更新源。该检查不覆盖安装器交互、真实桌面启动或历史版本实机升级。
 
 **WinUI 基线的来源**　Windows 的 [GetFileVersionInfo](https://learn.microsoft.com/windows/win32/api/winver/nf-winver-getfileversioninfow) 会合并语言资源中的字符串。2.0.0、2.0.0.1 和 2.0.0.2 三份完整发行包的 WinUI 主文件和 86 个语言文件逐项相同。美式英语显示 `3.1.8.2607`，其余 85 份资源显示 `3.1.8.2503`。固定版本字段均为 `3.1.8.0`，不能用它判断补丁是否相同。
 
