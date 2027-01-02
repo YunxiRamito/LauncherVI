@@ -9,7 +9,7 @@ namespace LauncherVI;
 
 /// <summary>
 /// Low-overhead hardware spec and gameplay telemetry collector.
-/// Zero DLL injection, zero network/disk I/O while the game is running.
+/// No injection or network traffic while playing. Darner uses a bounded read of its native frame log.
 /// All telemetry is packaged and uploaded asynchronously only after the game exits.
 /// </summary>
 internal static partial class LauncherBenchmarkCollector
@@ -96,7 +96,9 @@ internal static partial class LauncherBenchmarkCollector
             using IBenchmarkFrameSampler? frameSampler = isConsented() ? TryStartFrameSampler(pid, activityGate, fpsFallback) : null;
             using ProcessVramSampler? vramSampler = isConsented() ? ProcessVramSampler.TryCreate(pid) : null;
 
-            // Low-frequency poll while game is running: zero network/disk I/O.
+            using var darner = fpsFallback.Darner;
+            // Keep file access away from the launcher's dispatcher.
+            if (darner != null) await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
             while (!ct.IsCancellationRequested)
             {
                 if (!isConsented()) return;
@@ -112,6 +114,10 @@ internal static partial class LauncherBenchmarkCollector
 
                 if (exited)
                     break;
+
+                if (darner != null && activityGate != null)
+                    darner.Poll(launchEnv?.GetValueOrDefault("DARNER_HOME"), startedAt, DateTimeOffset.UtcNow,
+                        activityGate.IsActive, activityGate.Foreground.Read(), ct);
 
                 try
                 {
@@ -136,7 +142,7 @@ internal static partial class LauncherBenchmarkCollector
                             resolution = res;
                             displayMode = mode;
                         }
-                        string winTitle = ReadWindowTitle(hwnd);
+                        string winTitle = darner == null ? ReadWindowTitle(hwnd) : string.Empty;
                         if (winTitle.Length > 0)
                             fpsFallback.ObserveText(winTitle);
                     }
@@ -261,8 +267,11 @@ internal static partial class LauncherBenchmarkCollector
             {
                 fallbackStats = null;
             }
-            if (!frameStats.HasValue)
+            if (!frameStats.HasValue || (darner != null && DarnerFrameLog.PreferNative(frameStats, fallbackStats)))
+            {
                 frameStats = fallbackStats;
+                telemetryMode = "basic";
+            }
 
             HardwareTelemetryPayload hw = GetHardwareSpec();
             double? peakRamGb = peakWorkingSetBytes > 0
@@ -336,6 +345,8 @@ internal static partial class LauncherBenchmarkCollector
                 frameGenType = "none";
                 frameGenMultiplier = null;
             }
+            // Darner can report generated frames without naming a vendor or multiplier.
+            if (darner?.Generated == true) frameGenDetected = true;
 
             // 区分原始帧率与插帧后帧率：
             // - Lossless Scaling / 游戏自报原生帧率（basic 模式）：采到的本来就是原始帧率。
@@ -347,7 +358,7 @@ internal static partial class LauncherBenchmarkCollector
             double? rawLow01Fps = frameStats?.Low01Fps;
             double? presentedAvgFps = null;
             ScoutFpsSegments segments = frameStats?.Segments ?? default;
-            if (frameStats.HasValue && telemetryMode == "etw" && frameGenType is "dlss" or "fsr")
+            if (frameStats.HasValue && telemetryMode == "etw" && (frameGenType is "dlss" or "fsr" || darner?.Generated == true))
             {
                 presentedAvgFps = frameStats.Value.AvgFps;
                 if (fallbackStats.HasValue && fallbackStats.Value.AvgFps > 0)
@@ -455,7 +466,8 @@ internal static partial class LauncherBenchmarkCollector
                 TelemetryMode = telemetryMode,
             };
             LauncherLog.Write("telemetry",
-                $"星探结算：mode={telemetryMode} dur={durationSec}s active={activeGameplaySec}s " +
+                $"星探结算：mode={telemetryMode} capture={capture.Status} reason={capture.Reason ?? "none"} " +
+                $"source={(darner == null ? "default" : "darner-native")} dur={durationSec}s active={activeGameplaySec}s " +
                 $"rawFps={rawAvgFps} presentedFps={presentedAvgFps} low1={rawLow1Fps} stutter={frameStats?.StutterPct}% " +
                 $"res={resolution} render={renderResolution} win={displayMode} hdr={hdrEnabled} rt={rayTracing} up={upscaler} preset={graphicsPreset} " +
                 $"profile={consoleProfile} fg={frameGenType}({frameGenMultiplier}) cap={fpsCap}(capped={fpsCapped}) " +

@@ -9,7 +9,7 @@ internal static class GameProcessHandoff
 {
     internal static async Task<StartedGame?> StartAsync(LaunchSessions.Attempt attempt, Func<Process> start,
         Func<Process, CancellationToken, Task<Process?>>? observeChild, Func<Process, bool> abandoned,
-        CancellationToken token, TimeProvider clock, Func<bool>? current = null)
+        CancellationToken token, TimeProvider clock, Func<bool>? current = null, DarnerNative? darner = null)
     {
         token.ThrowIfCancellationRequested();
         if (current?.Invoke() == false || !attempt.IsVisible) throw new OperationCanceledException(token);
@@ -24,20 +24,29 @@ internal static class GameProcessHandoff
         }
 
         attempt.AttachWrapper(process);
-        var child = await observeChild(process, token);
-        try
+        while (true)
         {
-            token.ThrowIfCancellationRequested();
-            if (!attempt.IsVisible || !ReferenceEquals(attempt.Process, process) || abandoned(process))
-                throw new OperationCanceledException(token);
-            if (child is null) return null;
-            startedAt = clock.GetUtcNow();
-            attempt.AttachGame(child, child.Id);
-            return new StartedGame(child, startedAt);
-        }
-        finally
-        {
-            if (child is not null && !ReferenceEquals(attempt.Process, child)) child.Dispose();
+            var child = await observeChild(process, token);
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                if (!attempt.IsVisible || !ReferenceEquals(attempt.Process, process) || abandoned(process))
+                    throw new OperationCanceledException(token);
+                if (child is null) return null;
+                if (darner?.ReplacingWrapper == true)
+                {
+                    attempt.ReplaceWrapper(child);
+                    process = child;
+                    continue;
+                }
+                startedAt = darner is null ? clock.GetUtcNow() : new DateTimeOffset(child.StartTime.ToUniversalTime());
+                attempt.AttachGame(child, child.Id, keepWrapperOutput: darner is not null);
+                return new StartedGame(child, startedAt);
+            }
+            finally
+            {
+                if (child is not null && !ReferenceEquals(attempt.Process, child)) child.Dispose();
+            }
         }
     }
 }

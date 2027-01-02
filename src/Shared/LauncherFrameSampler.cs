@@ -165,7 +165,7 @@ internal sealed class ProcessOwnershipProbe(int rootPid, long rootStartTicks)
             !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
     }
 
-    private static Dictionary<int, int>? ReadProcessParents()
+    internal static Dictionary<int, int>? ReadProcessParents()
     {
         IntPtr snapshot = CreateToolhelp32Snapshot(0x00000002, 0);
         if (snapshot == IntPtr.Zero || snapshot == new IntPtr(-1))
@@ -240,7 +240,7 @@ internal sealed class ProcessOwnershipProbe(int rootPid, long rootStartTicks)
 /// 1) <see cref="EtwDxgiFrameSampler"/>: native Win32 ETW real-time session subscribing to Microsoft-Windows-DXGI
 ///    Present events (same mechanism as Intel PresentMon; works when launcher runs elevated without injecting any DLL).
 /// 2) <see cref="FallbackFpsCollector"/>: zero-privilege fallback parsing FPS / frame-time from port stdout lines and
-///    game window title bars.
+///    game window title bars, or the current Darner native run's frame reports.
 /// 3) <see cref="ProcessVramSampler"/>: zero-privilege native PDH counter reading per-process GPU Dedicated Usage.
 /// </summary>
 internal sealed class EtwDxgiFrameSampler : IBenchmarkFrameSampler
@@ -892,6 +892,11 @@ internal sealed partial class FallbackFpsCollector
         if (text.IndexOf('\x1b') >= 0)
             text = AnsiEscapeRegex().Replace(text, string.Empty);
 
+        // Darner's wrapper prints the play-log name before we see the game child.
+        if (text.StartsWith("log ", StringComparison.Ordinal) && text.Contains("darner-play-", StringComparison.Ordinal))
+            RememberDarnerLog(text);
+        if (Darner != null) return; // No wrapper, title-bar or generated FPS in the native sample.
+
         ObserveGraphicsHints(text);
         ObserveErrorHints(text);
 
@@ -912,7 +917,11 @@ internal sealed partial class FallbackFpsCollector
 
         ObserveInWorldMetrics(text);
         if (!hasFps) return;
+        RecordFps(now, fps);
+    }
 
+    private void RecordFps(long now, double fps)
+    {
         lock (_gate)
         {
             if (_lastRecordedTick != 0)

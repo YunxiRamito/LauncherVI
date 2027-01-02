@@ -11,6 +11,7 @@
     <Compile Include="../../src/Widgets/ScoutDatabase.cs" Link="ScoutDatabase.cs" />
     <Compile Include="../../src/Shared/ScoutSampleWindow.cs" Link="ScoutSampleWindow.cs" />
     <Compile Include="../../src/Shared/LauncherFrameSampler.cs" Link="LauncherFrameSampler.cs" />
+    <Compile Include="../../src/Shared/DarnerFrameLog.cs" Link="DarnerFrameLog.cs" />
     <Compile Include="../../src/Shared/LauncherTelemetryClient.cs" Link="LauncherTelemetryClient.cs" />
     <Compile Include="../mcp-server/LauncherLogShim.cs" Link="LauncherLogShim.cs" />
   </ItemGroup>
