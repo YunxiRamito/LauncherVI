@@ -653,6 +653,11 @@ if (args is ["--graphics-advice"])
                 (LauncherPortProfiles.IsBooleanKind(o.Kind) || o.Choices.Any(c => c.Value == item.Value)))), profile.Id + " values belong to local profile");
             Check(PortGraphicsAdvice.Parse("""{"estimate":null}"""u8.ToArray(), profile) == null, profile.Id + " missing estimates leave settings alone");
         }
+        var wing = LauncherPortProfiles.FindById("wingvin")!;
+        var display = PortGraphicsAdvice.Parse(advicePayload, wing)!.Values;
+        Check(display.Count == 3 && display["display.output"] == "1920x1080" &&
+            display["title.console"] == "series-s" && display["display.ray_tracing"] == "off",
+            "WingVIn maps explicit graphics choices without guessing an FSR backend");
         var vodka = LauncherPortProfiles.FindById("vodka")!;
         var recommended = PortGraphicsAdvice.Parse(advicePayload, vodka)!.Values;
         Check(recommended["resolution"] == "1920x1080" && recommended["console"] == "series-s" &&
