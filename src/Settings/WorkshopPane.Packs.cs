@@ -196,12 +196,13 @@ public sealed partial class WorkshopPane
                     await PackNoticeAsync(InstallationBlock(item) ?? block ?? CatalogReadOnlyMessage, Current);
                     return false;
                 }
+                var licenses = PackLicenses;
                 var result = await ApplyPackAsync(item, target, previous, choice, state, keepInstalled, online?.Token ?? default);
                 if (online is null && result is { Ok: true, Record: { } installed } &&
-                    UrsaActivation.ShouldActivate(item, installed, previous, choice.Repair) && Current())
+                    UrsaActivation.ShouldActivate(item, installed, previous, choice.Repair))
                 {
                     activationAttempted = true;
-                    await ActivatePackAsync(item, installed, state, login, Current, reportActivation);
+                    await ActivatePackAsync(item, installed, state, login, Current, reportActivation, licenses);
                 }
                 return result.Ok;
             }

@@ -1,5 +1,8 @@
 using System.Diagnostics;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using LauncherVI.Engine;
@@ -39,13 +42,17 @@ internal static class UrsaActivatorCli
         internal bool CacheSaved { get; init; }
     }
 
-    internal readonly record struct CliProcessResult(int ExitCode, string Output, string Error);
+    internal readonly record struct CliProcessResult(int ExitCode, string Output, string Error)
+    {
+        public override string ToString() => $"Ursa CLI exit {ExitCode}";
+    }
 
     internal delegate Task<CliProcessResult> ProcessRunner(string fileName, IEnumerable<string> arguments,
         TimeSpan timeout, string? workingDirectory, CancellationToken cancellation);
 
 
     private const int MaxOutputBytes = 16 * 1024;
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(30);
     private static readonly Regex RescuePattern = new(@"\AURSA-[A-Z0-9]{4}-[A-Z0-9]{4}\z",
         RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
@@ -93,18 +100,44 @@ internal static class UrsaActivatorCli
         if (!TryValidateTarget(activator, gameDirectory, out string executable, out string root))
             return new Result { Status = State.InvalidArguments, ErrorCode = "ERR_INVALID_GAME_DIR" };
 
-        CliProcessResult process;
+        DirectoryInfo? receiptDirectory = null;
         try
         {
-            if (runner is null)
+            using var file = runner is null ? File.Open(executable, FileMode.Open, FileAccess.Read, FileShare.Read) : null;
+            if (file is not null)
             {
-                using var file = File.Open(executable, FileMode.Open, FileAccess.Read, FileShare.Read);
                 var digest = await SHA256.HashDataAsync(file, cancellation).ConfigureAwait(false);
                 if (!SupportsSilent(Convert.ToHexString(digest))) return new Result { Status = State.Unsupported };
                 cancellation.ThrowIfCancellationRequested();
-                process = await RunProcessAsync(executable, arguments, root, cancellation).ConfigureAwait(false);
             }
-            else process = await runner(executable, arguments, CommandTimeout, root, cancellation).ConfigureAwait(false);
+
+            receiptDirectory = TryCreateReceiptDirectory();
+            string? receipt = receiptDirectory is null ? null : Path.Combine(receiptDirectory.FullName, "result.json");
+            if (receipt is not null) arguments = [.. arguments, "--out", receipt];
+            var process = runner is null
+                ? await RunProcessAsync(executable, arguments, root, cancellation).ConfigureAwait(false)
+                : await runner(executable, arguments, CommandTimeout, root, cancellation).ConfigureAwait(false);
+            cancellation.ThrowIfCancellationRequested();
+
+            string stdout = Encoding.UTF8.GetByteCount(process.Output) <= MaxOutputBytes ? process.Output : string.Empty;
+            string? response = receipt is not null && process.ExitCode >= 0
+                ? await ReadReceiptAsync(receipt, cancellation).ConfigureAwait(false) : null;
+            // Missing file means stdout-only. A present but invalid file must never
+            // be replaced with a second answer that could trigger a device claim.
+            Result? parsed = Parse(response ?? stdout, mode, process.ExitCode);
+            if (parsed is not null && response is not null && stdout.TrimStart().StartsWith('{'))
+            {
+                Result? other = Parse(stdout, mode, process.ExitCode);
+                if (other is null || parsed.Status != other.Status || parsed.RescueCode != other.RescueCode ||
+                    parsed.CacheSaved != other.CacheSaved) return new Result { Status = State.Failed };
+            }
+            return parsed ?? new Result
+            {
+                Status = process.ExitCode == 3 ? State.NetworkUnavailable :
+                    process.ExitCode == 4 ? State.BusinessRejected :
+                    process.ExitCode == 5 ? State.WriteFailed : State.Failed,
+                ErrorCode = process.ExitCode < 0 ? "ERR_NETWORK_UNREACHABLE" : null,
+            };
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { throw; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or
@@ -112,19 +145,75 @@ internal static class UrsaActivatorCli
         {
             return new Result { Status = State.Missing };
         }
-
-        // Output is treated as untrusted data. Never log or echo it, and reject
-        // oversized output before parsing so a broken helper cannot consume memory.
-        string output = process.Output.Length <= MaxOutputBytes ? process.Output : string.Empty;
-        Result? parsed = output.Length == 0 ? null : Parse(output, mode, process.ExitCode);
-        if (parsed is not null) return parsed;
-        return new Result
+        finally
         {
-            Status = process.ExitCode == 3 ? State.NetworkUnavailable :
-                process.ExitCode == 4 ? State.BusinessRejected :
-                process.ExitCode == 5 ? State.WriteFailed : State.Failed,
-            ErrorCode = process.ExitCode < 0 ? "ERR_NETWORK_UNREACHABLE" : null,
-        };
+            if (receiptDirectory is not null) RemoveReceiptDirectory(receiptDirectory);
+        }
+    }
+
+    // The vendor creates the file atomically, so allocate a fresh directory, not
+    // an existing file. Never fall back to writing device data in a shared folder.
+    private static DirectoryInfo? TryCreateReceiptDirectory()
+    {
+        try
+        {
+            string temp = Path.GetTempPath();
+            if (!OperatingSystem.IsWindows()) return Directory.CreateTempSubdirectory("vi-ursa-");
+            if (Path.GetPathRoot(temp) is not { Length: 3 } drive ||
+                LauncherPaths.HasReparsePoint(drive, temp) ||
+                new DriveInfo(drive).DriveFormat is not ("NTFS" or "ReFS")) return null;
+            using var identity = WindowsIdentity.GetCurrent();
+            if (identity.User is not { } user) return null;
+            var security = new DirectorySecurity();
+            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            security.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None, AccessControlType.Allow));
+            var directory = new DirectoryInfo(Path.Combine(temp, "vi-ursa-" + Guid.NewGuid().ToString("N")));
+            directory.Create(security);
+            return directory;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+            System.Security.SecurityException or System.ComponentModel.Win32Exception) { return null; }
+    }
+
+    private static async Task<string?> ReadReceiptAsync(string path, CancellationToken cancellation)
+    {
+        if (LauncherPaths.HasReparsePoint(Path.GetPathRoot(path)!, Path.GetDirectoryName(path)!)) return string.Empty;
+        try
+        {
+            if ((File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Directory | FileAttributes.Device)) != 0)
+                return string.Empty;
+        }
+        catch (FileNotFoundException) { return null; }
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None, 4096, FileOptions.DeleteOnClose);
+        if (file.Length is 0 or > MaxOutputBytes) return string.Empty;
+        return await ReadOutputAsync(file, cancellation).ConfigureAwait(false);
+    }
+
+    private static void RemoveReceiptDirectory(DirectoryInfo directory)
+    {
+        try
+        {
+            if (LauncherPaths.HasReparsePoint(Path.GetPathRoot(directory.FullName)!, directory.FullName)) return;
+            // Also remove a partial atomic write left by a cancelled helper. Never recurse.
+            foreach (var item in directory.EnumerateFiles()) item.Delete();
+            directory.Delete();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+    }
+
+    private static async Task<string> ReadOutputAsync(Stream stream, CancellationToken cancellation)
+    {
+        var bytes = new byte[MaxOutputBytes + 1];
+        int count = await stream.ReadAtLeastAsync(bytes, bytes.Length, false, cancellation).ConfigureAwait(false);
+        if (count > MaxOutputBytes)
+        {
+            await stream.CopyToAsync(Stream.Null, cancellation).ConfigureAwait(false);
+            return string.Empty;
+        }
+        try { return StrictUtf8.GetString(bytes, 0, count).TrimStart('\uFEFF'); }
+        catch (DecoderFallbackException) { return string.Empty; }
     }
 
     private static Result? Parse(string output, string mode, int exitCode)
@@ -135,6 +224,9 @@ internal static class UrsaActivatorCli
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("ok", out var ok) ||
                 ok.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return null;
+            var fields = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var field in root.EnumerateObject())
+                if (!fields.Add(field.Name)) return null;
 
             if (root.TryGetProperty("mode", out var reported) &&
                 (reported.ValueKind != JsonValueKind.String || reported.GetString() != mode)) return null;
@@ -210,17 +302,25 @@ internal static class UrsaActivatorCli
         process.StandardInput.Close();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         timeout.CancelAfter(CommandTimeout);
-        Task<string> output = process.StandardOutput.ReadToEndAsync(timeout.Token);
-        Task<string> error = process.StandardError.ReadToEndAsync(timeout.Token);
+        Task<string> output = ReadOutputAsync(process.StandardOutput.BaseStream, timeout.Token);
+        Task error = process.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token);
         try
         {
             await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-            return new(process.ExitCode, await output.ConfigureAwait(false), await error.ConfigureAwait(false));
+            await Task.WhenAll(output, error).WaitAsync(timeout.Token).ConfigureAwait(false);
+            return new(process.ExitCode, await output.ConfigureAwait(false), string.Empty);
         }
         catch (OperationCanceledException)
         {
-            try { process.Kill(entireProcessTree: true); } catch (Exception ignored) when
-                (ignored is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+            try
+            {
+                if (!process.HasExited) process.Kill(entireProcessTree: true);
+                // Kill is asynchronous. Give the OS time to release the atomic
+                // response file before the caller removes its private directory.
+                await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            }
+            catch (Exception ignored) when (ignored is InvalidOperationException or
+                System.ComponentModel.Win32Exception or TimeoutException) { }
             if (cancellation.IsCancellationRequested) throw;
             return new(-1, string.Empty, string.Empty);
         }

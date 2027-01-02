@@ -8,6 +8,23 @@ internal static class UrsaActivation
     internal enum Outcome { Activated, Unsupported, Changed, Failed, WriteFailed, IssueFailed, InvalidFiles }
     internal readonly record struct Result(Outcome State, Issue.Status? IssueStatus = null);
 
+    // Only closed enums can cross this boundary. Never accept provider text, identifiers or arguments.
+    internal enum Origin { Core, Manual, Deployment }
+    internal enum Stage { Start, Busy, Cancelled, Status, DeviceCode, Issue, Activate, Restore, Verify, Complete }
+    internal sealed class Trace(Origin origin, Action<string> write)
+    {
+        internal void Report(Stage stage, Cli.State? cli = null, Issue.Status? issue = null, Outcome? outcome = null)
+        {
+            try
+            {
+                write($"Ursa activation source={origin} stage={stage}" +
+                    (cli.HasValue ? $" cli={cli}" : "") + (issue.HasValue ? $" issue={issue}" : "") +
+                    (outcome.HasValue ? $" outcome={outcome}" : ""));
+            }
+            catch (Exception) { /* A diagnostic sink cannot interrupt an activation. */ }
+        }
+    }
+
     internal static bool ShouldActivate(WorkshopItem item, WorkshopInstalledRecord installed,
         WorkshopInstalledRecord? previous, string[]? repaired)
     {
@@ -24,7 +41,7 @@ internal static class UrsaActivation
     // A status check is local. Only an explicit negative result can lead to issuance.
     internal static async Task<Result> RunVerifiedAsync(WorkshopInstalledRecord record, UrsaLicenseSession licenses,
         Func<bool> current, Func<bool> signedIn, Func<string, CancellationToken, Task<Issue.Result>> issue,
-        CancellationToken cancellation, Cli.ProcessRunner? runner = null)
+        CancellationToken cancellation, Cli.ProcessRunner? runner = null, Trace? trace = null)
     {
         bool Current()
         {
@@ -46,12 +63,14 @@ internal static class UrsaActivation
             if (syncCache)
             {
                 var sync = await Cli.CheckStatusAsync(executable, directory, cancellation, runner);
+                trace?.Report(Stage.Restore, sync.Status);
                 if (!Current() || licenses.BeginVerification(record, check) is not { } restored)
                     return new(Outcome.Changed);
                 if (sync.Status is not (Cli.State.Activated or Cli.State.CacheOnly)) return new(Outcome.WriteFailed);
                 check = restored;
             }
             var confirmed = await Cli.CheckStatusAsync(executable, directory, cancellation, runner, syncCache: false);
+            trace?.Report(Stage.Verify, confirmed.Status);
             if (!Current()) return new(Outcome.Changed);
             if (check.Length <= 0 || confirmed.Status is Cli.State.WriteFailed or Cli.State.CacheOnly)
                 return new(Outcome.WriteFailed);
@@ -60,6 +79,7 @@ internal static class UrsaActivation
         }
 
         var status = await Cli.CheckStatusAsync(executable, directory, cancellation, runner);
+        trace?.Report(Stage.Status, status.Status);
         if (!Current()) return new(Outcome.Changed);
         if (status.Status is Cli.State.Activated or Cli.State.CacheOnly)
         {
@@ -75,11 +95,13 @@ internal static class UrsaActivation
         if (!signedIn()) return new(Outcome.IssueFailed, Issue.Status.SignIn);
 
         var rescue = await Cli.PrintRescueCodeAsync(executable, directory, cancellation, runner);
+        trace?.Report(Stage.DeviceCode, rescue.Status);
         if (!Current() || !licenses.CanActivate(record, probe)) return new(Outcome.Changed);
         if (rescue.RescueCode is not { } code || !Issue.ValidCode(code)) return new(Outcome.Failed);
         if (!signedIn()) return new(Outcome.IssueFailed, Issue.Status.SignIn);
 
         var issued = await issue(code, cancellation);
+        trace?.Report(Stage.Issue, issue: issued.State);
         if (!Current()) return new(Outcome.Changed);
         if (!signedIn()) return new(Outcome.IssueFailed, Issue.Status.SignIn);
         if (issued.State is not (Issue.Status.Issued or Issue.Status.Recovered) || issued.ActivationToken is not { } token)
@@ -87,6 +109,7 @@ internal static class UrsaActivation
         if (licenses.BeginActivation(record, probe) is not { } activating) return new(Outcome.Changed);
 
         var activation = await Cli.ActivateAsync(executable, directory, token, cancellation, runner);
+        trace?.Report(Stage.Activate, activation.Status);
         if (!Current()) return new(Outcome.Changed);
         if (activation.Status == Cli.State.Activated) return await VerifyAsync(activating);
         if (activation.CacheSaved) return await VerifyAsync(activating, syncCache: true);
