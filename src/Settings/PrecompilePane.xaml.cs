@@ -332,7 +332,9 @@ public sealed partial class PrecompilePane : UserControl
         var record = (_repos.Current ?? _catalog)?.Find(repo);
         var contract = version.Length == 0 ? record?.LatestCompatible : record?.Versions.FirstOrDefault(
             item => string.Equals(item.Name, version, StringComparison.OrdinalIgnoreCase));
-        return LauncherVersionContract.RequiresPrecompileContract(contract, repo, contract?.Name ?? version);
+        string target = contract?.Name ?? version;
+        return LauncherDarnerLaunch.PreparesDuringRun(repo, target, contract) ||
+            LauncherVersionContract.RequiresPrecompileContract(contract, repo, target);
     }
 
     private void RefreshSkipRepo(bool saveFailed = false)
@@ -344,7 +346,7 @@ public sealed partial class PrecompilePane : UserControl
         bool required = applicable && RequiresPreparation(settings, repo);
         SkipRepoToggle.IsEnabled = applicable && !required && settings.Precompile.OnLaunch;
         _loading = true;
-        try { SkipRepoToggle.IsOn = settings.Precompile.SkipsOnLaunch(repo); }
+        try { SkipRepoToggle.IsOn = !required && settings.Precompile.SkipsOnLaunch(repo); }
         finally { _loading = false; }
         SkipRepoDetail.Text = !applicable
             ? _loc(repo.Length == 0 ? "precompileNoRepo" : "precompileLocalUnsupported")
@@ -394,6 +396,14 @@ public sealed partial class PrecompilePane : UserControl
         string displayName = record?.Title(_locale) ?? adapter?.Title ?? repo;
 
         bool contractSupported = contractVersion is { ShaderCache: { Supported: true, Precompile: not null } };
+        if (LauncherDarnerLaunch.PreparesDuringRun(repo, installed?.Version ?? contractVersion?.Name ??
+            settings.Ui.SelectedVersion, contractVersion))
+        {
+            SupportStatus.Style = (Style)Resources["PaneSuccessStyle"];
+            SupportStatus.Text = _loc("precompileDarnerOnLaunch");
+            RunButton.IsEnabled = false;
+            return;
+        }
         bool contractExplicitUnsupported = contractVersion is not null && !contractVersion.ShaderCache.Supported;
         var adapterSupport = adapter is not null
             ? LauncherPrecompile.Support(adapter)
@@ -526,7 +536,7 @@ public sealed partial class PrecompilePane : UserControl
         var adapter = _repos.AdapterFor(repo);
         var installed = ResolveInstalled(settings, repo, adapter);
         var contractVersion = ResolveContractVersion(settings, repo, installed, out _);
-        if (installed is null)
+        if (installed is null || LauncherDarnerLaunch.PreparesDuringRun(repo, installed.Version, contractVersion))
             return;
 
         var completion = new PrecompileCommit(_access, settings, installed);

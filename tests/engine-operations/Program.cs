@@ -1404,6 +1404,35 @@ async Task TestExtrasAsync()
     Check(!RepositoryExtras.ShouldSkipForGpu(dlssExtra, new Dictionary<string, string>(), Array.Empty<GpuAdapter>(), out _),
         "unknown GPU adapters do not skip extras");
 
+    Check(RepositoryExtras.HasDarnerSdkChoices("trustno1/Darner", "20270101_1")
+        && !RepositoryExtras.HasDarnerSdkChoices("TrustNo1/Darner", "20261230_1")
+        && !RepositoryExtras.HasDarnerSdkChoices("other/Darner", "20270101_1"),
+        "Darner SDK choices are confined to the verified repository and build");
+    var xessExtra = new RepositoryExtra { Id = "xess" };
+    var laptop = new[] { new GpuAdapter("Nvidia", "GeForce RTX 30", "Ampere", "RTX 3070 Laptop"),
+        new GpuAdapter("Intel", "", "", "UHD Graphics") };
+    bool?[] SdkTicks(IReadOnlyList<GpuAdapter> cards, string picture) =>
+        new[] { dlssExtra, fsrExtra, xessExtra }.Select(extra => RepositoryExtras.DarnerSdkDefault(
+            extra, PortIniDocument.Parse("[picture]\n" + picture), cards)).ToArray();
+    Check(SdkTicks(laptop, "").SequenceEqual([true, false, false])
+        && SdkTicks(amdOnly, "").SequenceEqual([false, true, false]),
+        "Darner offers all three SDKs, initially selecting the automatic upscaler only");
+    Check(SdkTicks(laptop, "frame_generation = 2x").SequenceEqual([true, true, false])
+        && SdkTicks(nvidiaOnly, "frame_generation = 2x").SequenceEqual([true, false, false]),
+        "Darner automatic frame generation uses FSR on RTX 30 and DLSS on RTX 40");
+    Check(SdkTicks(laptop, "upscaler = xess\nframe_generation = 2x\nframe_generator = fsr")
+            .SequenceEqual([false, true, true])
+        && SdkTicks(laptop, "upscaler = off\nframe_generator = xess").SequenceEqual([false, false, false])
+        && SdkTicks(amdOnly, "upscaler = fsr\nframe_generation = 2x\nframe_generator = xess")
+            .SequenceEqual([false, true, true]),
+        "explicit Darner upscaling and frame generation select independent, optional components");
+    Check(RepositoryExtras.DarnerSdkDefault(fsrExtra, null, laptop) is null
+        && RepositoryExtras.DarnerSdkDefault(new RepositoryExtra { Id = "xess", IsMod = true },
+            new PortIniDocument(), laptop) is null
+        && RepositoryExtras.DarnerSdkDefault(new RepositoryExtra { Id = "runtime" },
+            new PortIniDocument(), laptop) is null,
+        "other repositories, mods and unrelated Darner components keep their original policy");
+
     string readinessDir = Path.Combine(root, "extra-readiness");
     Directory.CreateDirectory(readinessDir);
     var readinessVersion = new RepositoryVersion { Name = "v1", Extras = [dlssExtra] };

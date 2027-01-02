@@ -56,7 +56,7 @@ internal static class RepositoryOptionDialog
 
     internal static StackPanel CreateLocalArgumentsEditor(LauncherText text, LauncherDialogTheme theme,
         IEnumerable<string> values, out TextBox arguments,
-        bool initialPassLaunchParams, out CheckBox passLaunchParams)
+        bool initialPassLaunchParams, out CheckBox passLaunchParams, string executable, out Action<string> setTarget)
     {
         arguments = new TextBox
         {
@@ -69,22 +69,29 @@ internal static class RepositoryOptionDialog
         };
         AutomationProperties.SetAutomationId(arguments, "CustomRepositoryArguments");
         AutomationProperties.SetName(arguments, text.Get("customRepositoryArguments"));
-        passLaunchParams = new CheckBox
-        {
-            Content = text.Get("customRepositoryPassParams"),
-            IsChecked = initialPassLaunchParams,
-        };
+        var pass = passLaunchParams = new CheckBox { IsChecked = initialPassLaunchParams };
         AutomationProperties.SetAutomationId(passLaunchParams, "CustomRepositoryPassLaunchParams");
-        AutomationProperties.SetName(passLaunchParams, text.Get("customRepositoryPassParams"));
+        var argumentHelp = LauncherDialog.Text(string.Empty, theme);
+        var passHelp = LauncherDialog.Text(string.Empty, theme);
+        setTarget = path =>
+        {
+            bool wing = LauncherLocalRepository.IsWingVIn(path);
+            argumentHelp.Text = text.Get(wing ? "wingVInArgumentsHelp" : "customRepositoryArgumentsHelp");
+            string label = text.Get(wing ? "wingVInPassParams" : "customRepositoryPassParams");
+            pass.Content = label;
+            AutomationProperties.SetName(pass, label);
+            passHelp.Text = text.Get(wing ? "wingVInPassParamsHelp" : "customRepositoryPassParamsHelp");
+        };
+        setTarget(executable);
         var panel = new StackPanel
         {
             Spacing = 6,
             Children =
             {
                 arguments,
-                LauncherDialog.Text(text.Get("customRepositoryArgumentsHelp"), theme),
+                argumentHelp,
                 passLaunchParams,
-                LauncherDialog.Text(text.Get("customRepositoryPassParamsHelp"), theme),
+                passHelp,
             },
         };
         LauncherCornerStyle.Sweep(panel);

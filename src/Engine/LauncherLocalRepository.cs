@@ -366,6 +366,9 @@ internal static class LauncherLocalRepository
         && File.Exists(Path.Combine(bin, "shader_tune_table.json"))
         && !LauncherLarpLaunch.IsPackage(path);
 
+    internal static bool IsWingVIn(string path) =>
+        string.Equals(Path.GetFileName(path), "WingVIn.exe", StringComparison.OrdinalIgnoreCase);
+
     internal static (string[] Arguments, Dictionary<string, string> Environment) BuildEffectiveLaunch(
         string path,
         IEnumerable<string> arguments,
@@ -380,6 +383,27 @@ internal static class LauncherLocalRepository
         if (finalArgs.Count == 0 && IsStandaloneLmb(path) && File.Exists(gameExe))
             finalArgs.AddRange(["run", gameExe, "--execute"]);
         var finalEnv = NormalizeEnvironment(environment);
+        if (IsWingVIn(path))
+        {
+            if (finalArgs.Count == 0)
+                finalArgs.AddRange(["run", "--game", gameDir]);
+            // WingVIn reads its own config.toml. Never send generic LARP switches or
+            // change other explicit commands such as "gui" and "shaders".
+            if (finalArgs[0] == "run" && passThrough is not null)
+            {
+                int split = finalArgs.IndexOf("--");
+                int index = split < 0 ? finalArgs.Count : split;
+                foreach (var (key, value) in passThrough.ExtraSets)
+                {
+                    if (string.IsNullOrWhiteSpace(key) || LaunchPlan.ArgumentValue(key, finalArgs) is not null)
+                        continue;
+                    finalArgs.Insert(index++, "--set");
+                    finalArgs.Insert(index++, $"{key}={value}");
+                }
+                finalArgs.InsertRange(index, ExpandArguments(passThrough.ExtraArgs, installDir, gameDir, gameExe));
+            }
+            return (finalArgs.ToArray(), finalEnv);
+        }
         if (passThrough is null)
             return (finalArgs.ToArray(), finalEnv);
 

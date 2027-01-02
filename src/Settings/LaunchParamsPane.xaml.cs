@@ -310,7 +310,7 @@ public sealed partial class LaunchParamsPane : UserControl
         var parameters = CurrentParams;
 
         PortLaunchProfile? matchedProfile = ResolveCurrentProfile();
-        RefreshPortProfileMode(matchedProfile, repo);
+        RefreshPortProfileMode(matchedProfile, CustomLaunch.ProfileRepo(settings.Ui));
 
         _loading = true;
         OverrideGameSettingsToggle.IsOn = parameters.OverrideGameSettings;
@@ -742,16 +742,11 @@ public sealed partial class LaunchParamsPane : UserControl
             string gameDir = _access.Current.GameDir;
             string gameExe = _directoryAccess.GameExePath();
             string gamePath = gameDir.Length > 0 ? gameDir : _loc("customRepositoryGamePathUnset");
-            var passThrough = settings.Ui.CustomRepositoryPassLaunchParams
-                ? LauncherLaunch.BuildLocalPassThrough(settings.Params)
-                : null;
-            var (launchArguments, launchEnv) = LauncherLocalRepository.BuildEffectiveLaunch(
-                path, settings.Ui.CustomRepositoryArguments, gameDir, gameExe,
-                settings.Ui.CustomRepositoryEnvironment, passThrough);
+            var preview = CustomLaunch.Preview(settings, gameExe);
             PreviewValue.Text = LauncherLocalRepository.IsExecutable(path)
                 ? string.Join(Environment.NewLine,
-                    new[] { $"{_loc("customRepositoryGamePath")}: {gamePath}", $"\"{path}\" {string.Join(' ', launchArguments.Select(Quote))}" }
-                        .Concat(launchEnv.Select(pair => $"{pair.Key}={pair.Value}")))
+                    new[] { $"{_loc("customRepositoryGamePath")}: {gamePath}", $"\"{path}\" {string.Join(' ', preview.Args.Select(Quote))}" }
+                        .Concat(preview.Env.Select(pair => $"{pair.Key}={pair.Value}")))
                 : _loc("customRepositoryMissing");
             PreviewStatus.Text = string.Empty;
             return;
@@ -900,7 +895,7 @@ public sealed partial class LaunchParamsPane : UserControl
             string executable = settings.Ui.CustomRepositoryExecutable;
             var editor = RepositoryOptionDialog.CreateLocalArgumentsEditor(_text, optionsTheme,
                 settings.Ui.CustomRepositoryArguments, out var arguments,
-                settings.Ui.CustomRepositoryPassLaunchParams, out var passLaunchParams);
+                settings.Ui.CustomRepositoryPassLaunchParams, out var passLaunchParams, executable, out _);
             var dialog = LauncherDialog.Create(root, optionsTheme, _loc("customRepositoryLocalMode"), editor,
                 primaryButtonText: _loc("customRepositoryUse"), closeButtonText: _loc("cancel"));
             if (await LauncherDialog.ShowSerializedAsync(dialog, "launch") == ContentDialogResult.Primary)

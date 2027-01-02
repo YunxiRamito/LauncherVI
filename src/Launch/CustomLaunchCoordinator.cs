@@ -54,7 +54,7 @@ internal sealed class CustomLaunchCoordinator(LaunchPreparation preparation, Mod
             catch (LaunchSupersededException) { return; }
             token.ThrowIfCancellationRequested();
             if (!Current()) return;
-            if (custom.IsLarp || custom.AutoLmb)
+            if (custom.IsLarp || custom.AutoLmb || custom.AutoWingVIn)
                 resolved = await preflight.ResolveNestedGameDirectoryAsync(token, current: Current);
             if (!Current()) return;
             token.ThrowIfCancellationRequested();

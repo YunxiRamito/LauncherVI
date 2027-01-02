@@ -10,14 +10,17 @@ public sealed partial class LaunchParamsPane
     // command line and user-defined switches can all contain private values.
     private IEnumerable<(TextBlock Label, FrameworkElement Target, TextBlock? Hint)> LaunchFields(bool specialized)
     {
+        bool localProfile = specialized && _access.Current.Ui.SelectedRepo == LauncherLocalRepository.Id;
+        bool extras = !localProfile || _access.Current.Ui.CustomRepositoryPassLaunchParams;
         if (specialized)
         {
-            yield return (ProfileRecommendText, ProfileRecommendButton, null);
+            if (!localProfile) yield return (ProfileRecommendText, ProfileRecommendButton, null);
             yield return (ProfileQuickText, ProfileQuickButton, null);
-            yield return (ProfileShareText, ProfileShareButton, null);
+            if (!localProfile) yield return (ProfileShareText, ProfileShareButton, null);
             yield return (ProfileReloadText, ProfileReloadButton, null);
             yield return (ProfileOpenDirText, ProfileOpenDirButton, null);
-            yield return (ProfileExtrasToggleTitle, ProfileExtrasToggleButton, ProfileExtrasToggleHint);
+            if (localProfile) yield return (RepositoryOptionsTitle, RepositoryOptionsCard, RepositoryOptionsHint);
+            if (extras) yield return (ProfileExtrasToggleTitle, ProfileExtrasToggleButton, ProfileExtrasToggleHint);
         }
         else
         {
@@ -36,8 +39,11 @@ public sealed partial class LaunchParamsPane
             yield return (SeriesSTitle, SeriesSToggle, SeriesSHint);
             yield return (SeriesSRetryHint, SeriesSRetryToggle, SeriesSTitle);
         }
-        yield return (ExtraSetsTitle, ExtraSetsTitle, ExtraSetsHint);
-        yield return (ExtraArgsTitle, ExtraArgsBox, ExtraArgsHint);
+        if (extras)
+        {
+            yield return (ExtraSetsTitle, ExtraSetsTitle, ExtraSetsHint);
+            yield return (ExtraArgsTitle, ExtraArgsBox, ExtraArgsHint);
+        }
         yield return (PreviewTitle, PreviewTitle, null);
     }
 

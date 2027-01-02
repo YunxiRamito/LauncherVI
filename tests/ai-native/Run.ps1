@@ -3,7 +3,7 @@ param(
     [switch]$IssueOnly, [switch]$EvidenceOnly, [switch]$PluginsOnly, [switch]$ModPackMenuOnly,
     [switch]$CloudSavesOnly, [switch]$RankingOnly, [switch]$UpdatesOnly,
     [switch]$ExtraGalleryOnly, [switch]$SessionsOnly, [switch]$TitleTasksOnly,
-    [switch]$SavePickerOnly, [switch]$VersionBadgesOnly,
+    [switch]$SavePickerOnly, [switch]$VersionBadgesOnly, [switch]$PortProfilesOnly,
     [switch]$SkinLayoutOnly, [switch]$MultiplayerMediaOnly, [switch]$ThemeCatalogOnly
 )
 $ErrorActionPreference = 'Stop'
@@ -33,7 +33,7 @@ $env:DOTNET_CLI_USE_MSBUILD_SERVER = '0'
 $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $tmp 'webview'
 # Work from tracked app sources and compiled resources. No user data, plugins,
 # publishing hooks, single instance, tray, protocol registration or updater.
-$files = git -C $root -c core.quotePath=false ls-files -- src Resources/compiled Resources/mod-config-profiles.json Resources/legacy-workshop-files.tsv Resources/prologue.save Resources/LauncherWordmark.svg LauncherVI.PluginApi Updates LauncherVI.csproj bootstrap/Runtime.props app.manifest assets/launcher-vi.ico 'tools/*.targets'
+$files = git -C $root -c core.quotePath=false ls-files -- src Resources/compiled Resources/mod-config-profiles.json Resources/legacy-workshop-files.tsv Resources/prologue.save Resources/LauncherWordmark.svg LauncherVI.PluginApi 'plugins/com.launcher.danmaku/src/*.cs' plugins/com.launcher.danmaku/plugin.json Updates LauncherVI.csproj bootstrap/Runtime.props app.manifest assets/launcher-vi.ico 'tools/*.targets'
 if ($LASTEXITCODE) { throw 'Cannot read source manifest' }
 # Index entries also include tracked files removed from the current working tree.
 $deleted = @(git -C $root -c core.quotePath=false ls-files --deleted -- src)
@@ -62,6 +62,7 @@ Copy-Item -LiteralPath "$PSScriptRoot/ExtraGalleryChecks.cs" -Destination "$test
 Copy-Item -LiteralPath "$PSScriptRoot/TitleTaskChecks.cs" -Destination "$test/src/App/TitleTaskChecks.cs"
 Copy-Item -LiteralPath "$PSScriptRoot/SavePickerChecks.cs" -Destination "$test/src/App/SavePickerChecks.cs"
 Copy-Item -LiteralPath "$PSScriptRoot/VersionBadgeChecks.cs" -Destination "$test/src/App/VersionBadgeChecks.cs"
+Copy-Item -LiteralPath "$PSScriptRoot/PortProfileChecks.cs" -Destination "$test/src/App/PortProfileChecks.cs"
 Copy-Item -LiteralPath "$PSScriptRoot/RankingChecks.cs" -Destination "$test/src/App/RankingChecks.cs"
 Copy-Item -LiteralPath "$PSScriptRoot/UpdateChecks.cs" -Destination "$test/src/App/UpdateChecks.cs"
 Copy-Item -LiteralPath "$PSScriptRoot/SkinLayoutChecks.cs" -Destination "$test/src/App/SkinLayoutChecks.cs"
@@ -86,6 +87,7 @@ $env:LAUNCHER_VI_TEST_SESSIONS_ONLY = if ($SessionsOnly) { "1" } else { $null }
 $env:LAUNCHER_VI_TEST_TITLE_TASKS_ONLY = if ($TitleTasksOnly) { "1" } else { $null }
 $env:LAUNCHER_VI_TEST_SAVE_PICKER_ONLY = if ($SavePickerOnly) { "1" } else { $null }
 $env:LAUNCHER_VI_TEST_VERSION_BADGES_ONLY = if ($VersionBadgesOnly) { "1" } else { $null }
+$env:LAUNCHER_VI_TEST_PORT_PROFILES_ONLY = if ($PortProfilesOnly) { "1" } else { $null }
 $env:LAUNCHER_VI_TEST_RANKING_ONLY = if ($RankingOnly) { '1' } else { $null }
 $env:LAUNCHER_VI_TEST_UPDATES_ONLY = if ($UpdatesOnly) { '1' } else { $null }
 $env:LAUNCHER_VI_TEST_SKIN_LAYOUT_ONLY = if ($SkinLayoutOnly) { '1' } else { $null }
@@ -122,6 +124,9 @@ try {
 }
 if ($child.ExitCode -or !(Test-Path -LiteralPath $report) -or (Get-Content -LiteralPath $report -Tail 1) -ne 'PASS native UI') {
     throw "Isolated UI test failed ($($child.ExitCode))."
+}
+if ($PortProfilesOnly -and !(Select-String -LiteralPath $report -Pattern '^PASS WingVIn and Darner profiles$' -Quiet)) {
+    throw 'Missing port profile checks.'
 }
 if ($MultiplayerMediaOnly -and !(Select-String -LiteralPath $report -Pattern '^PASS multiplayer media$' -Quiet)) {
     throw 'Missing multiplayer media checks.'

@@ -44,6 +44,20 @@ namespace LauncherVI.Engine
     }
     internal sealed record GpuAdapter(string Vendor, int DedicatedMemoryMiB, string Architecture);
     internal sealed class PortLaunchProfile { internal object? FindOption(string key) => null; }
+    // Test the local handoff independently of the catalog and renderer, which
+    // are exercised with real profile data by repository-builds.
+    internal static class LauncherPortProfiles
+    {
+        internal static PortLaunchProfile? FindById(string id) => id == "wingvin" ? new() : null;
+        internal static LaunchPlan ApplyToLaunchPlan(PortLaunchProfile profile, LaunchPlan plan,
+            IReadOnlyDictionary<string, string> values, string install, string data, string game, bool applySidecars)
+        {
+            if (applySidecars || install != plan.Workdir) throw new InvalidOperationException("Unexpected profile destination");
+            if (values.TryGetValue("display.upscaler", out var value))
+                plan.Args.AddRange(["--set", "display.upscaler=" + value]);
+            return plan;
+        }
+    }
     internal static class LauncherGpuInventory { internal static GpuAdapter[] Detect() => []; }
     internal static class LauncherLaunch
     {

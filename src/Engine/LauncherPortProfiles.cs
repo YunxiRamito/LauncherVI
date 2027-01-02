@@ -819,6 +819,9 @@ internal static class LauncherPortProfiles
         PortThemeContext? theme = null, bool applySidecars = true,
         IReadOnlySet<string>? protectedEnvKeys = null, bool disableUpscaler = false)
     {
+        bool wingvin = profile.Id == "wingvin";
+        if (wingvin && plan.Args is not ["run", ..])
+            return plan;
         var args = new List<string>(plan.Args);
         var passthroughArgs = new List<string>();
         var env = new Dictionary<string, string>(plan.Env, StringComparer.Ordinal);
@@ -924,6 +927,10 @@ internal static class LauncherPortProfiles
 
             if (target == "cli")
             {
+                // WingVIn pins --set values for this run. Keep explicit arguments,
+                // including a player's choice of profile (and therefore saves).
+                if (wingvin && HasWingVInOverride(option, plan.Args))
+                    continue;
                 if (ApplyCliOption(args, passthroughArgs, option, effective, installDir, dataDir, gameDir))
                 {
                     cliApplied += 1;
@@ -1289,7 +1296,7 @@ internal static class LauncherPortProfiles
     {
         "vodka-09", "vodka-continued", "victory-bogdy", "vodka-rdna",
         "beer", "larp-more-better", "larp-sandwich", "gimzzy-larp", "nerr-6",
-        "clancy", "tequila", "darner", "vividia", "yukibare", "coroq",
+        "clancy", "tequila", "darner", "vividia", "yukibare", "coroq", "wingvin",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     // Only the two unmodified official snapshots (CRLF release file or LF Git blob)
@@ -1832,6 +1839,20 @@ internal static class LauncherPortProfiles
         return ExpandPathTokens(mapped, installDir, dataDir, gameDir);
     }
 
+    private static bool HasWingVInOverride(PortProfileOption option, IReadOnlyList<string> args)
+    {
+        if (LaunchPlan.ArgumentValue(option.Key, args) is not null)
+            return true;
+        return option.Key switch
+        {
+            "profile" => args.TakeWhile(a => a != "--").Any(a => a == "--profile" ||
+                a.StartsWith("--profile=", StringComparison.Ordinal) || a.StartsWith("-p", StringComparison.Ordinal)),
+            "run.precompile" => args.TakeWhile(a => a != "--").Any(a => a == "--precompile" ||
+                a.StartsWith("--precompile=", StringComparison.Ordinal)),
+            _ => false,
+        };
+    }
+
     private static bool ApplyCliOption(List<string> args, List<string> passthroughArgs, PortProfileOption option,
         string effective, string installDir, string dataDir, string gameDir)
     {
@@ -1851,13 +1872,15 @@ internal static class LauncherPortProfiles
                 return passthroughArgs.Count > 0;
             }
 
+            int insertAt = args.IndexOf("--");
+            if (insertAt < 0) insertAt = args.Count;
             foreach (string raw in option.CliArgs)
             {
                 string tok = ExpandPathTokens(
                     raw.Replace("{value}", effective, StringComparison.OrdinalIgnoreCase),
                     installDir, dataDir, gameDir);
                 if (tok.Length > 0)
-                    args.Add(tok);
+                    args.Insert(insertAt++, tok);
             }
             return true;
         }

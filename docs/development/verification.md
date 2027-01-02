@@ -6,6 +6,13 @@
 
 从改动可能造成的用户损失选择检查。只改文档时核对命令、链接和公开范围。改动运行代码时，先复现原问题，再用同一输入验证修复。每项测试说明它能证明什么。
 
+## Darner Native 与本地 WingVIn
+
+- 分别运行 `dotnet run --project tests/repository-builds -- --darner-launch` 和 `dotnet run --project tests/repository-builds -- --wingvin`。检查 Darner 直启、显式开启原生窗口、输入变量和离线回退。WingVIn 默认继承原配置，命令行保留手写值、命名配置和游戏参数分隔符，测试目录里的原始 TOML 应保持不变。
+- 运行 `tests/engine-operations` 的 `--extras` 专项、`tests/launch-progress` 和 `tests/game-exit`。检查三种 SDK 的选择、编译工作量与管线计数、取消和真实游戏进程交接。Darner 的设置窗口不能触发游玩计时。原生版本在 run 内预编译，离线时也不能回退到 Classic 的 preload。
+- 运行 `tests/launch-actions`，再在隔离工作区运行 `tests/ai-native/Run.ps1 -PortProfilesOnly`。在本地 WingVIn 中修改全屏选项，核对预览、保存和重置。切换普通可执行文件再切回，确认参数没有串用。切到 Darner 后应能看到启动窗口选项。
+- 实机验收另行记录。用独立缓存首启 Darner 观察两个阶段，分别验证取消、续编、完成后自动进游戏和热缓存复用。使用支持的 AMD 显卡检查 WingVIn 实际渲染及存档选择。空目录 dry-run 只能证明参数解析。
+
 ## 仓库推荐与显卡筛选
 
 仓库目录维持原有数组结构。每个仓库可选填 `"recommendedFor": ["nvidia", "intel"]`，数组可以包含 `nvidia`、`amd`、`intel`。按当前筛选取各厂商首个兼容且仍可用的推荐，多选时去重。无推荐时沿用原排序。推荐只控制展示，不改变选中仓库、版本、部署资格或启动参数。

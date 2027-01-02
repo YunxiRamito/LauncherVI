@@ -26,6 +26,20 @@ internal static class DarnerStartChecks
             Create("20261225_1", plan: new() { Exe = entry, Args = play.Args, Env = { ["DARNER_ENGINE"] = "Classic" } }) != null,
             "native CLI starts at 20261224_4, Classic is removed from 20261225_1");
         var probe = Create()!;
+        probe.ObserveText("step 1 1 native.step.programs not-a-count 200");
+        var preparing = Create("20270101_1")!;
+        preparing.ObserveText("native         the launcher is shown (its switch, or DARNER_LAUNCHER=0, leaves it out)");
+        check(!preparing.Matches(game, 1, 1, 12, 10, 15), "the Darner settings window uses the game image");
+        preparing.ObserveText("native         the launcher: Play([])");
+        check(preparing.Matches(game, 1, 1, 12, 10, 15), "the wrapper can hand off after settings close");
+        preparing.ObserveText("step 1 1 native.step.programs 350 26422");
+        check(preparing.CancelledBeforeGame(0) && !preparing.CancelledBeforeGame(1) && !probe.CancelledBeforeGame(0),
+            "only a clean exit during preparation counts as cancelled");
+        preparing.ObserveText("steps done");
+        preparing.ObserveText("step 1 1 preload.step.build 500 1000 7000 99000");
+        check(preparing.CancelledBeforeGame(0), "closing the pipeline window also cancels the launch");
+        preparing.ObserveText("native         " + game);
+        check(!preparing.CancelledBeforeGame(0), "an early exit after game spawn is not a user cancellation");
         check(probe.Directory == root && probe.Matches(game, 1, 1, 12, 10, 15) &&
             !probe.Matches(game, 1, 2, 12, 10, 15) && !probe.Matches(game, 1, 1, 9, 10, 15) &&
             !probe.Matches(game, 1, 1, 16, 10, 15) && !probe.Matches(entry, 1, 1, 12, 10, null) &&
@@ -74,6 +88,24 @@ internal static class DarnerStartChecks
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
                 ArgumentList = { "--darner-probe" }
             })!;
+            using (var closed = Process.Start(new ProcessStartInfo(entry)
+            {
+                UseShellExecute = false, CreateNoWindow = true, ArgumentList = { "--exit-probe", "0" }
+            })!)
+            {
+                await closed.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                var interrupted = Create("20270101_1")!;
+                interrupted.ObserveText("step 1 1 native.step.programs 350 26422");
+                try
+                {
+                    await interrupted.ObserveAsync(closed, default);
+                    throw new InvalidOperationException("Darner preparation quit was reported as a missing game");
+                }
+                catch (OperationCanceledException)
+                {
+                    check(interrupted.ParentPid == null, "closing preparation never transfers ownership or starts a game");
+                }
+            }
             using var wrapper = Start(entry);
             using var replacement = Start(entry);
             using var child = Start(game);

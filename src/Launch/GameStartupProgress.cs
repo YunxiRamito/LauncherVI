@@ -11,6 +11,8 @@ internal sealed class GameStartupProgress(double bandStart, TimeProvider clock, 
     private readonly object _gate = new();
     private readonly EngineHookProgress? _engineHook = LauncherPortRegistry.IsEngineHook(repo)
         ? new(new PrecompileText(language)) : null;
+    private readonly bool _darner = string.Equals(repo, "TrustNo1/Darner", StringComparison.OrdinalIgnoreCase);
+    private bool _darnerStep;
     private string? _lastKey;
     private long _changedAt;
     private int _peak;
@@ -31,6 +33,8 @@ internal sealed class GameStartupProgress(double bandStart, TimeProvider clock, 
     {
         lock (_gate)
         {
+            if (_darner && (line.StartsWith("step ", StringComparison.Ordinal) || line == "steps done"))
+                return DarnerProgress(line);
             if (_engineHook != null && line.Contains("[boot]", StringComparison.OrdinalIgnoreCase) &&
                 line.Contains("INFO", StringComparison.OrdinalIgnoreCase)) return null;
             foreach (string marker in StartupHighlights)
@@ -72,6 +76,31 @@ internal sealed class GameStartupProgress(double bandStart, TimeProvider clock, 
                 Gate(key, progress?.Percent),
                 counts is { } c ? LaunchProgressPresentation.StagePercent(c.Current, c.Total) : null);
         }
+    }
+
+    // Darner forwards the native preparation window's stdout. A finished step
+    // can be followed by another step, a retry or a user cancellation.
+    private Update? DarnerProgress(string line)
+    {
+        var text = new PrecompileText(language);
+        if (line == "steps done")
+        {
+            if (!_darnerStep) return null;
+            _darnerStep = false;
+            return new(text.Pick("Darner 正在准备启动", "Darner 正在準備啟動",
+                "Preparing to start Darner", "Darner の起動を準備中"), false, 0, 0, null, null, null);
+        }
+        if (DarnerPreparationStep.Parse(line) is not { } step) return null;
+        var (pipeline, done, work, current, total) = step;
+        _darnerStep = true;
+        string caption = pipeline
+            ? text.Pick("Darner 正在预热图形管线", "Darner 正在預熱圖形管線",
+                "Warming up Darner pipelines", "Darner のパイプラインを準備中")
+            : text.Pick("Darner 正在编译着色器", "Darner 正在編譯著色器",
+                "Compiling Darner shaders", "Darner のシェーダーをコンパイル中");
+        if (total > 0) caption += $" · {current}/{total}";
+        double? percent = LaunchProgressPresentation.StagePercent(done, work);
+        return new(caption, pipeline, current, total, null, Gate(line, percent), percent);
     }
 
     private double? Gate(string key, double? percent)
