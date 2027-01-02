@@ -6,7 +6,7 @@ namespace LauncherVI;
 internal sealed class GameStartupProgress(double bandStart, TimeProvider clock, string? repo = null, string? language = null)
 {
     internal sealed record Update(string? Highlight, bool Pipeline, int Current, int Total,
-        int? Minutes, double? Overall, double? Measured);
+        int? Minutes, double? Overall, double? Measured, bool NativePreparation = false);
 
     private readonly object _gate = new();
     private readonly EngineHookProgress? _engineHook = LauncherPortRegistry.IsEngineHook(repo)
@@ -35,13 +35,19 @@ internal sealed class GameStartupProgress(double bandStart, TimeProvider clock, 
         {
             if (_darner && (line.StartsWith("step ", StringComparison.Ordinal) || line == "steps done"))
                 return DarnerProgress(line);
+            // The wrapper and its workers can interleave unrelated logs. Keep
+            // the measured card until the step ends, unless preparation fails.
+            if (_darnerStep && !line.StartsWith("failed:", StringComparison.OrdinalIgnoreCase) &&
+                !line.StartsWith("error:", StringComparison.OrdinalIgnoreCase)) return null;
             if (_engineHook != null && line.Contains("[boot]", StringComparison.OrdinalIgnoreCase) &&
                 line.Contains("INFO", StringComparison.OrdinalIgnoreCase)) return null;
             foreach (string marker in StartupHighlights)
             {
                 if (!line.Contains(marker, StringComparison.OrdinalIgnoreCase)) continue;
                 string caption = line.Length > 90 ? line[..90] + "…" : line;
-                return new(caption, false, 0, 0, null, Gate(caption, null), null);
+                bool preparation = _darnerStep;
+                _darnerStep = false;
+                return new(caption, false, 0, 0, null, Gate(caption, null), null, NativePreparation: preparation);
             }
             if (_engineHook != null)
             {
@@ -88,7 +94,7 @@ internal sealed class GameStartupProgress(double bandStart, TimeProvider clock, 
             if (!_darnerStep) return null;
             _darnerStep = false;
             return new(text.Pick("Darner 正在准备启动", "Darner 正在準備啟動",
-                "Preparing to start Darner", "Darner の起動を準備中"), false, 0, 0, null, null, null);
+                "Preparing to start Darner", "Darner の起動を準備中"), false, 0, 0, null, null, null, NativePreparation: true);
         }
         if (DarnerPreparationStep.Parse(line) is not { } step) return null;
         var (pipeline, done, work, current, total) = step;
@@ -100,7 +106,7 @@ internal sealed class GameStartupProgress(double bandStart, TimeProvider clock, 
                 "Compiling Darner shaders", "Darner のシェーダーをコンパイル中");
         if (total > 0) caption += $" · {current}/{total}";
         double? percent = LaunchProgressPresentation.StagePercent(done, work);
-        return new(caption, pipeline, current, total, null, Gate(line, percent), percent);
+        return new(caption, pipeline, current, total, null, Gate(line, percent), percent, NativePreparation: true);
     }
 
     private double? Gate(string key, double? percent)

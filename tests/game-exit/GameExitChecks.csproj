@@ -20,6 +20,7 @@
     <Compile Include="../../src/Launch/GameProcessHandoff.cs" />
     <Compile Include="../../src/Launch/DarnerNative.cs" />
     <Compile Include="../../src/Launch/DarnerPreparationStep.cs" />
+    <Compile Include="../../src/Launch/DarnerPreloadWindow.cs" />
     <Compile Include="../../src/Launch/GameOutput.cs" />
     <Compile Include="../../src/Launch/GameRunSampling.cs" />
     <Compile Include="../../src/Launch/GameExitObservation.cs" />

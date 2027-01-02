@@ -83,6 +83,7 @@ internal static class DarnerStartChecks
                 string name = "GameExitChecks" + suffix;
                 File.Copy(Path.Combine(AppContext.BaseDirectory, name), Path.Combine(destination, suffix == ".exe" ? "darner.exe" : name));
             }
+            DarnerPreloadWindowChecks.Run(entry, check);
             static Process Start(string image) => Process.Start(new ProcessStartInfo(image)
             {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,

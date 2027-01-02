@@ -11,7 +11,8 @@
 - 分别运行 `dotnet run --project tests/repository-builds -- --darner-launch` 和 `dotnet run --project tests/repository-builds -- --wingvin`。检查 Darner 直启、显式开启原生窗口、输入变量和离线回退。WingVIn 默认继承原配置，命令行保留手写值、命名配置和游戏参数分隔符，测试目录里的原始 TOML 应保持不变。
 - 运行 `tests/engine-operations` 的 `--extras` 专项、`tests/launch-progress` 和 `tests/game-exit`。检查三种 SDK 的选择、编译工作量与管线计数、取消和真实游戏进程交接。Darner 的设置窗口不能触发游玩计时。原生版本在 run 内预编译，离线时也不能回退到 Classic 的 preload。
 - 运行 `tests/launch-actions`，再在隔离工作区运行 `tests/ai-native/Run.ps1 -PortProfilesOnly`。在本地 WingVIn 中修改全屏选项，核对预览、保存和重置。切换普通可执行文件再切回，确认参数没有串用。切到 Darner 后应能看到启动窗口选项。
-- 实机验收另行记录。用独立缓存首启 Darner 观察两个阶段，分别验证取消、续编、完成后自动进游戏和热缓存复用。使用支持的 AMD 显卡检查 WingVIn 实际渲染及存档选择。空目录 dry-run 只能证明参数解析。
+- Windows 上的 `tests/game-exit` 使用两个独立测试进程创建屏外 Win32 窗口。只应隐藏本次进程的 DarnerPreload 窗口，第二阶段重新创建后仍须接管，取消只发送给本次窗口。停止观察时若仍在准备，恢复窗口。用 `tests/ai-v2-context` 检查 WingVIn 画质发现和继承，配置名及预编译策略不能作为画质项。
+- 实机验收另行记录。用独立缓存首启 Darner，确认首页及主题加载页显示两个阶段的进度，分别验证取消、续编、完成后自动进游戏和热缓存复用。检查原生进度窗有无闪现，磁盘空间确认框应保留。使用支持的 AMD 显卡检查 WingVIn 实际渲染及存档选择。空目录 dry-run 只能证明参数解析。
 
 ## 仓库推荐与显卡筛选
 
