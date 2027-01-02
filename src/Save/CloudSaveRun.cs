@@ -47,9 +47,14 @@ internal sealed class CloudSaveRun
             bool native = LauncherSaves.IsCnf(repo);
             string runtime = native ? LauncherSaves.CnfSavesDir :
                 LauncherSaves.ResolveRuntimeSavesDir(plan.Env, LauncherPaths.DataDir);
+            // Catalog templates use "{dataDir}/data" on Windows. Compare separators
+            // consistently without resolving relative paths or changing the launch plan.
+            static string ForComparison(string path) => Path.TrimEndingDirectorySeparator(path)
+                .Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar);
+            string runtimePath = ForComparison(runtime);
             if (scope.Repo != repo || string.IsNullOrEmpty(runtime) ||
-                native != StringComparer.OrdinalIgnoreCase.Equals(runtime, LauncherSaves.CnfSavesDir) ||
-                !StringComparer.OrdinalIgnoreCase.Equals(Path.TrimEndingDirectorySeparator(scope.Root), runtime)) return null;
+                native != StringComparer.OrdinalIgnoreCase.Equals(runtimePath, ForComparison(LauncherSaves.CnfSavesDir)) ||
+                !StringComparer.OrdinalIgnoreCase.Equals(ForComparison(scope.Root), runtimePath)) return null;
             unavailable = new(scope, settings.Ui.SelectedVersion, settings.FindInstalled(repo)?.Version);
             if (LauncherSaves.CloudRunSlots(runtime, ct) is not { } baseline) return null;
             var run = new CloudSaveRun(unavailable, baseline.Player)
