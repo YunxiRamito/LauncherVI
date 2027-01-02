@@ -22,6 +22,17 @@ $env:LAUNCHER_VI_PROBE="notifications"
 $env:LAUNCHER_VI_STATUS_PROBE=if($Fixture){"lobby"}else{$null}
 $env:LOCALAPPDATA=$env:APPDATA=$d.FullName
 $env:LAUNCHER_VI_MP_PREVIEW=$null
+if($Fixture){
+  # Debug publishes omit this test-only icon and announcement image.
+  $media=New-Item -ItemType Directory -Path "$dst/Resources/Multiplayer" -Force
+  Copy-Item -LiteralPath "$PSScriptRoot/../../Resources/Multiplayer/garage.webp" -Destination $media.FullName -Force
+  # Seed a real image in this run's private cache. Debug fixtures never fetch the URL.
+  $cover=Join-Path $dst.FullName 'Resources/Horizon/ChartDawn.png'
+  $cache=New-Item -ItemType Directory -Path "$d/cache/multiplayer-media" -Force
+  $env:LAUNCHER_VI_MP_FIXTURE_COVER='/preview/verified-cover.png'
+  $env:LAUNCHER_VI_MP_FIXTURE_SHA256=(Get-FileHash -LiteralPath $cover -Algorithm SHA256).Hash.ToLowerInvariant()
+  Copy-Item -LiteralPath $cover -Destination "$cache/$env:LAUNCHER_VI_MP_FIXTURE_SHA256.img"
+}
 function Get-MpAutomationControl([string]$controlId, [switch]$IncludeDisabled){
   $byId=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty,$controlId)
   $deadline=[datetime]::Now.AddSeconds(14)
@@ -46,10 +57,13 @@ function Test-MpNotices([string]$label) {
   $scroll = $viewer.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
   if ($scroll.Current.VerticallyScrollable) {
     $scroll.SetScrollPercent([System.Windows.Automation.ScrollPattern]::NoScroll, 100)
-    Start-Sleep -Milliseconds 500
+    $deadline=[datetime]::Now.AddSeconds(3)
+    do {Start-Sleep -Milliseconds 125} while ($scroll.Current.VerticalScrollPercent -lt 99 -and [datetime]::Now -lt $deadline)
+    if ($scroll.Current.VerticalScrollPercent -lt 99){throw 'Announcement scroll did not reach the last entry'}
   }
   $last = Get-MpAutomationControl E5Notice1
-  if ($last.Current.IsOffscreen -or $last.Current.BoundingRectangle.Bottom -gt (Get-MpAutomationControl CloseButton).Current.BoundingRectangle.Top) {
+  if ($last.Current.IsOffscreen -or $last.Current.BoundingRectangle.Height -lt 12 -or
+      $last.Current.BoundingRectangle.Bottom -gt (Get-MpAutomationControl CloseButton).Current.BoundingRectangle.Top) {
     throw 'Second announcement must be readable above the footer'
   }
   Save-LobbyCapture "$label-end"
@@ -64,7 +78,7 @@ function Invoke-MpButton([string]$controlId){
 $p=Start-Process -FilePath "$dst/LauncherVI.exe" -WorkingDirectory $dst.FullName -WindowStyle Hidden -PassThru
 try{
   function Test-MpNavigation {
-    $right=0
+    $right=[double]::NegativeInfinity
     foreach($id in 'NavHome','NavMultiplayer','NavLaunch','NavWorkshop','NavSettings'){
       $link=Get-MpAutomationControl $id
       $bounds=$link.Current.BoundingRectangle
