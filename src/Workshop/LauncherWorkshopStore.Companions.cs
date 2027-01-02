@@ -525,7 +525,8 @@ internal static partial class LauncherWorkshopStore
                 bool restored;
                 using (var lease = await DownloadPackageCache.AcquireAsync(current.Sha256, cancellation).ConfigureAwait(false))
                     restored = lease != null && await lease.RestoreAsync(stagedPackage, size: 0, cancellation,
-                        maxBytes: MaxPackageBytes).ConfigureAwait(false);
+                        maxBytes: MaxPackageBytes, beforeCopy: bytes =>
+                            WorkshopPackageCache.RequireStagingSpace(stagedPackage, bytes, language)).ConfigureAwait(false);
                 if (restored)
                 {
                     stage.Pin();

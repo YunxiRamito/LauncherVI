@@ -481,11 +481,12 @@ public sealed partial class GameDirectoryPane : UserControl
         DownloadsStatus.Visibility = Visibility.Visible;
     }
 
-    private async Task RefreshDownloadsAsync()
+    private async Task RefreshDownloadsAsync(string? status = null)
     {
         if (!IsLoaded || Visibility != Visibility.Visible || _managingDownloads) return;
         int generation = ++_downloadsGeneration;
-        DownloadsStatus.Visibility = Visibility.Collapsed;
+        DownloadsStatus.Text = status ?? string.Empty;
+        DownloadsStatus.Visibility = status is null ? Visibility.Collapsed : Visibility.Visible;
         DownloadsUsage.Text = DownloadBytes.Text = "…";
         DownloadsExpiry.Visibility = Visibility.Collapsed;
         DownloadsClear.IsEnabled = DownloadsReset.IsEnabled = false;
@@ -515,24 +516,38 @@ public sealed partial class GameDirectoryPane : UserControl
         }
     }
 
-    private async Task ManageDownloadsAsync(Func<Task<bool>> operation)
+    private async Task ManageDownloadsAsync<T>(Func<Task<T>> operation, Func<T, string> describe)
     {
         if (_managingDownloads || _analyzing) return;
         _managingDownloads = true;
         StorageAnalysisButton.IsEnabled = false;
-        _downloadsGeneration++;
+        int generation = ++_downloadsGeneration;
         DownloadsMove.IsEnabled = DownloadsReset.IsEnabled = DownloadsClear.IsEnabled = false;
         DownloadsMessage("gameDirDownloadsWorking");
-        bool done;
-        try { done = await Task.Run(operation); }
+        string status;
+        try { status = describe(await Task.Run(operation)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            status = _loc("gameDirDownloadsFailure");
+        }
         finally
         {
             _managingDownloads = false;
             StorageAnalysisButton.IsEnabled = !_cacheClearing && !_managingCrashDumps && !_analyzing;
             DownloadsMove.IsEnabled = DownloadsReset.IsEnabled = DownloadsClear.IsEnabled = true;
         }
-        await RefreshDownloadsAsync();
-        DownloadsMessage(done ? "gameDirDownloadsDone" : "gameDirDownloadsFailure");
+        await RefreshDownloadsAsync(generation == _downloadsGeneration ? status : null);
+    }
+
+    private Task MoveDownloadsAsync(string? folder) =>
+        ManageDownloadsAsync(() => DownloadPackageCache.MoveAsync(folder),
+            moved => _loc(moved ? "gameDirDownloadsDone" : "gameDirDownloadsFailure"));
+
+    private string DescribeDownloadCleanup(DownloadPackageCache.CleanupResult result)
+    {
+        string summary = string.Format(CultureInfo.CurrentCulture, _loc("gameDirDownloadsResult"),
+            result.Count, result.Skipped, LauncherPaths.FormatBytes(result.Bytes));
+        return result.Completed ? summary : $"{summary}\n{_loc("gameDirDownloadsFailure")}";
     }
 
     private async void DownloadsMove_Click(object sender, RoutedEventArgs args)
@@ -544,11 +559,11 @@ public sealed partial class GameDirectoryPane : UserControl
             DownloadsMessage("gameDirDownloadsConflict");
             return;
         }
-        await ManageDownloadsAsync(() => DownloadPackageCache.MoveAsync(folder));
+        await MoveDownloadsAsync(folder);
     }
 
     private async void DownloadsReset_Click(object sender, RoutedEventArgs args) =>
-        await ManageDownloadsAsync(() => DownloadPackageCache.MoveAsync(null));
+        await MoveDownloadsAsync(null);
 
     private async void DownloadsConfirm_Click(object sender, RoutedEventArgs args)
     {
@@ -562,7 +577,7 @@ public sealed partial class GameDirectoryPane : UserControl
         AutomationProperties.SetAutomationId(dialog, "DownloadsCacheClearDialog");
         if (await LauncherDialog.ShowSerializedAsync(dialog, "storage") != ContentDialogResult.Primary ||
             !path.Equals(DownloadPackageCache.Location, StringComparison.OrdinalIgnoreCase)) return;
-        await ManageDownloadsAsync(() => Task.FromResult(DownloadPackageCache.Clean(all: true)));
+        await ManageDownloadsAsync(() => Task.FromResult(DownloadPackageCache.CleanAll()), DescribeDownloadCleanup);
     }
 
     private bool _managingCrashDumps;

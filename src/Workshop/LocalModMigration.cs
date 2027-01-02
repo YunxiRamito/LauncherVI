@@ -197,6 +197,7 @@ internal sealed class LocalModMigration
         var acquire = LauncherWorkshopStore.AcquireRepoWriteLock;
         using var lease = acquire?.Invoke(scan.Target.Repo, ct).GetAwaiter().GetResult();
         if (acquire != null && !LauncherWorkshopStore.CurrentDeploymentTarget(scan.Target)) return "target_changed";
+        using var cache = DownloadPackageCache.BeginBatch();
         using var build = new McpWindowsFiles.Chain(root, root.Parts.Length);
         var batch = new LocalModMigration(ct);
         bool committed = false, restored = true;

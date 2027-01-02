@@ -78,13 +78,15 @@ internal static class LauncherStorage
             if (!string.IsNullOrEmpty(mod.Sha256))
                 names[mod.Sha256] = mod.EffectiveDisplayName;
 
+        var recoverable = DownloadPackageCache.Recoverable();
         foreach (var file in DownloadPackageCache.Inventory())
         {
             token.ThrowIfCancellationRequested();
             string hash = Path.GetFileNameWithoutExtension(file.Path);
             string title = names.GetValueOrDefault(hash, hash[..12]);
-            rows.Add(new(StorageKind.Download, title, "", "", file.Path, [], file.Bytes, true,
-                ExpiresUtc: file.LastUsed < DateTime.MaxValue.AddDays(-30) ? file.LastUsed.AddDays(30) : null)
+            bool canClean = recoverable.Contains(hash);
+            rows.Add(new(StorageKind.Download, title, "", "", file.Path, [], file.Bytes, canClean,
+                ExpiresUtc: canClean && file.LastUsed < DateTime.MaxValue.AddDays(-30) ? file.LastUsed.AddDays(30) : null)
                 { LastUsed = file.LastUsed });
         }
 

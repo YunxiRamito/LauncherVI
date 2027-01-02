@@ -242,6 +242,12 @@ if (args.Contains("--overview"))
 foreach (string language in new[] { "zh-CN", "zh-Hant", "en", "ja" })
 {
     var text = strings[language];
+    var cachePolicy = text["gameDirDownloadsHint"];
+    Check(cachePolicy.Contains("30") && cachePolicy.Contains("1 GiB") && cachePolicy.Contains("768 MiB"),
+        language + " download cache explains the age limit, threshold and cleanup target");
+    var cacheResult = string.Format(text["gameDirDownloadsResult"], 13, 27, "4096 B");
+    Check(cacheResult.Contains("13") && cacheResult.Contains("27") && cacheResult.Contains("4096 B"),
+        language + " download cleanup reports removed, skipped and recovered space");
     foreach (var key in new[] { "themeColorFollowWallpaper", "skinTheme", "skinAnimations", "wallpaperSearchPlaceholder",
         "backgroundCity", "skinSourceLauncher", "skinSourceEngine", "backgroundSourceCustom", "themeKeySoundOff",
         "skinSourceLabel", "skinSounds", "skinEditLayout", "skinRestoreTheme", "skinBrowseWorkshop", "skinLockedByTheme",

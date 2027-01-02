@@ -300,6 +300,7 @@ internal static class LauncherModRollback
                 ?? throw new InvalidOperationException("仓库写锁不可用。");
             return await Task.Run(() =>
             {
+                using var batch = DownloadPackageCache.BeginBatch();
                 if (LauncherWorkshopStore.FindRunningProcessLockingRepo(current.InstalledPath) != null)
                     return new ModRollbackResult(false, "请先关闭游戏。");
                 lock (LauncherWorkshopRegistry.MutationGate)

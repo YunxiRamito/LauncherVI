@@ -343,6 +343,7 @@ internal static partial class LauncherWorkshopStore
 
         using var operation = TryBeginModUpdate();
         if (operation == null) return new(false, OperationBusy(language));
+        using var batch = DownloadPackageCache.BeginBatch();
         // Match ChangeMods: a synchronous caller cannot wait for a contended repo lease.
         using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         var pending = PublishModAsync(target, wait.Token, language, locked =>

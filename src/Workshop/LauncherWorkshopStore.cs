@@ -1267,6 +1267,7 @@ internal static partial class LauncherWorkshopStore
                 using var input = File.OpenRead(sourceFilePath);
                 if (input.Length is <= 0 or > MaxPackageBytes)
                     return new(false, SyncChanged(language), 0, 0, targetBuilds.Count, []);
+                WorkshopPackageCache.RequireStagingSpace(packagePath, input.Length, language);
                 using (var output = new FileStream(packagePath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                     input.CopyTo(output);
                 stage.Pin();

@@ -1480,6 +1480,42 @@ internal sealed class RepositoryDownloader
     private async Task<RepositoryCatalog> ReadOnlineAsync(RepositoryCatalog? current, TimeSpan timeout,
         CancellationToken cancellation, bool sharePending = false)
     {
+        if (_catalogUrl != CatalogUrl || _consoleBase != ConsoleBase)
+            return await ReadCatalogAsync(current, timeout, cancellation, sharePending).ConfigureAwait(false);
+
+        var publish = DownloadPackageCache.BeginRepositoryCatalog();
+        IEnumerable<string> available = [];
+        try
+        {
+            var catalog = await ReadCatalogAsync(current, timeout, cancellation, sharePending).ConfigureAwait(false);
+            available = DownloadablePackages(catalog);
+            return catalog;
+        }
+        finally { publish(cancellation.IsCancellationRequested ? [] : available); }
+    }
+
+    private static IEnumerable<string> DownloadablePackages(RepositoryCatalog catalog)
+    {
+        // A successful online read can still include retired versions from local launch contracts.
+        foreach (var version in catalog.Repositories.SelectMany(repo => repo.Versions))
+        {
+            if (version.Retired || !version.IsLauncherCompatible || version.InvalidRequiredExtras) continue;
+            foreach (var build in version.Builds)
+                if (build.Asset.IsUsable && IsSha256(build.Asset.Sha256)) yield return build.Asset.Sha256;
+            foreach (var extra in version.Extras)
+            {
+                if (extra.Source is not { IsUsable: true } source) continue;
+                if (source.Files.Count == 0 && IsSha256(source.Sha256) && RepositoryCatalog.IsAllowedExtraFileUrl(source.Url))
+                    yield return source.Sha256;
+                foreach (var file in source.Files)
+                    if (IsSha256(file.Sha256) && RepositoryCatalog.IsAllowedExtraFileUrl(file.Url)) yield return file.Sha256;
+            }
+        }
+    }
+
+    private async Task<RepositoryCatalog> ReadCatalogAsync(RepositoryCatalog? current, TimeSpan timeout,
+        CancellationToken cancellation, bool sharePending)
+    {
         using var online = new OnlineOperation(OnlineFeature.Repository, cancellation);
         var routes = LauncherCatalogRoutes.Repositories(_catalogUrl);
         var client = _catalogUrl == CatalogUrl ? RepositoryDownloadRoutes.PackageClient(_client) : _client;
